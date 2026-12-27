@@ -91,7 +91,8 @@ fn valid(s: Sample, now: u64, eye: u32, epoch: u32, recenter: u32) -> bool {
 pub(super) fn project(c: &mut StereoConstants, vfov: f32, head: V) {
     if !enabled()
         || !matches!(super::stereo_mode(), 2 | super::AFW_FG_STEREO)
-        || (c.flags & (super::F_HAS_UI | super::F_HIDE_UI_CENTER)) != super::F_HAS_UI
+        || (c.flags & (super::F_HAS_UI | super::stereo::F_FOLLOW)) == 0
+        || (c.flags & super::F_HIDE_UI_CENTER) != 0
         || !vfov.is_finite()
         || vfov.to_degrees() < 30.0
         || head[2] >= -0.1
