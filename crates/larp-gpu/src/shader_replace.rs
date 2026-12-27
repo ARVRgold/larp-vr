@@ -518,6 +518,8 @@ impl Replacements {
             if let Some(i) = file.probe {
                 if i < PROBES.len() {
                     hash.update(b"native-gi-c5-v1");
+                } else if i >= PROBES.len()+LOCAL_SHADOWS.len() {
+                    hash.update(b"native-directional-c5-v1");
                 } else {
                     hash.update(b"native-local-shadow-c5-v2");
                 }
@@ -1379,12 +1381,18 @@ pub(crate) fn shadow_variant(name: &str) -> Option<usize> {
     LOCAL_SHADOWS.iter().position(|&(id, _)| id == name)
 }
 
+pub(crate) fn sun_variant(name: &str) -> Option<usize> {
+    SUN_SHADOWS.iter().position(|&(id, _, _)| id == name)
+}
+
 fn probe_variant(hash: ReplacementHash, digest: u128) -> Option<usize> {
     PROBES.iter().position(|&(id, _, release, local)| {
         (digest == release || digest == local) && ReplacementHash::parse(id) == Some(hash)
     }).or_else(|| LOCAL_SHADOWS.iter().position(|&(id, release)| {
         digest == release && ReplacementHash::parse(id) == Some(hash)
-    }).map(|i| PROBES.len() + i))
+    }).map(|i| PROBES.len() + i)).or_else(|| SUN_SHADOWS.iter().position(|&(id,release,_)| {
+        digest == release && ReplacementHash::parse(id) == Some(hash)
+    }).map(|i| PROBES.len() + LOCAL_SHADOWS.len() + i))
 }
 
 // c5.xyz of the existing compute root constants. Keep the unmodified program
@@ -1410,7 +1418,19 @@ fn install_probe(host: &mut HostShader, i: usize) -> bool {
 fn native_probe_programs_are_signed_and_limited_to_known_variants() {
     assert_eq!(PROBES.len(), 12);
     assert_eq!(LOCAL_SHADOWS.len(), 7);
-    assert_eq!(PROBE_CODE.len(), PROBES.len() + LOCAL_SHADOWS.len());
+    assert_eq!(SUN_SHADOWS.len(),4);
+    assert_eq!(PROBE_CODE.len(), PROBES.len() + LOCAL_SHADOWS.len()+SUN_SHADOWS.len());
+    for (i,&(id,digest,_)) in SUN_SHADOWS.iter().enumerate() {
+        let hash=ReplacementHash::parse(id).unwrap();
+        let index=PROBES.len()+LOCAL_SHADOWS.len()+i;
+        assert_eq!(probe_variant(hash,digest),Some(index));
+        assert_eq!(probe_variant(hash,0),None);
+        assert_eq!(shadow_variant(id),None);
+        let bytes=PROBE_CODE[index];
+        assert_eq!(&bytes[4..20],larp_shader::emit::container_digest(bytes));
+        let c=Container::parse(bytes).unwrap();
+        assert!(bindings(&c).unwrap().iter().any(|r| r.resource_kind==Some(KIND_STRUCTURE)));
+    }
     for (i, &(id, digest)) in LOCAL_SHADOWS.iter().enumerate() {
         let hash = ReplacementHash::parse(id).unwrap();
         assert_eq!(probe_variant(hash,digest),Some(PROBES.len()+i));
@@ -2105,7 +2125,7 @@ mod tests {
         let dir = packaged_dir();
         let data = super::read(&dir, true).unwrap();
         let custom = super::read(&dir, false).unwrap();
-        assert_eq!(data.files.values().filter(|f| f.probe.is_some()).count(),super::PROBES.len()+super::LOCAL_SHADOWS.len());
+        assert_eq!(data.files.values().filter(|f| f.probe.is_some()).count(),super::PROBES.len()+super::LOCAL_SHADOWS.len()+super::SUN_SHADOWS.len());
         assert!(custom.files.values().all(|f| f.probe.is_none()));
         for file in data.files.values().filter(|f| f.probe.is_some()) {
             let code = super::PROBE_CODE[file.probe.unwrap()];

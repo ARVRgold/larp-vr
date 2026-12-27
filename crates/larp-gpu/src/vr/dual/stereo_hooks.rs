@@ -1060,7 +1060,7 @@ pub fn dual_pass_active_eye() -> Option<usize> {
 // Read the actual replay camera, not an assumed left/right sign. Both
 // recordings trace the same TLAS built about the union camera. For a point
 // reconstructed relative to its eye, P - E + (E - U) = P - U.
-fn shared_probe_offset(eye: [f32; 4], union: [f32; 4]) -> [f32; 3] {
+pub(super) fn shared_probe_offset(eye: [f32; 4], union: [f32; 4]) -> [f32; 3] {
     let delta = std::array::from_fn(|i| eye[i] - union[i]);
     if delta.iter().map(|x| x * x).sum::<f32>() <= 0.15 * 0.15 {
         delta
