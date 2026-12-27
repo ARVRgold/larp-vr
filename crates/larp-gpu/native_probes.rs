@@ -26,3 +26,12 @@ const LOCAL_SHADOWS: &[(&str, u128)] = &[
     ("96ccb14ef981fd85", 0x2a3fbb02cb928ece1490ee51deebb64f),
     ("dbdbf36298727135", 0xbb81c53c6d8ae1c16fb186504c9648b5),
 ];
+
+// Directional RT, release 0.9.36. Counts include the contact ray in
+// the two leak-plug variants. Only the matching bundled DXIL is eligible.
+const SUN_SHADOWS: &[(&str, u128, usize)] = &[
+    ("17829ac71aab4e8d", 0x8ae1a3b3db20a6b111e6860cf184e62e, 2),
+    ("a1b20bc47e3c9597", 0xc9d1b08391bc1a17fb547de12de59a30, 4),
+    ("afeea48bbb9913ad", 0x1b6b8ebf8a61bce472d7451b8ff348db, 3),
+    ("e8c962358d862e3f", 0xbacfe7b648926cb74b1cd4507efba089, 5),
+];

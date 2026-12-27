@@ -91,7 +91,9 @@ fn native_probe_shaders() {
     let common = fs::read_to_string(common_path).unwrap();
     let gi = PROBES.iter().map(|&(id, count, _, _)| (id, count, false));
     let local = LOCAL_SHADOWS.iter().map(|&(id, _)| (id, 1, true));
-    for (id, count, shadow) in gi.chain(local) {
+    let sun = SUN_SHADOWS.iter().map(|&(id, _, count)| (id, count, false));
+    for (id, count, shadow) in gi.chain(local).chain(sun) {
+        let directional = SUN_SHADOWS.iter().any(|&(key,_,_)| id == key);
         let path = format!("../../shaders/replace/{id}.compute.hlsl");
         println!("cargo:rerun-if-changed={path}");
         let source = fs::read_to_string(path).unwrap();
@@ -100,6 +102,7 @@ fn native_probe_shaders() {
         let source = if shadow {
             source.replace("#include \"trace_shadow_rays.hlsli\"", &common)
         } else { source };
+        let source = if directional { native_sun_source(&source, count) } else { source };
         let mut hlsl = String::new();
         let mut sites = 0;
         let mut cb = false;
@@ -112,7 +115,9 @@ fn native_probe_shaders() {
             {
                 let ray = args.rsplit_once(',').unwrap().1.trim().strip_suffix(");").unwrap();
                 assert!(ray.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-                if shadow {
+                if directional {
+                    // The query and its alpha-test candidates already use the shifted origin.
+                } else if shadow {
                     hlsl.push_str(&format!("if (any(nativeProbeOffset != 0.0f)) {{ {ray}.Origin += nativeProbeOffset; }}\n"));
                 } else {
                     hlsl.push_str(&format!("{ray}.Origin += nativeProbeOffset;\n"));
@@ -137,4 +142,48 @@ fn native_probe_shaders() {
         variants.push_str(&format!("include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{id}.dxil\")) as &[u8],\n"));
     }
     fs::write(out.join("probe_variants.rs"), variants + "]").unwrap();
+}
+
+// Rebase only the ray query, including the alpha test's world-space hit.
+// Keep the original camera-relative scalars for reprojection after the query.
+fn native_sun_source(source: &str, expected: usize) -> String {
+    let mut result = String::new();
+    let mut origin = String::new();
+    let mut xyz = Vec::new();
+    let mut count = 0;
+    let mut candidates = false;
+    for line in source.lines() {
+        let trimmed=line.trim();
+        let mut patched=line.to_owned();
+        if let Some((var, args)) = trimmed.strip_prefix("float3 ").and_then(|s|s.split_once(" = float3("))
+            && var.ends_with("_origin")
+        {
+            assert!(!candidates);
+            origin=var.to_owned();
+            xyz=args.strip_suffix(");").unwrap().split(", ").collect();
+            assert_eq!(xyz.len(),3);
+            count+=1;
+            patched.push_str(&format!("\nif (any(nativeProbeOffset != 0.0f)) {{ {origin} += nativeProbeOffset; }}"));
+        }
+        if trimmed.contains(".TraceRayInline(") && !trimmed.starts_with("//") {
+            assert!(!origin.is_empty() && !candidates);
+            candidates=true;
+        }
+        if candidates && trimmed.contains(".CommittedStatus()") {
+            candidates=false;
+            origin.clear();
+        }
+        if candidates && !trimmed.starts_with("//") {
+            for (&component, axis) in xyz.iter().zip(["x","y","z"]) {
+                for delim in [",",")"] {
+                    patched=patched.replace(&format!(" {component}{delim}"),&format!(" {origin}.{axis}{delim}"));
+                }
+            }
+        }
+        result.push_str(&patched);
+        result.push('\n');
+    }
+    assert_eq!(count,expected);
+    assert!(!candidates);
+    result
 }
