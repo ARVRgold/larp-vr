@@ -5942,7 +5942,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 )?;
                 if let Some((ref q_tex, q_fmt, q_rt, hq_flags, is_menu)) = hud_quad_upload {
                     let q_src = is_menu.then_some(left);
-                    stereo.record_hud_quad(
+                    if let Err(e) = stereo.record_hud_quad(
                         &device,
                         &list,
                         q_src,
@@ -5953,7 +5953,13 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                         hq_flags,
                         c.gamma_lift,
                         c.white_nits,
-                    )?;
+                    ) {
+                        // Allocation can fail before recording any quad commands.
+                        // Still close and submit the valid eye work so the command
+                        // list can be reset for the in-shader fallback next frame.
+                        hud_quad_failed = true;
+                        vr_log(&format!("vr: HUD upload unavailable: {e}"));
+                    }
                 }
                 if let Some((ref q_tex, q_fmt)) = kerosene_upload
                     && let Err(e) = kerosene.upload_to(&device, &list, q_tex, q_fmt)
@@ -5964,14 +5970,35 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 Ok(hit)
             })();
 
+            // Submit writes on the OpenXR queue before handing either quad
+            // back to the compositor. Release waited images even on failure,
+            // but never display or cache an upload we didn't submit.
+            let rec = rec.and_then(|hit| unsafe {
+                let cmd_list = list.cast().map_err(|e| format!("command list: {e}"))?;
+                if copy_val > copy_done {
+                    vr_queue.Wait(&mailbox.copy_fence, copy_val).map_err(|e| format!("copy wait: {e}"))?;
+                }
+                crate::host::time_hitch(crate::host::HITCH_XR_SUBMIT, || vr_queue.ExecuteCommandLists(&[Some(cmd_list)]));
+                if head_on && frame.orientation_valid && !use_aer {
+                    displayed_roll = Some(eff_roll);
+                }
+                Ok(hit)
+            });
             if hud_quad_upload.is_some() {
-                xr.release_hud_quad_image();
-                if rec.is_ok() {
+                let released = xr.release_hud_quad_image();
+                if rec.is_ok() && released.is_ok() && !hud_quad_failed {
                     last_hud_quad_key = hud_quad_new_key;
+                } else {
+                    if let Err(e) = released { vr_log(&format!("vr: {e}")); }
+                    hud_quad_failed = true;
+                    last_hud_quad_key = None;
+                    xr.set_hud_quad(false, openxr::XrPosef::IDENTITY, 1.0, 1.0);
+                    HUD_QUAD_ACTIVE.store(false, Ordering::Release);
                 }
             }
             if kerosene_upload.is_some() {
                 xr.release_quad_image();
+                if rec.is_err() { xr.set_quad_visible(false, 1.0); }
             }
 
             match rec {
@@ -6003,18 +6030,6 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     warp_cache_hits += 1;
                 }
                 unsafe {
-                    // Only wait on `copy_fence` if this frame wasn't already completed (startup frame);
-                    // normally `copy_val <= copy_done`, so `vr_queue` executes with ZERO stall!
-                    if copy_val > copy_done {
-                        let _ = vr_queue.Wait(&mailbox.copy_fence, copy_val);
-                    }
-                    if let Ok(cmd_list) = list.cast() {
-                        crate::host::time_hitch(crate::host::HITCH_XR_SUBMIT, || vr_queue.ExecuteCommandLists(&[Some(cmd_list)]));
-                        // CS_Warp also bakes this angle into cached eye pairs.
-                        if head_on && frame.orientation_valid && !use_aer {
-                            displayed_roll = Some(eff_roll);
-                        }
-                    }
                     // Never publish a fence value that the queue failed to signal.
                     if let Err(e) = vr_queue.Signal(&fence, fence_val + 1) {
                         display_signal_failed = true;
@@ -6191,6 +6206,11 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             render_poses[1].orientation = poses[1];
         }
         if let Err(e) = crate::host::time_hitch(crate::host::HITCH_XR_END, || xr.end_frame(&frame, render_poses, submit_fovs)) {
+            if HUD_QUAD_ACTIVE.swap(false, Ordering::AcqRel) {
+                hud_quad_failed = true;
+                last_hud_quad_key = None;
+                xr.set_hud_quad(false, openxr::XrPosef::IDENTITY, 1.0, 1.0);
+            }
             vr_log(&format!("vr: OpenXR end_frame failed: {e}"));
             tracing::warn!(error = %e, "vr: OpenXR end_frame failed");
         } else {

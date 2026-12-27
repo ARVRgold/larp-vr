@@ -2109,24 +2109,27 @@ impl OpenXrSession {
             timeout: 100_000_000,
         };
         let r = unsafe { (self.fns.wait_swapchain_image)(q.handle, &wait) };
-        if !xr_succeeded(r) {
-            let rel = XrSwapchainImageReleaseInfo { ty: XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO, next: ptr::null() };
-            let _ = unsafe { (self.fns.release_swapchain_image)(q.handle, &rel) };
+        // XR_TIMEOUT_EXPIRED is positive, but it does not transfer image access.
+        // The caller retires this optional chain for the session on error. Do
+        // not release an image that hasn't completed its wait.
+        if r != XR_SUCCESS {
             return Err(format!("xrWaitSwapchainImage(hud_quad) failed: {r}"));
         }
-        let res = q
-            .images
-            .get(idx as usize)
-            .cloned()
-            .ok_or_else(|| format!("hud_quad image index {idx} out of range"))?;
+        let Some(res) = q.images.get(idx as usize).cloned() else {
+            let _ = self.release_hud_quad_image();
+            return Err(format!("hud_quad image index {idx} out of range"));
+        };
         Ok((res, q.format, self.hud_quad_rt_state))
     }
 
-    pub fn release_hud_quad_image(&mut self) {
-        if let Some(ref q) = self.hud_quad {
-            let rel = XrSwapchainImageReleaseInfo { ty: XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO, next: ptr::null() };
-            let _ = unsafe { (self.fns.release_swapchain_image)(q.handle, &rel) };
+    pub fn release_hud_quad_image(&mut self) -> Result<(), String> {
+        let q = self.hud_quad.as_ref().ok_or("hud_quad swapchain missing")?;
+        let rel = XrSwapchainImageReleaseInfo { ty: XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO, next: ptr::null() };
+        let r = unsafe { (self.fns.release_swapchain_image)(q.handle, &rel) };
+        if r != XR_SUCCESS {
+            return Err(format!("xrReleaseSwapchainImage(hud_quad) failed: {r}"));
         }
+        Ok(())
     }
 
     /// Updates visibility, 3D `LOCAL`-space pose, and physical size (metres) of the gameplay HUD quad.
