@@ -99,7 +99,7 @@ const MOST_GENERATED: u32 = 3;
 
 pub(crate) mod afw;
 pub(crate) mod native;
-mod optical_pacing;
+pub(crate) mod optical_pacing;
 
 /// The state our input copies are in between the lists that use them.
 const INPUT_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;

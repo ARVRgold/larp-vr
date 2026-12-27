@@ -187,6 +187,7 @@ pub struct LauncherConfig {
     pub clarity_periphery: bool,
     pub cheeky_periph_dlaa: bool,
     pub vrs_mode: i32,          // 0=Off, 1=Quality, 2=Balanced, 3=Performance
+    pub adaptive_crowd: i32,    // 0=Off, 1=down to 70%, 2=50%, 3=30%
     pub adaptive_lod: i32,      // 0=Off, 1=Grass and clutter, 2=Grass, clutter + distance
     pub afw_near: i32,          // 0=Off, 1=0.50m, 2=0.75m, 3=1.00m, 4=1.25m, 5=1.50m
     pub afw_near_veh: bool,     // Vehicle-only 1.35m cockpit AFW bypass
@@ -265,6 +266,7 @@ impl Default for LauncherConfig {
             cheeky_periph_dlaa: false,
             vrs_mode: 0,
             adaptive_lod: 2,
+            adaptive_crowd: 0,
             afw_near: 0,
             afw_near_veh: true,
             hybrid_reflect: 0,
@@ -588,7 +590,7 @@ fn regular_preferences(app: &Path) -> HashMap<String, String> {
         }
         for key in ["rt_per_eye", "reconstruction_framework", "framegen_backend",
                     "framegen_multiplier", "ofa_resolution", "alternate_output",
-                    "alternate_hybrid", "alternate_dlss", "alternate_resolution", "native_rate", "native_dlss", "aer_motion_recovery", "aer_cabin_sr"] {
+                    "alternate_hybrid", "alternate_dlss", "alternate_resolution", "adaptive_crowd", "native_rate", "native_dlss", "aer_motion_recovery", "aer_cabin_sr"] {
             if let Some(value) = env.get(key) {
                 vr.insert(key.into(), value.clone());
             }
@@ -787,6 +789,7 @@ impl LauncherConfig {
         cfg.cheeky_periph_dlaa = get_i32(&vr, "cheeky_periph_dlaa", 0) != 0;
         cfg.vrs_mode = get_i32(&vr, "vrs_mode", cfg.vrs_mode).clamp(0, 3);
         cfg.adaptive_lod = get_i32(&vr, "adaptive_lod", cfg.adaptive_lod).clamp(0, 2);
+        cfg.adaptive_crowd = get_i32(&vr, "adaptive_crowd", cfg.adaptive_crowd).clamp(0, 3);
         cfg.afw_near = get_i32(&vr, "afw_near", cfg.afw_near).clamp(0, 5);
         cfg.afw_near_veh = get_i32(&vr, "afw_near_veh", 0) != 0;
         cfg.hybrid_reflect = get_i32(&vr, "hybrid_reflect", 0).clamp(0, 2);
@@ -1005,6 +1008,7 @@ impl LauncherConfig {
                 ("cheeky_periph_dlaa", i32::from(self.cheeky_periph_dlaa).to_string()),
                 ("vrs_mode", self.vrs_mode.to_string()),
                 ("adaptive_lod", self.adaptive_lod.to_string()),
+                ("adaptive_crowd", self.adaptive_crowd.to_string()),
                 ("afw_near", self.afw_near.clamp(0, 5).to_string()),
                 ("afw_near_veh", i32::from(self.afw_near_veh).to_string()),
                 ("hybrid_reflect", self.hybrid_reflect.clamp(0, 2).to_string()),
@@ -1146,6 +1150,7 @@ impl LauncherConfig {
                 ("vr_resolution", self.vr_resolution.trim().to_string()),
                 ("flat_resolution", self.flat_resolution.trim().to_string()),
                 ("graphics_preset", "0".to_string()),
+                ("adaptive_crowd", self.adaptive_crowd.clamp(0, 3).to_string()),
                 ("regular_preferences_parked", i32::from(nonlinear).to_string()),
                 ("native_rt_parked", i32::from(native).to_string()),
                 ("native_rate", self.native_rate.clamp(1, 4).to_string()),
@@ -1501,6 +1506,7 @@ mod tests {
     fn alternate_aer_survives_nonlinear_f10_and_a_return_via_regular_afw() {
         let Some((root, path)) = isolated_preferences("alternate-nonlinear") else { return };
         let mut cfg = LauncherConfig::load();
+        cfg.adaptive_crowd = 2;
         cfg.install_dir = root;
         cfg.game_dir.clear();
         update_ini_preserving(&path, None, &[("dpad_mod", "4".into()), ("aer_motion_recovery", "1".into()), ("aer_cabin_sr", "1".into())]).unwrap();
@@ -1513,7 +1519,7 @@ mod tests {
         // Simulate the legacy F10 writer dropping unrecognized keys.
         let original = fs::read_to_string(&path).unwrap();
         let filtered = original.lines()
-            .filter(|line| !line.trim_start().starts_with("alternate_") && !line.trim_start().starts_with("aer_") && !line.trim_start().starts_with("dpad_mod"))
+            .filter(|line| !line.trim_start().starts_with("adaptive_crowd") && !line.trim_start().starts_with("alternate_") && !line.trim_start().starts_with("aer_") && !line.trim_start().starts_with("dpad_mod"))
             .collect::<Vec<_>>().join("
 ");
         fs::write(&path, filtered).unwrap();
@@ -1521,11 +1527,13 @@ mod tests {
         resumed.install_dir = cfg.install_dir;
         resumed.game_dir.clear();
         assert_eq!(resumed.stereo_mode, 8);
+        assert_eq!(resumed.adaptive_crowd, 2);
         assert_eq!(resumed.alternate, hybrid);
 
         resumed.sync_vr_preferences(5, 0, resumed.framegen, 1, resumed.alternate);
         resumed.save().unwrap();
         let ini = parse_ini_map(&path);
+        assert_eq!(ini["adaptive_crowd"], "2");
         assert_eq!(ini["alternate_output"], "2");
         assert_eq!(ini["alternate_hybrid"], "1");
         assert_eq!(ini["alternate_resolution"], "25");
