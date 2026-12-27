@@ -1,33 +1,30 @@
-## LARP VR v0.9.36
+## LARP VR v0.9.37
 
-Thanks to [Tigermaster (@tig3rmast3r)](https://github.com/tig3rmast3r) for [Native Stereo and Hybrid output](https://github.com/egaliTechnology/larp-vr/pull/44) and [launcher CPU controls](https://github.com/egaliTechnology/larp-vr/pull/45). The stereo replay adapts work from [dariulone’s VI-vr-port](https://git.gtahub.st/dariulone/VI-vr-port/commit/824b02ddb6b534d40e3097c06b2c77da2eb08f81).
+Thanks to [RaymondLuxuryYacht-RLY](https://github.com/egaliTechnology/larp-vr/pull/43) for the OpenXR HUD and [Tigermaster](https://github.com/tig3rmast3r) for the [stereo shadow fix](https://github.com/egaliTechnology/larp-vr/pull/46) and [frame generation improvements](https://github.com/egaliTechnology/larp-vr/pull/47).
 
-### Native Stereo (Dual Pass)
+### Sharper menus and independent aiming
 
-Both eyes render the same game update, so moving objects are sampled at the same point in time. This mode uses separate lighting and reflection histories for each eye, adjusts shadows and decals for the eye position, and shares the planar mirror. Rendering two full views can increase GPU load.
+The standard renderer now displays the HUD, menus, map and Photo Studio on a separate OpenXR layer two meters away. Moving the HUD leaves the gamepad reticle aligned with the camera. The 3D Aim HUD can still place it at target depth, and motion controls retain their Aim Dot. Set `LARP_VR_HUD_QUAD=0` before launch to use the previous HUD rendering path.
 
-1. Under **VR Settings > Stereo Projection Mode**, choose **Native Stereo (Dual Pass)**. Start with **Native 1x** for real stereo pairs.
-2. For interpolated pairs, try **Hybrid 2x**, **3x** or **4x**. The 25% and 50% choices set the optical flow input resolution. The updated OFA provider is included in the full package.
-3. You can also switch in **F10 > VR**. Restart if prompted. Native enables per-eye lighting and disables deferred command lists. The launcher remembers your previous AER lighting preference, including when switching back through F10.
+### Native Stereo and Alternate AER
 
-The new mode is optional. Your existing rendering choice stays selected. The nonlinear renderer is unchanged.
+- Fixed an issue where directional shadows could make the right eye darker at certain viewing angles in Native Stereo.
+- Hybrid now reads depth from the game's depth/stencil buffer and uses motion from the matching eye. DLSS FrameGen keeps separate histories for each eye and corrects motion scaling during turns.
+- Choose output in the launcher or **F10 > VR**. Native Stereo offers **1×** or **Hybrid** and **DLSS FrameGen** at **2×, 3× or 4×**. Alternate AER offers **2× or 4× per eye**. At 2× it fills the missing eye. At 4× it also inserts a stereo pair between updates.
+- Existing Alternate OFA profiles switch to Hybrid. Choose 25% or 50% optical flow resolution for Hybrid. Direct DLSS FrameGen requires DLSS Super Resolution. Higher multipliers require Multi Frame Generation support. The optional third-party unlocker is not included.
 
-### CPU and launcher improvements
-
-- Under **Graphics & Advanced**, use **CPU cores** to select Fast or Full on the standard renderer. Fast favors performance cores. Full allows efficiency cores as well. **Render workers** offers Auto or 5–8 workers. Start with Fast and Auto.
-- Inspired by [Larp More Better v0.9.0](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.9.0), the fallback FPS limiter uses a high-resolution timer and reduces its default busy-wait window from 2 ms to 0.75 ms. Headset-driven pacing is unchanged.
-- The updated launcher can retry an interrupted transfer twice during the same download. It checks the returned byte range and verifies the complete archive size and SHA-256 digest before installation.
+The updated provider builds on [OFXR-Bridge](https://github.com/tig3rmast3r/OFXR-Bridge) and contributions from [djules75](https://github.com/djules75/OFXR-Bridge) and [elliotttate](https://github.com/elliotttate/OFXR-Bridge). The nonlinear renderer is unchanged.
 
 ### Update or install
 
-**Existing users** can close the game and select **Check Updates > Update to v0.9.36** in the launcher. This installs the complete package.
+**Existing users** can close the game and select **Check Updates > Update to v0.9.37** in the launcher. This installs the complete package.
 
-**New users** can extract the [full Windows ZIP](https://github.com/egaliTechnology/larp-vr/releases/download/v0.9.36/larp-vr-v0.9.36-standalone-win64.zip) to a writable folder, open **LarpVRLauncher.exe** and select their game folder. The separate launcher download contains only the launcher. Game files and the PureDark plugin are separate.
+**New users** can extract the [full Windows ZIP](https://github.com/egaliTechnology/larp-vr/releases/download/v0.9.37/larp-vr-v0.9.37-standalone-win64.zip) to a writable folder, open **LarpVRLauncher.exe** and select their game folder. The separate launcher download contains only the launcher. Game files and the PureDark plugin are separate.
 
 For PureDark AFW, choose **AER + Reconstruction** or **AER + Reconstruction + FrameGen**, then **AFW** under **Reconstruction Framework**. Use **Install AFW** if the plugin is missing. Select **DLSS FrameGen** for frame generation.
 
 ### Verification
 
-Offline checks on an RTX 5080 covered both eyes at 1x–4x, both optical flow resolutions, queue synchronization, visibility, stereo HUD projection, AFW with DLSS frame generation and OSR. The combined build still needs live headset and AMD testing. Two existing resolution tests and four legacy shader-cache checks remain unresolved.
+Offline RTX 5080 tests covered Alternate DLSS FrameGen at 2× and 4×, Native Hybrid, stereo reticle projection, AFW with DLSS FrameGen and OSR. Live headset and AMD testing remain outstanding. Two existing resolution tests and four legacy shader-cache checks remain unresolved.
 
-[Full changelog](https://github.com/egaliTechnology/larp-vr/compare/v0.9.35...v0.9.36) · [Nonlinear build instructions](https://github.com/egaliTechnology/larp-vr/blob/v0.9.36/vr-package/NONLINEAR.md)
+[Full changelog](https://github.com/egaliTechnology/larp-vr/compare/v0.9.36...v0.9.37) · [Nonlinear build instructions](https://github.com/egaliTechnology/larp-vr/blob/v0.9.37/vr-package/NONLINEAR.md)
