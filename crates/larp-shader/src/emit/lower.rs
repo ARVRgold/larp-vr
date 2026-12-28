@@ -3341,6 +3341,28 @@ thread_local! {
     pub(super) static TEST_USER_ZERO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+// These PS_TexturedDeferred variants paired with MST_DS_TerrainTransform
+// reconstruct P - eye from the depth ray. Only their negative camera origin
+// needs adjusting. The mesh reads the same buffer in shared coordinates.
+fn terrain_origin(stage: HwStage, hash: u64, place: Option<(u8, u32)>, offset: Option<u32>, count: u32) -> bool {
+    stage == HwStage::Ps
+        && place == Some((1, 9 * 8)) // table_place counts dwords, eight per descriptor
+        && offset == Some(192)
+        && count == 4
+        && matches!(
+            hash,
+            0x02ff_1207_8399_abd9
+                | 0x176f_07dc_b0b3_489d
+                | 0x7599_6e7f_1439_cb00
+                | 0xa8d1_0d80_0137_1aa7
+                | 0xb84c_abb9_284b_5ecc
+                | 0xd094_b802_9bf0_da32
+                | 0xd4a2_6c61_d22b_c186
+                | 0xf16e_9999_cf11_3977
+                | 0xf7e1_d1eb_6ccd_3923
+        )
+}
+
 /// Whether a program of `stage` adds the host's zero to its user-data rows: on NVIDIA, in the
 /// stages of a graphics pipeline (`super::shader::USER_ZERO`, LarpCity #2811); compute programs
 /// and other GPUs read their rows as before.
@@ -10376,6 +10398,23 @@ impl<'a> Lower<'a> {
         out
     }
 
+    fn terrain_component(&mut self, word: V, axis: u32) -> V {
+        // These programs leave c0.xyz unused. Keep their root size and use
+        // user_at so NVIDIA reads the same dynamic row as other constants.
+        self.user_reads.insert(axis, UserData {
+            index: axis,
+            slot: 0,
+            root: RootType::Other(super::USER_TERRAIN_ORIGIN),
+            dword: axis,
+        });
+        let bits = self.user_at(axis);
+        let delta = self.as_float(bits);
+        let origin = self.as_float(word);
+        // P - E - (-U - (E - U)) = P for either eye.
+        let corrected = self.s.m.bin(self.cur, Bin::Sub, origin, delta);
+        self.as_int(corrected)
+    }
+
     fn smem(&mut self, inst: &Inst, site: Site) -> Result<(), Why> {
         let Fields::Smem {
             data,
@@ -10523,6 +10562,9 @@ impl<'a> Lower<'a> {
             }
             _ => None,
         };
+        let terrain = terrain_origin(
+            self.x.native.stage, super::by_hash::current_hash(), self.table_place(src), constant, count,
+        );
         // A promoted static table constant view: native root CBV
         // (`b<b_reg>` in `ROOT_CBV_SPACE`, `cbufferLoadLegacy` -> hardware constant cache).
         // Otherwise a table's constant view reads through `SLOT_TABLES` (`t252`) + `heap_view_slot`.
@@ -10553,6 +10595,7 @@ impl<'a> Lower<'a> {
                         self.constants_dword(h, at, a)
                     }
                 };
+                let x = if terrain && k < 3 { self.terrain_component(x, k) } else { x };
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
@@ -10588,6 +10631,7 @@ impl<'a> Lower<'a> {
                     self.cbuffer_dword(h, a)
                 }
             };
+            let x = if terrain && k < 3 { self.terrain_component(x, k) } else { x };
             self.write(inst, Reg::S(code + k as u8), x, None);
         }
         Ok(())
@@ -20156,6 +20200,20 @@ mod s_buffer_load_tests {
         ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
     };
     use crate::{io, ir, resource, structure};
+
+    #[test]
+    fn terrain_origin_is_specific_to_the_pixel_camera_read() {
+        use super::terrain_origin;
+        let ps = 0x176f_07dc_b0b3_489d;
+        let camera = Some((1, 72));
+        assert!(terrain_origin(HwStage::Ps, ps, camera, Some(192), 4));
+        assert!(!terrain_origin(HwStage::Ms, ps, camera, Some(192), 4));
+        assert!(!terrain_origin(HwStage::Ps, 0, camera, Some(192), 4));
+        assert!(!terrain_origin(HwStage::Ps, ps, Some((1, 9)), Some(192), 4));
+        assert!(!terrain_origin(HwStage::Ps, ps, camera, None, 4));
+        assert!(!terrain_origin(HwStage::Ps, ps, camera, Some(176), 4));
+        assert!(!terrain_origin(HwStage::Ps, ps, camera, Some(192), 1));
+    }
 
     const S_ENDPGM: u32 = 0xBF81_0000;
 

@@ -6967,14 +6967,15 @@ impl State {
                 };
                 let mut probe_offset = None;
                 for u in &t.host.user_data {
-                    if matches!(u.root, RootType::Other(crate::shader_replace::USER_NATIVE_PROBE | crate::shader_replace::USER_NATIVE_SHADOW)) {
-                        // Each allowlisted program has exactly one set of c5 constants.
-                        let offset = probe_offset.get_or_insert_with(|| {
-                            if u.root == RootType::Other(crate::shader_replace::USER_NATIVE_SHADOW) {
+                    if matches!(u.root, RootType::Other(crate::shader_replace::USER_NATIVE_PROBE
+                        | crate::shader_replace::USER_NATIVE_SHADOW | larp_shader::emit::USER_TERRAIN_ORIGIN)) {
+                        // Each supported program needs a single eye offset.
+                        let offset = probe_offset.get_or_insert_with(|| match u.root {
+                            RootType::Other(larp_shader::emit::USER_TERRAIN_ORIGIN) => crate::vr::dual::terrain_offset(),
+                            RootType::Other(crate::shader_replace::USER_NATIVE_SHADOW) => {
                                 crate::vr::dual::local_shadow::offset(&stage.shader.hash)
-                            } else {
-                                crate::vr::dual::probe_offset()
                             }
+                            _ => crate::vr::dual::probe_offset(),
                         });
                         values[u.index as usize] = offset[u.dword as usize].to_bits();
                         continue;
