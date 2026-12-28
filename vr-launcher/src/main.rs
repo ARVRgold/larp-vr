@@ -276,6 +276,14 @@ fn sync_vr_preferences(ui: &MainWindow, cfg: &mut LauncherConfig) {
 }
 
 fn read_ui_into_cfg(ui: &MainWindow, cfg: &mut LauncherConfig) {
+    let saved = LauncherConfig::load();
+    merge_ui_and_game(ui, cfg, &saved);
+}
+
+// Compare the UI with the last launcher baseline, not the current file.
+// A control the user edited wins. Untouched controls follow the game's INIs.
+fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &LauncherConfig) {
+    let previous = cfg.clone();
     cfg.game_dir = ui.get_game_dir().to_string();
     cfg.display_mode = ui.get_display_mode();
     cfg.nonlinear_center_index = ui.get_nonlinear_center_index();
@@ -340,6 +348,46 @@ fn read_ui_into_cfg(ui: &MainWindow, cfg: &mut LauncherConfig) {
     cfg.dlss_preset = ui.get_dlss_preset();
     cfg.rr_preset = ui.get_rr_preset();
     cfg.ram_trim = ui.get_ram_trim();
+
+    // Stereo, framegen, handling and VR resolution have mode-specific merge
+    // rules above. Only merge fields shared with F10 here.
+    macro_rules! follow_game {
+        ($($field:ident),+ $(,)?) => {
+            $(if cfg.$field == previous.$field {
+                cfg.$field = saved.$field.clone();
+            })+
+        };
+    }
+    follow_game!(
+        display_mode, vfov, sharpness_pct, skeletal_ik, motion_controls,
+        foveated_dlss_pct, cheeky_periph_dlaa, vrs_mode, adaptive_lod,
+        adaptive_crowd, afw_near, afw_near_veh, hybrid_reflect, dlss_nr_mode,
+        dlss_nr_style, rt_mode, console_profile, perf_overlay, ipd_mm, world_scale,
+        nonlinear_outer, nonlinear_grid, nonlinear_gaze, flat_resolution,
+        upscaler, upscaler_mode, upscaler_sharpening, texture_detail,
+        texture_distance, object_detail_distance, heat_haze, frame_rate,
+        neural_rendering, neural_rendering_scale,
+    );
+    sync_cfg_to_ui(cfg, ui);
+}
+
+fn refresh_after_game(ui: &MainWindow, baseline: &mut LauncherConfig) {
+    let saved = LauncherConfig::load();
+    let mut visible = baseline.clone();
+    merge_ui_and_game(ui, &mut visible, &saved);
+    // Keep pending launcher edits in the UI, separate from the disk baseline.
+    *baseline = saved;
+}
+
+fn watch_game(mut game: std::process::Child, weak: slint::Weak<MainWindow>,
+              cfg: Arc<Mutex<LauncherConfig>>) {
+    std::thread::spawn(move || {
+        if game.wait().is_ok() {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                refresh_after_game(&ui, &mut cfg.lock().unwrap());
+            });
+        }
+    });
 }
 
 fn trigger_update_check(
@@ -467,7 +515,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let mut c = cfg.lock().unwrap();
                 c.game_dir = path_str;
                 if valid {
-                    sync_vr_preferences(&ui, &mut c);
+                    read_ui_into_cfg(&ui, &mut c);
                     let _ = c.save();
                     ui.set_status_error(false);
                     ui.set_status_text("Game folder verified and saved.".into());
@@ -709,7 +757,8 @@ fn main() -> Result<(), slint::PlatformError> {
             read_ui_into_cfg(&ui, &mut c);
             ui.set_game_dir_ok(game_dir_valid(&c.game_dir));
             match launch::launch_game(&c, vr_mode) {
-                Ok(()) => {
+                Ok(game) => {
+                    watch_game(game, ui.as_weak(), cfg.clone());
                     ui.set_status_error(false);
                     ui.set_status_text(
                         if vr_mode {
@@ -782,4 +831,71 @@ fn controls_tab_syncs_with_f10_and_calibration() {
     assert!(ui.get_calibration_dirty());
     ui.invoke_save_weapon();
     assert_eq!(calibration::load(dir.path(), &id).unwrap(), calibration::DEFAULT);
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an interactive desktop for the Slint window backend"]
+fn game_exit_refreshes_f10_without_overwriting_launcher_edits() {
+    const CHILD: &str = "LARP_TEST_LAUNCH_EXIT";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--ignored", "--nocapture"])
+            .env(CHILD, "1").env("LOCALAPPDATA", dir.path()).env_remove("LARP_DATA_DIR")
+            .output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let ui = MainWindow::new().unwrap();
+    let mut c = LauncherConfig::default();
+    c.install_dir = local_app_data_larp();
+    c.game_dir.clear();
+    c.stereo_mode = 10;
+    c.native_rate = 3;
+    c.native_dlss = true;
+    c.adaptive_crowd = 0;
+    c.clarity_history = true;
+    c.vfov = 80;
+    c.upscaler_mode = 4;
+    c.save().unwrap();
+    let cfg = Arc::new(Mutex::new(LauncherConfig::load()));
+    sync_cfg_to_ui(&cfg.lock().unwrap(), &ui);
+    ui.set_vfov(92); // Pending launcher edit, including a conflict with F10.
+    let path = local_app_data_larp().join("vr_settings.ini");
+    let f10 = "stereo_mode = 10\nnative_rate = 4\nnative_dlss = 1\nadaptive_crowd = 2\nvfov = 85\nworld_scale = 1.20\nperf_overlay = 2\n";
+    std::fs::write(&path, f10).unwrap();
+    std::fs::write(config::find_settings_ini(), "resolution = 2688x2496\nupscaler_mode = performance\n").unwrap();
+    let game = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--list"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    watch_game(game, ui.as_weak(), cfg.clone());
+    let timer = slint::Timer::default();
+    let weak = ui.as_weak();
+    let start = std::time::Instant::now();
+    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(20), move || {
+        if weak.upgrade().unwrap().get_adaptive_crowd() == 2 || start.elapsed().as_secs() >= 5 {
+            slint::quit_event_loop().unwrap();
+        }
+    });
+    slint::run_event_loop_until_quit().unwrap();
+    assert_eq!(ui.get_native_output_idx(), 6);
+    assert_eq!(ui.get_adaptive_crowd(), 2);
+    assert_eq!(ui.get_vfov(), 92);
+    assert_eq!(ui.get_upscaler_mode(), 5);
+    assert_eq!(ui.get_vr_resolution_idx(), 5);
+    assert_eq!(ui.get_perf_overlay(), 2);
+    assert!(ui.get_clarity_history());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), f10);
+    // A later F10 write before the next launch must also win on untouched fields.
+    std::fs::write(&path, f10.replace("adaptive_crowd = 2", "adaptive_crowd = 3")).unwrap();
+    let mut c = cfg.lock().unwrap();
+    read_ui_into_cfg(&ui, &mut c);
+    c.game_dir.clear();
+    c.save().unwrap();
+    let saved = LauncherConfig::load();
+    assert_eq!((saved.native_rate, saved.adaptive_crowd, saved.vfov), (4, 3, 92));
+    assert_eq!(saved.world_scale, 1.2);
+    assert_eq!(saved.upscaler_mode, 5);
+    assert!(saved.clarity_history);
 }

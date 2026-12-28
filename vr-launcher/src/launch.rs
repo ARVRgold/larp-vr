@@ -76,7 +76,7 @@ fn deferred_lists_for_launch(vr_mode: bool, stereo_mode: i32, preference: i32) -
     }
 }
 
-pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<()> {
+pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::Child> {
     let nonlinear = vr_mode && cfg.stereo_mode == 8;
     let runtime = if nonlinear { cfg.install_dir.join("nonlinear") } else { cfg.install_dir.clone() };
     let larp_exe = runtime.join("larp.exe");
@@ -219,8 +219,7 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<()> {
     }
 
     cmd.spawn()
-        .with_context(|| format!("Failed to start {}", larp_exe.display()))?;
-    Ok(())
+        .with_context(|| format!("Failed to start {}", larp_exe.display()))
 }
 
 pub fn run_puredark_installer(cfg: &LauncherConfig) -> Result<()> {

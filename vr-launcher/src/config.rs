@@ -576,6 +576,12 @@ fn reconstruction_from(vr: &HashMap<String, String>, previous: i32) -> i32 {
 fn regular_preferences(app: &Path) -> HashMap<String, String> {
     let mut vr = parse_ini_map(&app.join("vr_settings.ini"));
     let env = parse_ini_map(&app.join("launcher_env.ini"));
+    // F10 recreates vr_settings.ini and omits these launcher-only controls.
+    for key in ["foveal_scale", "foveated_gi", "nonlinear_gi", "clarity_lod", "clarity_history", "clarity_periphery"] {
+        if let Some(value) = env.get(key) {
+            vr.entry(key.to_owned()).or_insert_with(|| value.clone());
+        }
+    }
     // F10 may have already changed stereo_mode while Native's forced RT value
     // is still present. Keep the parked preference until the next launcher save.
     if env.get("native_rt_parked").is_some_and(|s| s == "1")
@@ -1151,6 +1157,12 @@ impl LauncherConfig {
                 ("flat_resolution", self.flat_resolution.trim().to_string()),
                 ("graphics_preset", "0".to_string()),
                 ("adaptive_crowd", self.adaptive_crowd.clamp(0, 3).to_string()),
+                ("foveal_scale", FOVEAL_SCALES.get(self.foveal_scale_index as usize).unwrap_or(&0).to_string()),
+                ("foveated_gi", i32::from(self.foveated_gi).to_string()),
+                ("nonlinear_gi", i32::from(self.nonlinear_gi).to_string()),
+                ("clarity_lod", i32::from(self.clarity_lod).to_string()),
+                ("clarity_history", i32::from(self.clarity_history).to_string()),
+                ("clarity_periphery", i32::from(self.clarity_periphery).to_string()),
                 ("regular_preferences_parked", i32::from(nonlinear).to_string()),
                 ("native_rt_parked", i32::from(native).to_string()),
                 ("native_rate", self.native_rate.clamp(1, 4).to_string()),
