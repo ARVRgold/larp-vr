@@ -49,6 +49,19 @@ fn claim(pending: &AtomicUsize, id: usize, eye: Option<usize>, dl: Option<u32>) 
         && dl == Some(81)
         && pending.compare_exchange(id, 0, AcqRel, Acquire).is_ok()
 }
+/// The attachment, if a list written down sets it as a target while this pair's clear is still to
+/// be claimed ([`claim_first`]), else 0.
+pub(crate) fn pending_among(mut targets: impl Iterator<Item = usize>) -> usize {
+    let id = PENDING.load(Acquire);
+    if id != 0 && targets.any(|t| t == id) { id } else { 0 }
+}
+
+/// Lists written down are translated in any order, but the clear has to stand before all draws of
+/// the right eye: whoever records the first one claims it, at the title's call.
+pub(crate) fn claim_first(id: usize) -> bool {
+    claim(&PENDING, id, stereo_hooks::dual_pass_active_eye(), stereo_hooks::current_dl_type())
+}
+
 pub(crate) fn before_draw(list: &HostList, targets: &[usize]) {
     let id = PENDING.load(Acquire);
     if id == 0
@@ -58,6 +71,17 @@ pub(crate) fn before_draw(list: &HostList, targets: &[usize]) {
     {
         return;
     }
+    clear_target(list, id, || claim_first(id));
+}
+
+/// The clear a list written down has claimed, before the draw that claimed it. It does not wait for
+/// that draw, which may be left out while its pipeline is made.
+pub(crate) fn clear_claimed(list: &HostList, id: usize) {
+    crate::list::uses(list, id as This, 4);
+    clear_target(list, id, || true);
+}
+
+fn clear_target(list: &HostList, id: usize, claim: impl FnOnce() -> bool) {
     let Some(tex) = crate::resource::host_copy_made(id as This) else {
         return;
     };
@@ -67,12 +91,7 @@ pub(crate) fn before_draw(list: &HostList, targets: &[usize]) {
     let Some(host) = crate::host::host() else {
         return;
     };
-    if !claim(
-        &PENDING,
-        id,
-        stereo_hooks::dual_pass_active_eye(),
-        stereo_hooks::current_dl_type(),
-    ) {
+    if !claim() {
         return;
     }
     // The verified typed texture has a single slice, mip and plane.
@@ -100,6 +119,18 @@ fn visibility_only_once_for_right_dl81() {
     assert!(claim(&pending, 81, Some(1), Some(81)));
     assert!(!claim(&pending, 81, Some(1), Some(81)));
     assert_eq!(pending.load(Acquire), 0);
+}
+
+#[test]
+fn only_a_list_with_the_attachment_waits_for_its_clear() {
+    PENDING.store(81, Release);
+    assert_eq!(pending_among([3, 81].into_iter()), 81);
+    assert_eq!(pending_among([3, 244].into_iter()), 0);
+    // Not in the right eye: still to be claimed.
+    assert!(!claim_first(81));
+    assert_eq!(pending_among([81].into_iter()), 81);
+    PENDING.store(0, Release);
+    assert_eq!(pending_among([0, 81].into_iter()), 0);
 }
 
 #[test]

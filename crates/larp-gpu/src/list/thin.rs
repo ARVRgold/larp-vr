@@ -70,7 +70,17 @@ const MOST_THREADS: usize = 32;
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = std::env::var("LARP_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase());
+        // Native Stereo has a switch of its own. It reads which render phase a draw belongs to on
+        // the thread that records it: its streams say so ([`Front::note_phase`]).
+        // Here too for direct starts and inherited environment settings.
+        let asked = if crate::vr::active() && crate::vr::native_selected() {
+            if !crate::xr::native_deferred_at_launch() {
+                return false;
+            }
+            None
+        } else {
+            std::env::var("LARP_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase())
+        };
         let auto = asked.as_deref() == Some("auto");
         // Default ON in VODKA (benchmarked +6.8% city FPS, 100% GPU util); opt out via `LARP_DEFER_LISTS=0`/`off`.
         let enabled = match asked.as_deref() {
@@ -80,11 +90,6 @@ pub(crate) fn on() -> bool {
         if !enabled {
             return false;
         }
-        // Native Stereo reads its eye offsets on the thread that records.
-        // Here too for direct starts and inherited environment settings.
-        if crate::vr::active() && crate::vr::native_selected() {
-            return false;
-        }
         // Asked for but no host device yet: said, so a tester does not take a run without it
         // for one with it (jfm1894 on #3863; every caller today comes after the device).
         if crate::host::host().is_none() {
@@ -92,9 +97,27 @@ pub(crate) fn on() -> bool {
             return false;
         }
         let _ = AUTO.set(auto);
+        PHASES.store(crate::xr::native_deferred_at_launch(), Relaxed);
         start();
         true
     })
+}
+
+/// Whether streams name the render phase of their draws ([`Front::note_phase`]).
+static PHASES: AtomicBool = AtomicBool::new(false);
+
+/// While a stream is translated, the calling thread stands in the render phase that recorded it.
+/// The title's own threads translate too, in the middle of a phase of their own, which comes back.
+struct Translating(u64);
+impl Translating {
+    fn begin(phase: u64) -> Self {
+        Self(crate::vr::dual::set_phase(phase))
+    }
+}
+impl Drop for Translating {
+    fn drop(&mut self) {
+        crate::vr::dual::set_phase(self.0);
+    }
 }
 
 mod adapt;
@@ -256,6 +279,11 @@ pub(super) struct Front {
     xr_pass: Option<crate::xr::Pass>,
     closed: bool,
     submitted: bool,
+    /// The render phase the words so far were recorded in ([`Self::note_phase`]).
+    phase: u64,
+    /// The decal attachment among the targets, while its clear for the right eye may still have to
+    /// stand before the next draw ([`Self::claim_decals`]), else 0.
+    decals: usize,
     /// Blocks [`allocate_upload`] handed out while nothing was recorded (the
     /// list closed): kept until the next reset, as without the deferral.
     unrecorded: Vec<Vec<u8>>,
@@ -326,9 +354,36 @@ impl Front {
         self.handed_any = false;
         self.closed = false;
         self.submitted = false;
+        self.phase = 0;
+        self.decals = 0;
         self.retain(pipeline);
         self.xr_pass = crate::pipeline::xr_pass(pipeline);
         self.put([RESET, pipeline as u64]);
+    }
+
+    /// Before a draw or a dispatch: writes down the render phase the calling thread is in and
+    /// the eye, if they are not the ones before.
+    #[inline]
+    fn note_phase(&mut self) {
+        if PHASES.load(Relaxed) {
+            let phase = crate::vr::dual::phase();
+            if phase != self.phase {
+                self.phase = phase;
+                self.put([PHASE, phase]);
+            }
+        }
+    }
+
+    /// The first draw of the right eye to the decal attachment, in the order of the title's calls,
+    /// writes down its clear.
+    #[cold]
+    fn claim_decals(&mut self) {
+        use crate::vr::dual::decal::visibility;
+        let id = self.decals;
+        if visibility::claim_first(id) {
+            self.put([CLEAR_DECALS, id as u64]);
+        }
+        self.decals = visibility::pending_among(std::iter::once(id));
     }
 
     #[inline]
@@ -2332,6 +2387,12 @@ macro_rules! plain {
         $(extern "system" fn $name(this: This $(, $a: $t)*) {
             let f = front(this);
             $(Word::retain($a, f);)*
+            if draws(Plain::$op as u64) {
+                f.note_phase();
+                if f.decals != 0 && !matches!(Plain::$op, Plain::DISPATCH | Plain::DISPATCH_X) {
+                    f.claim_decals();
+                }
+            }
             f.put([Plain::$op as u64, $(Word::word($a)),*]);
         })*
         /// Whether `op` was one of them; made on `list`.
@@ -2409,6 +2470,22 @@ const ROOT_VIEW: u64 = after(18);
 const XR_CAMERA: u64 = after(22);
 // after(19) .. after(21): UAV clears and discards, recorded where the list has them (not in this line:
 // its list table leaves those methods unimplemented, so they are not written down).
+
+/// The render phase of the draws that follow.
+const PHASE: u64 = after(23);
+/// The decal attachment to clear before the next draw to it.
+const CLEAR_DECALS: u64 = after(24);
+
+/// Whether what `op` records may depend on the render phase.
+const fn draws(op: u64) -> bool {
+    op == Plain::DRAW as u64
+        || op == Plain::DRAW_INDEXED as u64
+        || op == Plain::DISPATCH as u64
+        || op == Plain::DISPATCH_X as u64
+        || op == Plain::DISPATCH_MESH as u64
+        || op == Plain::DISPATCH_MESH_X as u64
+        || op == Plain::EXECUTE_INDIRECT as u64
+}
 
 /// Only translation that can be discarded with a fresh, unshared back.
 /// RESET's initial pipeline is just stored. SET_PIPELINE logs first use,
@@ -2773,6 +2850,13 @@ extern "system" fn targets(this: This, count: u32, handles: *const u64, one_rang
         &[count as u64, present, u64::from(depth != 0)],
         &[bytes_of(records.as_ptr(), records.len())],
     );
+    if PHASES.load(Relaxed) {
+        // SAFETY: copies of `RtvRecord`s, `RECORD` words apart; an address in one is only compared.
+        let resource = |i: usize| unsafe {
+            (*records[i * RECORD..].as_ptr().cast::<crate::descriptor::RtvRecord>()).resource as usize
+        };
+        front(this).decals = crate::vr::dual::decal::visibility::pending_among((0..count).map(resource));
+    }
 }
 extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], count: u32, rects: *const Rect) {
     if handle == 0 || color.is_null() {
@@ -2890,6 +2974,8 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
     let (mut calls, mut closed) = (0u64, false);
     let mut counts = ChunkCounts::default();
     let mut skip = abandoned.load(Acquire);
+    // SAFETY: as for `back_mut` below; the borrow ends here.
+    let _translating = Translating::begin(unsafe { super::recording(list) }.phase);
     // Helper re-borrows `back` freshly per opcode so cold `super::*` calls
     // (such as `RESET`, `WAIT_*`, `WRITE*`, `CLOSE`) never alias an active recording borrow.
     let back_mut = || -> &mut Recorded {
@@ -3120,6 +3206,21 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
                 // (Only whether there is an allocator is looked at.)
                 let allocator: This = std::ptr::NonNull::<u64>::dangling().as_ptr().cast_const().cast();
                 super::reset(list, allocator, w[0] as This);
+                back_mut().phase = 0;
+                crate::vr::dual::set_phase(0);
+            }
+            CLEAR_DECALS => super::with_back_state(back_mut(), |host, _| {
+                crate::vr::dual::decal::visibility::clear_claimed(host, w[0] as usize);
+            }),
+            PHASE => {
+                let phase = word(w, 0);
+                back_mut().phase = phase;
+                crate::vr::dual::set_phase(phase);
+                // What a draw reads of its eye is the eye's being drawn. Its present waits for the
+                // translation, so that is still the one it was recorded for.
+                if crate::vr::dual::phase() != phase {
+                    crate::vr::dual::phase_missed();
+                }
             }
             CLOSE => {
                 super::close(list);
@@ -4340,7 +4441,7 @@ mod elision_tests {
             Plain::RESOLVE_QUERIES as u64, Plain::EXECUTE_INDIRECT as u64, Plain::WRITE32 as u64,
             Plain::WRITE64 as u64, Plain::WAIT_VALUE as u64, Plain::WAIT_VALUE64 as u64,
             Plain::SYNC_CACHE as u64, Plain::SYNC_WAIT as u64, UPLOAD, BARRIER, BARRIER_GROUPS,
-            TARGETS, CLEAR_RTV, CLEAR_DSV, COPY_TEXTURE, TABLE, after(19), after(20), after(21), 0xffff,
+            TARGETS, CLEAR_RTV, CLEAR_DSV, COPY_TEXTURE, TABLE, after(19), after(20), after(21), PHASE, CLEAR_DECALS, 0xffff,
         ];
         if cfg!(feature = "diagnostics") {
             work.extend([
@@ -4384,6 +4485,63 @@ mod elision_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_stream_says_the_phase_of_its_draws_and_its_translator_gives_its_own_back() {
+        use crate::vr::dual::{phase, set_phase};
+        PHASES.store(true, Relaxed);
+        let mut list = boxed(0, std::ptr::null(), Made::Front);
+        let this: This = (&raw mut *list).cast_const().cast();
+        assert_eq!(list_reset(this, this, std::ptr::null()), S_OK);
+        let own = set_phase(2);
+        topology(this, 4); // no draw: nothing to say
+        draw(this, 3, 1, 0, 0);
+        dispatch(this, 1, 1, 1);
+        set_phase(82);
+        dispatch(this, 1, 1, 1);
+        set_phase(0);
+        draw(this, 3, 1, 0, 0);
+        let said: Vec<_> = commands(&locked_front(this).words)
+            .filter(|(op, _)| *op == PHASE || draws(*op))
+            .map(|(op, w)| (op, w[0]))
+            .collect();
+        let (draw_op, dispatch_op) = (Plain::DRAW as u64, Plain::DISPATCH as u64);
+        assert_eq!(
+            said,
+            [(PHASE, 2), (draw_op, 3), (dispatch_op, 1), (PHASE, 82), (dispatch_op, 1), (PHASE, 0), (draw_op, 3)]
+        );
+
+        // The next chunk goes on in the phase the last one ended in, whoever translates it, and
+        // the thread that waits for it is back in its own.
+        set_phase(44);
+        draw(this, 3, 1, 0, 0);
+        set_phase(7);
+        let back = for_external(this);
+        assert!(!back.is_null());
+        assert_eq!(phase(), 7);
+        // SAFETY: drained, so nobody else has the back.
+        assert_eq!(unsafe { super::super::recording(back) }.phase, 44);
+        set_phase(44);
+        draw(this, 3, 1, 0, 0);
+        assert!(!commands(&locked_front(this).words).any(|(op, _)| op == PHASE));
+
+        // A new recording starts in none.
+        assert_eq!(list_close(this), S_OK);
+        assert_eq!(list_reset(this, this, std::ptr::null()), S_OK);
+        draw(this, 3, 1, 0, 0);
+        assert!(commands(&locked_front(this).words).any(|c| c == (PHASE, &[44][..])));
+        assert_eq!(list_close(this), S_OK);
+
+        set_phase(7);
+        {
+            let _outer = Translating::begin(3);
+            assert_eq!(phase(), 3);
+            drop(Translating::begin(0));
+            assert_eq!(phase(), 3);
+        }
+        assert_eq!(phase(), 7);
+        set_phase(own);
     }
 
     #[test]

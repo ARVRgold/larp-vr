@@ -41,6 +41,9 @@ option!(BARREL_SHOTS, barrel_shots, set_barrel_shots, 1);
 /// The player's body around the hands: 0 the old arms, 1 new arms, 2 new arms and body.
 option!(BODY_IK, body_ik, set_body_ik, 2);
 option!(PACING_TRACE, pacing_trace, set_pacing_trace, 1);
+// Native Stereo with the title's list calls translated by threads of the layer's, from the next
+// start on (`crate::xr::native_deferred_at_launch`).
+option!(NATIVE_DEFER_LISTS, native_defer_lists, set_native_defer_lists, 1);
 option!(HUD_FOLLOW, hud_follow, set_hud_follow, 2);
 option!(AFW_NEAR, afw_near, set_afw_near, 5);
 static AFW_NEAR_VEH: AtomicU32 = AtomicU32::new(1);

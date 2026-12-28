@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 static AT_START: OnceLock<bool> = OnceLock::new();
+static NATIVE_DEFERRED: OnceLock<bool> = OnceLock::new();
 
 pub fn supported_mode() -> bool {
     matches!(crate::vr::stereo_mode(), 2 | 3 | 5 | 8 | 10)
@@ -24,13 +25,23 @@ pub(crate) fn configure_at_launch() {
         && (crate::vr::rt_per_eye() || crate::vr::asym_aer() || crate::vr::stereo_mode() == 10)
         && available;
     let _ = AT_START.set(on);
+    let deferred = on && crate::vr::native_selected() && crate::vr::native_defer_lists() == 1;
+    let _ = NATIVE_DEFERRED.set(deferred);
     if on {
         crate::vr::vr_log("vr: per-eye RT GI and reflections enabled");
+    }
+    if deferred {
+        crate::vr::vr_log("vr: Native Stereo with deferred command lists");
     }
 }
 
 pub fn enabled_at_launch() -> bool {
     crate::vr::active() && AT_START.get().copied().unwrap_or(false)
+}
+
+/// Whether this process started in Native Stereo with deferred command lists.
+pub(crate) fn native_deferred_at_launch() -> bool {
+    enabled_at_launch() && NATIVE_DEFERRED.get().copied().unwrap_or(false)
 }
 
 pub fn enabled() -> bool {
@@ -210,6 +221,15 @@ mod tests {
         if let Ok(expected) = std::env::var(CHILD) {
             let on = expected == "1";
             assert_eq!(enabled_at_launch(), on);
+            if crate::vr::native_selected() {
+                // On its own switch: the launcher's does not count.
+                let deferred = crate::vr::native_defer_lists() == 1;
+                assert_eq!(native_deferred_at_launch(), deferred);
+                assert_eq!(crate::list::thin_on(), deferred);
+                assert!(!crate::vr::native_needs_restart());
+                return;
+            }
+            assert!(!native_deferred_at_launch());
             assert_eq!(enabled(), on);
             crate::vr::set_rt_per_eye(!on);
             for mode in [6, 3, 5, 8, 2, 4, 7] {
@@ -241,6 +261,9 @@ mod tests {
             ("1", 7, "1", "", "1", "0"),
             ("1", 8, "", "", "1", "0"),
             ("1", 8, "1", "", "1", "1"),
+            ("1", 8, "1\nnative_defer_lists = 1", "", "1", "1"),
+            ("1", 10, "0", "", "1", "1"),
+            ("1", 10, "0\nnative_defer_lists = 1", "", "0", "1"),
         ] {
             let mut profile = format!("stereo_mode = {mode}\n");
             if !pref.is_empty() {
