@@ -1585,6 +1585,7 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
         }
     }
 
+    larp_gpu::vr::late_tick::before_tick();
     larp_hle::reflex::tick_begin();
     #[cfg(feature = "diagnostics")]
     larp_gpu::ticks::calling();

@@ -42,6 +42,8 @@ pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_
 mod pd;
 mod ofxr_osr;
 pub mod framegen;
+pub mod late_tick;
+pub use late_tick::{late_tick, set_late_tick};
 pub(crate) mod osr_fg;
 mod ahead;
 pub mod pose_export;
@@ -1379,6 +1381,7 @@ pub fn save_settings() {
          adaptive_lod = {}\n\
          adaptive_crowd = {}\n\
          pacing_trace = {}\n\
+         late_tick = {}\n\
          hud_follow = {}\n\
          camera_prediction = {}\n\
          afw_near = {}\n\
@@ -1455,6 +1458,7 @@ pub fn save_settings() {
         adaptive_lod(),
         adaptive_crowd(),
         pacing_trace(),
+        late_tick(),
         hud_follow(),
         camera_prediction(),
         afw_near(),
@@ -1590,6 +1594,7 @@ fn load_saved_settings() {
             "adaptive_lod" => if let Ok(n) = val.parse::<u32>() { set_adaptive_lod(n); loaded += 1; },
             "adaptive_crowd" => if let Ok(n) = val.parse::<u32>() { set_adaptive_crowd(n); loaded += 1; },
             "pacing_trace" => if let Ok(n) = val.parse::<u32>() { set_pacing_trace(n); loaded += 1; },
+            "late_tick" => if let Ok(n) = val.parse::<u32>() { set_late_tick(n); loaded += 1; },
             "hud_follow" => if let Ok(n) = val.parse::<u32>() { set_hud_follow(n); loaded += 1; },
             "camera_prediction" => if let Ok(n) = val.parse::<u32>() { set_camera_prediction(n); loaded += 1; },
             "afw_near" => if let Ok(n) = val.parse::<u32>() { set_afw_near(n); loaded += 1; },

@@ -211,6 +211,7 @@ enum VrRow {
     AdaptiveLod,
     AdaptiveCrowd,
     PacingTrace,
+    LateTick,
     HudFollow,
     CameraPrediction,
     AfwNear,
@@ -354,6 +355,7 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::EdgeFade,
     VrRow::ThrottleMirror,
     VrRow::PacingTrace,
+    VrRow::LateTick,
 ];
 
 /// The Weapon Calibration submenu, opened from its row on the VR page.
@@ -451,6 +453,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
                 VrRow::CameraPrediction => !osr && !alternate && !native,
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
                 VrRow::AsymAer => larp_gpu::vr::stereo_mode() == 8,
+                VrRow::LateTick => native,
                 VrRow::RtHistoryFix | VrRow::RtReflHistory => {
                     !native && (!larp_gpu::xr::supported_mode() || !larp_gpu::vr::rt_per_eye())
                 }
@@ -606,7 +609,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::HairSync => vec!["Off".into(), "On".into()],
         VrRow::AdaptiveLod => vec!["Off".into(), "Grass and clutter".into(), "Grass, clutter + distance".into()],
         VrRow::AdaptiveCrowd => vec!["Off".into(), "Down to 70%".into(), "Down to 50%".into(), "Down to 30%".into()],
-        VrRow::PacingTrace => vec!["Off".into(), "On".into()],
+        VrRow::PacingTrace | VrRow::LateTick => vec!["Off".into(), "On".into()],
         VrRow::HudFollow => vec!["Head (default)".into(), "Lazy".into(), "Room".into()],
         VrRow::AfwNear => ["Off", "0.50 m", "0.75 m", "1.00 m", "1.25 m", "1.50 m"].map(String::from).to_vec(),
         VrRow::AfwNearVeh => vec!["Off".into(), "On (1.35 m)".into()],
@@ -798,6 +801,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::AdaptiveLod => vr::adaptive_lod() as usize,
         VrRow::AdaptiveCrowd => vr::adaptive_crowd() as usize,
         VrRow::PacingTrace => vr::pacing_trace() as usize,
+        VrRow::LateTick => vr::late_tick() as usize,
         VrRow::HudFollow => vr::hud_follow() as usize,
         VrRow::CameraPrediction => vr::camera_prediction() as usize,
         VrRow::AfwNear => vr::afw_near() as usize,
@@ -1090,6 +1094,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::AdaptiveLod => vr::set_adaptive_lod(idx as u32),
         VrRow::AdaptiveCrowd => vr::set_adaptive_crowd(idx as u32),
         VrRow::PacingTrace => vr::set_pacing_trace(idx as u32),
+        VrRow::LateTick => vr::set_late_tick(idx as u32),
         VrRow::HudFollow => vr::set_hud_follow(idx as u32),
         VrRow::CameraPrediction => vr::set_camera_prediction(idx as u32),
         VrRow::AfwNear => vr::set_afw_near(idx as u32),
@@ -1307,6 +1312,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::AdaptiveCrowd => ("Adaptive Crowd & Traffic", "When Adaptive LOD is not enough, thin out new pedestrians and vehicles in small steps, and bring them back slowly once the real frame rate holds."),
         VrRow::AdaptiveLod => ("Adaptive LOD", "Adjust grass and small objects to sustain the real frame rate. Uses the headset refresh and FPS divider. Manual graphics overrides win."),
         VrRow::PacingTrace => ("Pacing diagnostics", "Log OpenXR timing, VR CPU work and OFA submission times."),
+        VrRow::LateTick => ("Low Input Delay", "Native Stereo only. Reads your head, hands and sticks just before each picture needs them instead of a frame early. Does not change the picture."),
         VrRow::HudFollow => ("HUD follow", "Move the separate gameplay UI as you turn. Lazy follows large turns smoothly. Room uses the recentered direction."),
         VrRow::CameraPrediction => ("Camera Motion Prediction", "Experimental. Predict game camera movement for Hybrid and PureDark AFW with or without DLSS FG. Disable if you notice edge shimmer."),
         VrRow::AfwNear => ("Disable AFW up close", "PureDark AFW and Kestrel Hybrid. Inside this distance each eye shows its own last real image, turned with the head, instead of a reconstruction. Removes halos and trails around hands and close objects but may add judder to them."),
@@ -3402,6 +3408,7 @@ mod tests {
             (VrRow::AdaptiveCrowd,"adaptive_crowd",3),
             (VrRow::HudFollow,"hud_follow",2),
             (VrRow::PacingTrace,"pacing_trace",1),
+            (VrRow::LateTick,"late_tick",1),
             (VrRow::CameraPrediction,"camera_prediction",1),
             (VrRow::AfwNear,"afw_near",5),
             (VrRow::HybridFill,"hybrid_fill",1),
