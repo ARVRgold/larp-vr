@@ -138,6 +138,10 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
+
+/// Eye minus shared camera origin for terrain pixel shaders. Reserved
+/// user-data words 0..2 are zero outside a Native Stereo eye pass.
+pub const USER_TERRAIN_ORIGIN: u32 = 0x10e;
 pub use lower::{
     host_float_bits, host_max_wave, host_uses_wave32, set_host_max_wave, host_nvidia,
     set_host_nvidia, promote_bindings_enabled, root_budget_guard, with_promote_cbvs_disabled,
