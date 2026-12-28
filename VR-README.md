@@ -241,7 +241,8 @@ Use **Install VIVR** in the launcher, then **Controls → Motion Controls / Arm 
 
 - F10 shows **External Mod**. VIVR handles the arms, aiming and room steps. LARP handles the headset, rendering, HUD, map and weapon wheel. VIVR's separate scope display, interaction rings and 3D wheel are unavailable. Pose export is unnecessary.
 - The standard renderer releases its first-person override for this session. With the older nonlinear renderer, keep LARP first person off with F7 while using VIVR. Avoid switching providers during a game.
-- To go back, exit the game, select **On (Built-in IK)** and launch again. **Controls** also offers repair, update when a newer compatible package is bundled, and uninstall with a settings backup.
+- To go back, exit the game, select **On (Built-in IK)** and launch again. **Controls** also offers repair, updates from the [VIVR releases page](https://github.com/vilaherba-design/gta6-vr/releases), and uninstall with a settings backup.
+- At startup and on **Check Updates**, the launcher checks for a newer stable VIVR ZIP. Choose **Update VIVR** to download it. The launcher verifies the package and checks the game mod against the LARP bridge before replacing files. No update is installed automatically.
 - Files live in `vivr-controls` beside the launcher. Do not put the standalone VIVR package in `mods`. For troubleshooting check `vivr-controls/vivr_host.log` and `%LOCALAPPDATA%/larp/vr.log`. Leave custom mod directories disabled for VIVR.
 
 ### Pose export for external body mods
