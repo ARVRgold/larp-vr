@@ -13,6 +13,14 @@ mod overlap;
 mod ped_hooks;
 mod stereo_hooks;
 pub(crate) use stereo_hooks::probe_offset;
+
+pub(crate) fn terrain_offset() -> [f32; 3] {
+    if stereo_hooks::dual_pass_active_eye().is_some_and(stereo_hooks::local_shadow_eye_pass) {
+        probe_offset()
+    } else {
+        [0.; 3]
+    }
+}
 mod stereo_temporal;
 mod vrik;
 static READY: AtomicBool = AtomicBool::new(false);
