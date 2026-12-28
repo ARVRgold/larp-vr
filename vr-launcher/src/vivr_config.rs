@@ -23,6 +23,12 @@ const MANAGED: &[(&str, &str)] = &[
 /// Prepare a copy for the external mod. Preserve hand calibration, controls,
 /// non-rendering options and other sections. The caller checks the final size.
 pub fn configure(original: &str) -> String {
+    configure_view(original, None)
+}
+
+// VIVR OtherView suspends the camera and hands after 600 ms of >4 degrees
+// mismatch. Match the title camera FOV that LARP actually writes.
+pub fn configure_view(original: &str, view: Option<(i32, bool)>) -> String {
     let mut lines = Vec::new();
     let mut section = "";
     let mut insert = None;
@@ -43,8 +49,16 @@ pub fn configure(original: &str) -> String {
             } else {
                 (section, key)
             };
+            if view.is_some() && area.eq_ignore_ascii_case("keys")
+                && (name.eq_ignore_ascii_case("aim_dot") || name.eq_ignore_ascii_case("aim_dot_next"))
+            {
+                continue;
+            }
             if area.eq_ignore_ascii_case("mod")
-                && MANAGED.iter().any(|(k, _)| name.eq_ignore_ascii_case(k))
+                && (MANAGED.iter().any(|(k, _)| name.eq_ignore_ascii_case(k))
+                    || view.is_some() && (name.eq_ignore_ascii_case("fov")
+                        || name.eq_ignore_ascii_case("aim_dot")
+                        || name.eq_ignore_ascii_case("fov_from_headset")))
             {
                 continue;
             }
@@ -55,8 +69,20 @@ pub fn configure(original: &str) -> String {
         lines.push("[mod]");
         lines.len()
     });
-    let settings: Vec<_> = MANAGED.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+    let mut settings: Vec<_> = MANAGED.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+    if let Some((deg, dot)) = view {
+        settings.push(format!("aim_dot = \"{}\"", if dot { "auto" } else { "off" }));
+        settings.push(format!("fov = {}", deg.clamp(60, 115)));
+        settings.push("fov_from_headset = false".to_owned());
+    }
     lines.splice(insert..insert, settings.iter().map(String::as_str));
+
+    if view.is_some() {
+        // Both native shortcuts change DOT_ON behind the bridge's back.
+        // F10 is the single writer while the LARP adapter is active.
+        lines.insert(0, "keys.aim_dot_next = \"none\"");
+        lines.insert(0, "keys.aim_dot = \"none\"");
+    }
 
     // The upstream template exceeds VIper's 4096-byte configuration block.
     // A '#' inside a quoted value is data, so drop only whole comment lines.
@@ -96,4 +122,40 @@ mod tests {
         assert!(config.len() <= 4096);
         assert_eq!(configure(&config), config);
     }
+}
+
+#[test]
+fn external_camera_matches_larp_without_changing_calibration() {
+    let source = "mod.fov = 90\n[mod]\nFOV = 95\nfov_from_headset = true\neye_up = 0.07\n[other]\nfov = 75\n";
+    let view = configure_view(source, Some((80, true)));
+    assert_eq!(view.matches("fov = 80\n").count(), 1);
+    assert!(!view.contains("90") && !view.contains("95"));
+    assert!(view.contains("fov_from_headset = false\n"));
+    assert!(view.ends_with("eye_up = 0.07\n[other]\nfov = 75\n"));
+    assert_eq!(configure(&view), view);
+    assert_eq!(configure_view(&view, Some((80, true))), view);
+    assert!(configure_view(&view, Some((120, true))).contains("fov = 115\n"));
+}
+
+#[test]
+fn shared_aim_dot_replaces_both_forms_and_preserves_other_sections() {
+    let old = "mod.aim_dot = \"off\"\n[mod]\nAIM_DOT = \"off\"\naim_dot_scale = 1.6\n[other]\naim_dot = 2\n";
+    let on = configure_view(old, Some((80, true)));
+    assert_eq!(on.matches("aim_dot = \"auto\"").count(), 1);
+    assert!(!on.contains("off"));
+    let off = configure_view(&on, Some((80, false)));
+    assert!(!off.contains("auto"));
+    assert!(off.contains("aim_dot = \"off\""));
+    assert!(off.ends_with("aim_dot_scale = 1.6\n[other]\naim_dot = 2\n"));
+    assert_eq!(configure(&off), off);
+    assert_eq!(configure_view(&off, Some((80, true))), on);
+}
+
+#[test]
+fn aim_dot_has_one_writer_without_touching_other_bindings() {
+    let cfg = configure_view("[keys]\naim_dot = F5\naim_dot_next = F6\nother = F8\n[mod]\n", Some((80,true)));
+    assert!(!cfg.contains("F5") && !cfg.contains("F6"));
+    assert!(cfg.contains("other = F8"));
+    assert_eq!(cfg, configure_view(&cfg, Some((80,true))));
+    assert_eq!(cfg, configure(&cfg));
 }

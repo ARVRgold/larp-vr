@@ -996,8 +996,8 @@ export component MainWindow inherits Window {
                         SettingRow {
                             title: root.has-vivr ? ("VIVR " + root.vivr-version + "  •  Experimental") : "Optional VIVR motion controls";
                             subtitle: root.skeletal-ik == 3
-                                ? (root.stereo-mode == 8 ? "Nonlinear: switch LARP first person off with F7. Restart to change providers." : "VIVR owns first person, aim and room steps. F10 shows External Mod. Restart to switch.")
-                                : "Install, then select VIVR above. Settings below apply to built-in IK.";
+                                ? (root.stereo-mode == 8 ? "Nonlinear: switch LARP first person off with F7. Restart to change providers." : "Aim Dot follows F10. Repair keeps your settings and restores the LARP-compatible module.")
+                                : "Install, then select VIVR above. Aim Dot works with both VIVR and built-in IK.";
                             HorizontalLayout {
                                 spacing: 6px;
                                 ActionButton {

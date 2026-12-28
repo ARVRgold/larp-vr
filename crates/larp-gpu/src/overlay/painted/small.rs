@@ -2,7 +2,7 @@
 //! generation the rate shown), then unless hidden the frame time and the 1 % low.
 
 use super::super::panels::{self, Part};
-use super::super::perf::alternate_label;
+use super::super::perf::{alternate_label, display_multiplier};
 use super::canvas::{Align, Canvas};
 use super::paint::{O_CYAN, O_LABEL, O_WHITE, Snapshot};
 
@@ -17,7 +17,7 @@ pub(super) fn scale(height: u32) -> f32 {
 
 fn output_label(output: u32, alternate: Option<&str>) -> Option<String> {
     match (output, alternate) {
-        (1..=4, Some(label)) => Some(format!("{label} {output}x")),
+        (1..=4, Some(label)) => Some(format!("{label} {}x", display_multiplier(output, label))),
         (n, None) if n > 1 => Some("FG".into()),
         _ => None,
     }
@@ -113,7 +113,12 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
 
 #[test]
 fn alternate_labels_match_the_stereo_output_multiplier() {
-    for label in ["OFA AER", "Hybrid AER", "OFA fallback", "Native Hybrid", "Native OFA"] {
+    for label in ["Hybrid AER", "OFA fallback", "DLSS FG AER"] {
+        assert_eq!(output_label(0, Some(label)), None);
+        assert_eq!(output_label(1, Some(label)), Some(format!("{label} 2x")));
+        assert_eq!(output_label(2, Some(label)), Some(format!("{label} 4x")));
+    }
+    for label in ["Native", "Native DLSS FG", "Native Hybrid", "Native OFA"] {
         assert_eq!(output_label(0, Some(label)), None);
         assert_eq!(output_label(1, Some(label)), Some(format!("{label} 1x")));
         assert_eq!(output_label(2, Some(label)), Some(format!("{label} 2x")));

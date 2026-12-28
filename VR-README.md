@@ -237,10 +237,12 @@ These features draw on ideas from [Kestrel Next v0.20.1](https://github.com/nian
 
 ### Optional VIVR motion controls (experimental)
 
-Use **Install VIVR** in the launcher, then **Controls → Motion Controls / Arm IK → VIVR (Experimental)** and **Launch VR**. This installs the [vilaherba-design VIVR 0.9.196](https://github.com/vilaherba-design/gta6-vr/releases/tag/v0.9.196) game mod with a LARP-specific bridge. The upstream mod targets game build 1.0.2.1. Installation alone leaves your current controls selected. Use the launcher each time you want VIVR.
+Use **Install VIVR** in the launcher, then **Controls → Motion Controls / Arm IK → VIVR (Experimental)** and **Launch VR**. This installs the [vilaherba-design VIVR 0.9.198](https://github.com/vilaherba-design/gta6-vr/releases/tag/v0.9.198) game mod with a LARP-specific bridge. The upstream mod targets game build 1.0.2.1. Installation alone leaves your current controls selected. Use the launcher each time you want VIVR.
 
-- F10 shows **External Mod**. VIVR handles the arms, aiming and room steps. LARP handles the headset, rendering, HUD, map and weapon wheel. VIVR's separate scope display, interaction rings and 3D wheel are unavailable. Pose export is unnecessary.
-- The standard renderer releases its first-person override for this session. With the older nonlinear renderer, keep LARP first person off with F7 while using VIVR. Avoid switching providers during a game.
+- When upgrading from v0.9.40, use **Update VIVR** or **Repair VIVR** once under **Controls** to install the new bridge. VIVR 0.9.198 is bundled for offline installation and repair.
+- **Aim Dot** in F10 and the launcher controls VIVR’s red dot. The two standalone dot hotkeys are disabled to keep the controls synchronized. The launcher matches the VIVR camera FOV on launch. Restart after changing FOV.
+- VIVR handles the arms, aiming and room steps. LARP handles the headset, rendering, HUD, map and weapon wheel. VIVR's separate scope display, interaction rings and 3D wheel are unavailable. Pose export is unnecessary.
+- The standard renderer releases its first-person override for this session. With the older nonlinear renderer, keep LARP first person off with F7 while using VIVR. Restart to switch providers with nonlinear. In a standard VIVR session, F10 **Camera Perspective** switches between **First Person** with built-in arms and **VIVR First Person**.
 - To go back, exit the game, select **On (Built-in IK)** and launch again. **Controls** also offers repair, updates from the [VIVR releases page](https://github.com/vilaherba-design/gta6-vr/releases), and uninstall with a settings backup.
 - At startup and on **Check Updates**, the launcher checks for a newer stable VIVR ZIP. Choose **Update VIVR** to download it. The launcher verifies the package and checks the game mod against the LARP bridge before replacing files. No update is installed automatically.
 - Files live in `vivr-controls` beside the launcher. Do not put the standalone VIVR package in `mods`. For troubleshooting check `vivr-controls/vivr_host.log` and `%LOCALAPPDATA%/larp/vr.log`. Leave custom mod directories disabled for VIVR.

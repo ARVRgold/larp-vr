@@ -509,6 +509,8 @@ fn vr_resolution_indices(s: &State) -> Vec<usize> {
 
 fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
     match r {
+        VrRow::FirstPerson if larp_gpu::vr::vivr::launched() =>
+            vec!["Third Person".into(), "First Person".into(), "VIVR First Person".into()],
         VrRow::FirstPerson => vec!["Third Person".into(), "First Person".into()],
         VrRow::DisplayMode => vec![
             "VR (Head Tracked)".into(),
@@ -577,7 +579,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         }).collect(),
         VrRow::TrackedHands => vec!["Off".into(), if larp_gpu::vr::larp_arms() && !crate::firstperson::on() {
             "Paused (third person)".into()
-        } else { "On (first person)".into() }, "External mod (body mod arms)".into()],
+        } else { "On (first person)".into() }, if larp_gpu::vr::vivr::launched() { "VIVR".into() } else { "External mod (body mod arms)".into() }],
         VrRow::FgBackend => vec!["OFA".into(), "DLSS FrameGen".into()],
         VrRow::OfaResolution => VR_OFA_RESOLUTIONS.iter().map(|n| format!("{n}%")).collect(),
         VrRow::FgHalfLock => {
@@ -690,6 +692,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
 fn vr_current_idx(s: &State, r: VrRow) -> usize {
     use larp_gpu::vr;
     match r {
+        VrRow::FirstPerson if vr::vivr::selected() => 2,
         VrRow::FirstPerson => usize::from(crate::firstperson::on()),
         VrRow::DisplayMode => (vr::display_mode() as usize).min(4),
         VrRow::ConsoleProfile => (vr::console_profile() as usize).min(2),
@@ -863,6 +866,10 @@ fn set_launcher_nonlinear_flag(on: bool) {
 fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
     use larp_gpu::vr;
     match r {
+        VrRow::FirstPerson if idx == 2 && vr::vivr::launched() => {
+            vr_apply(s, VrRow::TrackedHands, 2);
+            return;
+        }
         VrRow::FirstPerson => {
             if let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson) {
                 change(s,o,Some(usize::from(idx!=0)));
@@ -969,6 +976,14 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::WristPitch => vr::set_wrist_pitch_deg(idx.min(36) as i32*5-90),
         VrRow::TrackedHands => {
             if idx == 2 {
+                if vr::vivr::launched() {
+                    crate::firstperson::set(false);
+                    vr::set_motion_controls(false);
+                    vr::set_tracked_hands(2);
+                    vr::save_settings();
+                    s.menu.note = Some("VIVR controls the camera and arms. Allow a few seconds for the switch.".into());
+                    return;
+                }
                 // An external body mod in mods\ moves the arms and aims with the hands:
                 // larp-vr's IK and motion aim off, the camera mode left as it is.
                 vr::set_motion_controls(false);
@@ -1131,6 +1146,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
 
 fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
     match r {
+        VrRow::FirstPerson if larp_gpu::vr::vivr::launched() => ("Camera Perspective", "First Person switches to standard arms. VIVR First Person restores VIVR camera and arms. Allow a few seconds."),
         VrRow::FirstPerson => ("Camera Perspective", "Toggle First Person and Third Person live (or press F7)."),
         VrRow::DisplayMode => ("VR Display Mode", "VR (Head Tracked) is default, or choose a room-fixed 3D Screen (Small/Med/Large/IMAX)."),
         VrRow::ConsoleProfile => ("Console Profile", "Switch between Xbox Series X, Xbox Series S (lighter LODs for higher FPS), and PS5 Pro (VR-Tuned: higher textures/water/hair/shadows without heavy RR/RT/BVH)."),
@@ -2011,9 +2027,25 @@ fn act_on(s: &mut State, act: u32) {
 
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
+// A native camera choice also releases VIVR's scripted camera. VIVR
+// observes skeletal_ik on disk, including when F7 bypasses vr_apply.
+fn release_vivr(target: Target) {
+    use larp_gpu::vr;
+    if target == Target::FirstPerson && vr::vivr::selected() {
+        vr::set_tracked_hands(u32::from(crate::firstperson::on()));
+        vr::set_motion_controls(std::env::var_os("LARP_VIVR_PREVIOUS_AIM").is_none_or(|v| v != "0"));
+        vr::save_settings();
+    }
+}
+
 fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
+        // VIVR temporarily disables the native camera without changing the file.
+        if opt.def.target == Target::FirstPerson {
+            super::ours(opt.def.target, opt.written());
+            release_vivr(opt.def.target);
+        }
         return;
     }
     let (was, def) = (opt.text(opt.wanted), opt.def);
@@ -2044,6 +2076,7 @@ fn change(s: &mut State, o: usize, to: Pick) {
         }
         When::Start(why) => format!("at the next start ({why})"),
     };
+    release_vivr(def.target);
     println!(
         "settings       menu: {} {} -> {}, {when}; {saved}",
         def.key,
@@ -3136,6 +3169,18 @@ mod tests {
         let mut guard = state();
         let s = guard.as_mut().unwrap();
         s.menu.page = VR_PAGE;
+        if std::env::var_os("TEST_VIVR_SWITCH").is_some() {
+            vr_apply(s, VrRow::FirstPerson, 1);
+            for via in [VrRow::FirstPerson, VrRow::TrackedHands] {
+                vr_apply(s, VrRow::FirstPerson, 2);
+                assert_eq!(vr_current_idx(s,VrRow::FirstPerson),2);
+                assert!(!crate::firstperson::on() && !vr::motion_controls());
+                vr_apply(s, via, 1);
+                assert!(crate::firstperson::on() && vr::larp_arms() && vr::motion_controls());
+                assert!(std::fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap().contains("skeletal_ik = 1"));
+            }
+            return;
+        }
         vr::set_stereo_mode(3);
         assert_eq!(vr_current_idx(s, VrRow::RtPerEye), 0);
         vr_apply(s, VrRow::RtPerEye, 1);
@@ -3199,6 +3244,21 @@ mod tests {
         vr_apply(s,VrRow::TrackedHands,1);
         assert!(crate::firstperson::on());
         assert!(std::fs::read_to_string(root.join("settings.ini")).unwrap().contains("first_person = on"));
+        crate::firstperson::set(false);
+        vr_apply(s,VrRow::FirstPerson,1);
+        assert!(crate::firstperson::on());
+        crate::firstperson::set(false);
+        vr_apply(s,VrRow::TrackedHands,2);
+        vr_apply(s,VrRow::TrackedHands,1);
+        assert!(crate::firstperson::on() && vr::larp_arms());
+        let child_root = root.join("switch");
+        std::fs::create_dir_all(&child_root).unwrap();
+        let switch = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env(CHILD, &child_root).env("LOCALAPPDATA", &child_root)
+            .env("TEST_VIVR_SWITCH", "1").env("VIVR_PUENTE_LARPVR", "1")
+            .env("LARP_VIVR_PREVIOUS_AIM", "1").output().unwrap();
+        assert!(switch.status.success(), "{}", String::from_utf8_lossy(&switch.stderr));
         vr_apply(s,VrRow::TrackedHands,0);
         for (row,key,max) in [
             (VrRow::HairSync,"hair_sync",1),

@@ -1,0 +1,121 @@
+// The stock action toggles rather than setting an absolute value. Seed
+// from the exact module configuration and advance only on queue success.
+fn dot_choice(text: &str) -> Option<bool> {
+    text.lines().find_map(|line| {
+        let (key, value) = line.split('#').next()?.split_once('=')?;
+        if !key.trim().eq_ignore_ascii_case("aim_dot") {
+            return None;
+        }
+        match value.trim().trim_matches('"') {
+            "auto" | "on" | "1" => Some(true),
+            "off" | "0" => Some(false),
+            _ => None,
+        }
+    })
+}
+
+fn initial_dot(text: &str) -> Option<bool> {
+    let mut in_mod = false;
+    for line in text.lines() {
+        if line.trim().starts_with('[') {
+            in_mod = line.split('#').next()?.trim().eq_ignore_ascii_case("[mod]");
+        } else if in_mod {
+            if let Some(on) = dot_choice(line) {
+                return Some(on);
+            }
+        }
+    }
+    None
+}
+
+fn sync_dot(
+    current: &mut bool,
+    desired: Option<bool>,
+    send: impl FnOnce(&[u8]) -> i32,
+) -> Option<i32> {
+    let next = desired?;
+    if next == *current {
+        return None;
+    }
+    let status = send(b"aim_dot");
+    if status == 0 {
+        *current = next;
+    }
+    Some(status)
+}
+
+fn follow_dot(address: usize, config: &[u8]) {
+    let Some(mut current) = initial_dot(&String::from_utf8_lossy(config)) else {
+        return;
+    };
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let file = std::path::PathBuf::from(local).join("larp/vr_settings.ini");
+    // Loaded VIper modules remain resident for the lifetime of this process.
+    // SAFETY: the linked module exports this exact VIper ABI function.
+    let queue: unsafe extern "C" fn(*const u8, usize) -> i32 =
+        unsafe { std::mem::transmute(address) };
+    let worker = std::thread::Builder::new()
+        .name("VIVR Aim Dot".into())
+        .spawn(move || {
+            log!("VIVR Aim Dot: following LARP settings, initial={current}");
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let Ok(text) = std::fs::read_to_string(&file) else {
+                    continue;
+                };
+                // VIper queues on the game thread. Do not invoke a mod before
+                // its first update or block OpenXR on settings file access.
+                if !crate::shm::game_state().is_some_and(|s| s.calls != 0) {
+                    continue;
+                }
+                let result = sync_dot(&mut current, dot_choice(&text), |name| {
+                    // SAFETY: VIper copies the name during this call.
+                    unsafe { queue(name.as_ptr(), name.len()) }
+                });
+                match result {
+                    None | Some(-3) => (),
+                    Some(0) => log!("VIVR Aim Dot: queued {current}"),
+                    Some(code) => {
+                        log!("VIVR Aim Dot: action unavailable ({code})");
+                        break;
+                    }
+                }
+            }
+        });
+    if let Err(e) = worker {
+        log!("VIVR Aim Dot: could not start settings watcher: {e}");
+    }
+}
+
+#[test]
+fn larp_dot_follows_changes_once_and_retries_startup() {
+    let mut on = initial_dot("[keys]\naim_dot = off\n[mod]\naim_dot = \"auto\"\n").unwrap();
+    for line in [
+        "aim_dot_scale=0",
+        "aim_dot = ",
+        "aim_dot=1",
+        "aim_dot = 1 # on",
+    ] {
+        assert_eq!(sync_dot(&mut on, dot_choice(line), |_| panic!()), None);
+    }
+    assert_eq!(
+        sync_dot(&mut on, dot_choice("aim_dot = 0"), |_| -3),
+        Some(-3)
+    );
+    assert!(on);
+    assert_eq!(
+        sync_dot(&mut on, Some(false), |name| {
+            assert_eq!(name, b"aim_dot");
+            0
+        }),
+        Some(0)
+    );
+    assert!(!on);
+    assert_eq!(sync_dot(&mut on, Some(false), |_| panic!()), None);
+    assert_eq!(sync_dot(&mut on, Some(true), |_| -1), Some(-1));
+    assert!(!on);
+    assert_eq!(sync_dot(&mut on, Some(true), |_| 0), Some(0));
+    assert!(on);
+}

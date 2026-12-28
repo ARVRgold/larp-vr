@@ -11,10 +11,11 @@ use std::{
 };
 
 pub const MODE: i32 = 3;
-pub const VERSION: &str = "0.9.196";
+pub const VERSION: &str = "0.9.198";
 const BRIDGE: &[u8] = include_bytes!("../assets/vivr_larp.bin");
-const ARCHIVE: &str = "8d1d3369253b4c9a95ae732b1c6c07a74a6384c56452b5805fca5e1e4a517614";
-const GAME: &str = "d84e330d8db07be5fb84ab16d8e8192a01e6ae3e8df5b94814d0c15e45e77fef";
+const BUNDLED: &[u8] = include_bytes!("../assets/vivr_stock.bin");
+const GAME: &str = "9d907b0825dd074a0bea51aecad98d3924e0b5448d79a253970f45d836902d23";
+
 const MARKER: &str = "larp-vivr.txt";
 const FILES: &[&str] = &[
     "vivr_host.dll",
@@ -62,6 +63,7 @@ pub fn current(root: &Path) -> bool {
     fs::read_to_string(dir.join(MARKER))
         .is_ok_and(|s| s.lines().nth(1) == Some(hash(BRIDGE).as_str()))
         && FILES.iter().all(|name| dir.join(name).is_file())
+        && validate(&dir).is_ok()
 }
 
 #[derive(serde::Deserialize)]
@@ -91,12 +93,6 @@ fn package(v: &str, size: u64, checksum: &str) -> Result<updater::ReleaseInfo> {
         checksum.len() == 64 && checksum.bytes().all(|b| b.is_ascii_hexdigit()),
         "Invalid VIVR SHA-256"
     );
-    if v == VERSION {
-        ensure!(
-            checksum.eq_ignore_ascii_case(ARCHIVE),
-            "VIVR checksum changed"
-        );
-    }
     let name = format!("gta6-vr-v{v}.zip");
     Ok(updater::ReleaseInfo {
         tag: v.into(),
@@ -113,9 +109,13 @@ fn package(v: &str, size: u64, checksum: &str) -> Result<updater::ReleaseInfo> {
     })
 }
 
-fn select_release(r: Release) -> Result<updater::ReleaseInfo> {
+fn select_release(r: Release, requested: Option<&str>) -> Result<updater::ReleaseInfo> {
     ensure!(!r.draft && !r.prerelease, "VIVR release is not stable");
     let v = r.tag_name.strip_prefix('v').context("Invalid VIVR tag")?;
+    ensure!(
+        requested.is_none_or(|want| want == v),
+        "VIVR release tag changed"
+    );
     let asset = r
         .assets
         .iter()
@@ -129,17 +129,21 @@ fn select_release(r: Release) -> Result<updater::ReleaseInfo> {
     package(v, asset.size, checksum)
 }
 
-fn fetch(endpoint: &str) -> Result<updater::ReleaseInfo> {
+fn fetch(requested: Option<&str>) -> Result<updater::ReleaseInfo> {
+    let endpoint = match requested {
+        None => "latest".to_string(),
+        Some(v) => format!("tags/v{}", version(v)?),
+    };
     let url = format!("https://api.github.com/repos/vilaherba-design/gta6-vr/releases/{endpoint}");
     let mut response = ureq::get(&url)
         .header("User-Agent", "larp-vr-launcher/0.1")
         .header("Accept", "application/vnd.github+json")
         .call()?;
-    select_release(response.body_mut().read_json()?)
+    select_release(response.body_mut().read_json()?, requested)
 }
 
 pub fn latest() -> Result<String> {
-    Ok(fetch("latest")?.tag)
+    Ok(fetch(None)?.tag)
 }
 
 pub fn target(root: &Path, latest: &str) -> Version {
@@ -160,6 +164,7 @@ fn compatible(bytes: &[u8]) -> Result<()> {
         "Expected x64 VIVR"
     );
     let table = pe.export_table()?.context("Missing VIper exports")?;
+    let mut action = false;
     let mut hook = false;
     let mut link = false;
     for (ptr, index) in table.name_iter() {
@@ -168,6 +173,7 @@ fn compatible(bytes: &[u8]) -> Result<()> {
             continue;
         }
         match table.name_from_pointer(ptr)? {
+            b"viper_queue_action" => action = true,
             b"viper_input_hook" => hook = true,
             b"VIPER_LINK" => {
                 let addr = pe
@@ -185,6 +191,10 @@ fn compatible(bytes: &[u8]) -> Result<()> {
     ensure!(
         hook && link,
         "Incompatible VIper bridge. Check for a LARP update."
+    );
+    ensure!(
+        action && bytes.windows(7).any(|w| w == b"aim_dot"),
+        "VIVR lacks the Aim Dot action interface. Existing installation unchanged."
     );
     for key in [
         "larpvr_view",
@@ -276,8 +286,21 @@ pub fn prepare(root: &Path, runtime: &Path, selected: bool) -> Result<Option<Pat
     }
     ensure!(current(root), "Install or update VIVR in Controls first.");
     let dir = folder(root);
-    validate(&dir)?;
     Ok(Some(std::path::absolute(dir)?))
+}
+
+pub fn sync_view(dir: &Path, vfov: i32, dot: bool) -> Result<()> {
+    use std::io::Write;
+    let path = dir.join("vivr.toml");
+    let old = fs::read_to_string(&path)?;
+    let new = vivr_config::configure_view(&old, Some((vfov, dot)));
+    if old != new {
+        ensure!(new.len() <= 4096, "VIVR camera settings exceed 4096 bytes");
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(new.as_bytes())?;
+        tmp.persist(path)?;
+    }
+    Ok(())
 }
 
 pub fn activate(cmd: &mut Command, dir: Option<&Path>) {
@@ -286,21 +309,26 @@ pub fn activate(cmd: &mut Command, dir: Option<&Path>) {
         cmd.env("LARP_MODS_DIR", dir)
             .env("VIVR_PUENTE_LARPVR", "1")
             .env("VIVR_LOADER", "1")
-            .env("VIPER_VR_LOADER", "1")
-            .env("LARP_VR_ROOMSTEP", "0");
+            .env("VIPER_VR_LOADER", "1");
     }
 }
 
-pub fn install(root: &Path, latest: &str, progress: impl FnMut(f32, String)) -> Result<()> {
+pub fn install(root: &Path, latest: &str, mut progress: impl FnMut(f32, String)) -> Result<()> {
     let v = target(root, latest).to_string();
-    let release = if v == VERSION {
-        package(VERSION, 7_778_746, ARCHIVE)?
+    let file = if v == VERSION {
+        use std::io::{Seek, Write};
+        progress(
+            0.3,
+            format!("Preparing bundled VIVR {v} with F10 Aim Dot..."),
+        );
+        let mut file = tempfile::tempfile_in(root)?;
+        file.write_all(BUNDLED)?;
+        file.rewind()?;
+        file
     } else {
-        let r = fetch(&format!("tags/v{v}"))?;
-        ensure!(r.tag == v, "VIVR tag changed. Check updates again.");
-        r
+        let release = fetch(Some(&v))?;
+        updater::download_archive(&release, root, progress)?
     };
-    let file = updater::download_archive(&release, root, progress)?;
     stage(root, file, &v)
 }
 
@@ -326,14 +354,19 @@ fn stage(root: &Path, file: fs::File, v: &str) -> Result<()> {
     fs::write(next.join("vivr_host.dll"), BRIDGE)?;
     let game = fs::read(next.join("vivr.dll"))?;
     compatible(&game)?;
-    fs::write(next.join(MARKER), identity(v, &hash(&game)))?;
+    let digest = hash(&game);
+    fs::write(next.join(MARKER), identity(v, &digest))?;
     let old = dir.join("vivr.toml");
     let original = if old.is_file() {
         old
     } else {
         next.join("vivr.toml")
     };
-    let config = vivr_config::configure(&fs::read_to_string(original)?);
+    let cfg = crate::config::LauncherConfig::load();
+    let config = vivr_config::configure_view(
+        &fs::read_to_string(original)?,
+        Some((cfg.vfov, cfg.handling[5] != 0)),
+    );
     ensure!(
         config.len() <= 4096,
         "VIVR needs a settings file of at most 4096 bytes."
@@ -406,20 +439,20 @@ mod tests {
             assert_eq!(target(root, older).to_string(), "0.9.999");
         }
         let release = |pre, sha: &str| Release {
-            tag_name: "v0.9.197".into(),
+            tag_name: "v0.9.199".into(),
             draft: false,
             prerelease: pre,
             assets: vec![Asset {
-                name: "gta6-vr-v0.9.197.zip".into(),
+                name: "gta6-vr-v0.9.199.zip".into(),
                 size: 100,
                 digest: Some(format!("sha256:{sha}")),
             }],
         };
-        assert!(select_release(release(true, ARCHIVE)).is_err());
-        assert!(select_release(release(false, "invalid")).is_err());
+        assert!(select_release(release(true, GAME), None).is_err());
+        assert!(select_release(release(false, "invalid"), None).is_err());
         assert_eq!(
-            select_release(release(false, ARCHIVE)).unwrap().tag,
-            "0.9.197"
+            select_release(release(false, GAME), None).unwrap().tag,
+            "0.9.199"
         );
     }
 
@@ -447,6 +480,11 @@ mod tests {
                     .position(|w| w == header)
                     .unwrap();
                 data[offset + 8] = 3;
+            }
+            if v == "0.9.200" && file == "vivr.dll" {
+                let key = b"viper_queue_action";
+                let pos = data.windows(key.len()).position(|w| w == key).unwrap();
+                data[pos] = b'x';
             }
             zip.write_all(&data).unwrap();
         }
@@ -478,20 +516,21 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "downloads the pinned VIVR release into a temporary directory"]
     fn verified_install_repair_and_uninstall() {
         // Slint binds to one UI thread per process. Keep this window independent
         // of the launcher settings and calibration tests.
         const CHILD: &str = "LARP_TEST_VIVR_INSTALL";
         if std::env::var_os(CHILD).is_none() {
+            let isolated = tempfile::tempdir().unwrap();
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     std::thread::current().name().unwrap(),
-                    "--ignored",
                     "--nocapture",
                 ])
                 .env(CHILD, "1")
+                .env("LOCALAPPDATA", isolated.path())
+                .env("LARP_DATA_DIR", isolated.path().join("larp"))
                 .env_remove("LARP_MODS_DIR")
                 .env_remove("LARP_NO_MODS")
                 .output()
@@ -510,7 +549,12 @@ mod tests {
         fs::create_dir(root.join("mods")).unwrap();
         fs::write(root.join("mods/Kerosene.asi"), b"preserve").unwrap();
         install(root, VERSION, |_, _| {}).unwrap();
-        assert!(version(&latest().unwrap()).unwrap() >= version(VERSION).unwrap());
+        assert_eq!(hash(&fs::read(dir.join("vivr.dll")).unwrap()), GAME);
+        assert!(
+            fs::read_to_string(dir.join("vivr.toml"))
+                .unwrap()
+                .contains("aim_dot = \"auto\"")
+        );
         let selected = prepare(root, root, true).unwrap().unwrap();
         let mut cmd = Command::new("larp.exe");
         activate(&mut cmd, Some(&selected));
@@ -542,19 +586,44 @@ mod tests {
         ui.set_vivr_latest(VERSION.into());
         crate::show_vivr(&ui, root);
         assert!(ui.get_vivr_current());
-        ui.set_vivr_latest("0.9.197".into());
+        ui.set_vivr_latest("0.9.199".into());
         crate::show_vivr(&ui, root);
         assert!(!ui.get_vivr_current());
-        assert_eq!(ui.get_vivr_target().as_str(), "0.9.197");
-        let bad = simulated_update(&dir, "0.9.197", false);
-        assert!(stage(root, bad, "0.9.197").is_err());
+        assert_eq!(ui.get_vivr_target().as_str(), "0.9.199");
+        let missing_action = simulated_update(&dir, "0.9.200", true);
+        assert!(
+            stage(root, missing_action, "0.9.200")
+                .unwrap_err()
+                .to_string()
+                .contains("Aim Dot")
+        );
+        assert_eq!(hash(&fs::read(dir.join("vivr.dll")).unwrap()), GAME);
+        let bad = simulated_update(&dir, "0.9.199", false);
+        assert!(stage(root, bad, "0.9.199").is_err());
         assert!(prepare(root, root, true).is_ok());
         assert_eq!(installed_version(root).unwrap().to_string(), VERSION);
-        let good = simulated_update(&dir, "0.9.197", true);
-        stage(root, good, "0.9.197").unwrap();
+        let prefs = crate::config::local_app_data_larp();
+        fs::create_dir_all(&prefs).unwrap();
+        fs::write(prefs.join("vr_settings.ini"), "aim_dot = 0\nvfov = 85\n").unwrap();
+        fs::write(dir.join("vivr_host.log"), "keep").unwrap();
+        install(root, VERSION, |_, _| {}).unwrap();
+        assert_eq!(hash(&fs::read(dir.join("vivr.dll")).unwrap()), GAME);
+        assert!(
+            fs::read_to_string(dir.join("vivr.toml"))
+                .unwrap()
+                .contains("aim_dot = \"off\"")
+        );
+        let good = simulated_update(&dir, "0.9.199", true);
+        stage(root, good, "0.9.199").unwrap();
+        let updated = fs::read_to_string(dir.join("vivr.toml")).unwrap();
+        assert!(updated.contains("aim_dot = \"off\"") && updated.contains("fov = 85\n"));
+        assert_eq!(
+            fs::read_to_string(dir.join("vivr_host.log")).unwrap(),
+            "keep"
+        );
         crate::show_vivr(&ui, root);
         assert!(ui.get_vivr_current());
-        assert_eq!(installed_version(root).unwrap().to_string(), "0.9.197");
+        assert_eq!(installed_version(root).unwrap().to_string(), "0.9.199");
         assert!(prepare(root, root, true).is_ok());
         assert!(
             fs::read_to_string(dir.join("vivr.toml"))
@@ -570,4 +639,35 @@ mod tests {
             b"preserve"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "downloads a real upstream release into a temporary staging directory"]
+fn upstream_release_works_without_custom_dll() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let release = fetch(None).unwrap();
+    let exact = fetch(Some(&release.tag)).unwrap();
+    assert_eq!(release.sha256, exact.sha256);
+    let file = updater::download_archive(&exact, root, |_, _| {}).unwrap();
+    stage(root, file, &release.tag).unwrap();
+    let dir = folder(root);
+    assert!(current(root));
+    assert_eq!(fs::read(dir.join("vivr_host.dll")).unwrap(), BRIDGE);
+    if release.tag == VERSION {
+        assert_eq!(hash(&fs::read(dir.join("vivr.dll")).unwrap()), GAME);
+    }
+    sync_view(&dir, 80, false).unwrap();
+    assert!(
+        fs::read_to_string(dir.join("vivr.toml"))
+            .unwrap()
+            .contains("aim_dot = \"off\"")
+    );
+    sync_view(&dir, 80, true).unwrap();
+    assert!(
+        fs::read_to_string(dir.join("vivr.toml"))
+            .unwrap()
+            .contains("aim_dot = \"auto\"")
+    );
 }

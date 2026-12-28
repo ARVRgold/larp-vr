@@ -84,6 +84,17 @@ end_i = current.index('        if config.len() > CONFIG_SIZE {', current.index('
 loader = cut(loader, "        let config = std::fs::read(&toml)", "        if config.len() > CONFIG_SIZE {",
              current[start_i:end_i])
 loader += "\n" + current[current.index("fn without_comments"):current.index("\n}", current.index("fn without_comments"))+2] + "\n"
+# Use VIper's public named-action queue, never OS keyboard events.
+loader = loader.replace("struct Mod {", "struct Mod {\n    queue_dot: usize,")
+loader = loader.replace("        mods.push(Mod {", """        let Some(queue_dot) = export("viper_queue_action") else {
+            log!("VIVR: missing VIper action queue");
+            continue;
+        };
+        mods.push(Mod {
+            queue_dot,""")
+loader = loader.replace("        linked += 1;", """        follow_dot(m.queue_dot, &m.config);
+        linked += 1;""")
+loader += read(Path(__file__).with_name("aim_dot.rs.in"))
 write(src / "loader.rs", loader)
 
 bridge = read(src / "bridge.rs")

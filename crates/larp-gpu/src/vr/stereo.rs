@@ -46,6 +46,9 @@ pub(crate) const F_OUT_LINEAR: u32 = 1 << 7;
 pub(crate) const F_AER: u32 = 1 << 8;
 pub(crate) const F_RETICLE: u32 = 1 << 9;
 pub(crate) const F_HIDE_UI_CENTER: u32 = 1 << 10;
+pub(crate) const VIVR_UI_TAG: f32 = -4096.0;
+// HUD quad only, never sent to the AER path.
+pub(crate) const HUD_VIVR: u32 = 1 << 18;
 /// Draw the VR hand markers (`hand_r` / `hand_l`).
 pub(crate) const F_HANDS: u32 = 1 << 11;
 /// Fill out-of-FOV peripheral edges with a soft dimmed ambient sample (immersive gameplay only;
@@ -809,6 +812,7 @@ impl StereoResources {
         let constants = StereoConstants {
             eye_w: w,
             eye_h: h,
+            reticle_tx: if flags & HUD_VIVR != 0 { VIVR_UI_TAG } else { 0.0 },
             white_nits,
             gamma_lift,
             flags,

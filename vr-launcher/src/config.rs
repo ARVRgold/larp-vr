@@ -583,10 +583,12 @@ pub fn restore_vivr_controls() -> Result<i32> {
     let next = if current == 2 {
         env.get("vivr_previous_ik").and_then(|s| s.parse::<i32>().ok()).unwrap_or(1).clamp(0, 2)
     } else { current };
-    update_ini_preserving(&vr_path, None, &[
-        ("skeletal_ik", next.to_string()),
-        ("motion_controls", i32::from(vr_flag(&env, "vivr_previous_aim", true)).to_string()),
-    ])?;
+    if current == 2 {
+        update_ini_preserving(&vr_path, None, &[
+            ("skeletal_ik", next.to_string()),
+            ("motion_controls", i32::from(vr_flag(&env, "vivr_previous_aim", true)).to_string()),
+        ])?;
+    }
     update_ini_preserving(&path, None, &[("vivr_selected", "0".to_owned())])?;
     Ok(next)
 }
@@ -918,10 +920,8 @@ impl LauncherConfig {
         if cfg.stereo_mode == 5 && get_i32(&env, "nonlinear_renderer", 0) == 1 {
             cfg.stereo_mode = 8;
         }
-        if env.get("vivr_selected").is_some_and(|v| v == "1") {
-            if cfg.skeletal_ik == 2 {
-                cfg.skeletal_ik = crate::vivr::MODE;
-            }
+        if cfg.skeletal_ik == 2 && env.get("vivr_selected").is_some_and(|v| v == "1") {
+            cfg.skeletal_ik = crate::vivr::MODE;
             cfg.motion_controls = vr_flag(&env, "vivr_previous_aim", cfg.motion_controls);
         }
         cfg.roomstep = get_i32(&env, "roomstep", 1) != 0;
@@ -1321,6 +1321,11 @@ mod tests {
         let old = LauncherConfig::load();
         assert_eq!(old.skeletal_ik,1);
         assert!(old.motion_controls);
+        active.save().unwrap();
+        update_ini_preserving(&path, None, &[("skeletal_ik", "1".into()), ("motion_controls", "0".into())]).unwrap();
+        assert!(!LauncherConfig::load().motion_controls);
+        assert_eq!(restore_vivr_controls().unwrap(), 1);
+        assert!(!LauncherConfig::load().motion_controls);
         cfg.skeletal_ik = 2;
         cfg.save().unwrap();
         assert_eq!(LauncherConfig::load().skeletal_ik,2);

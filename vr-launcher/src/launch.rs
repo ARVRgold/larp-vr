@@ -221,6 +221,10 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
     }
 
     crate::vivr::activate(&mut cmd, vivr.as_deref());
+    if let Some(dir) = vivr.as_deref() {
+        crate::vivr::sync_view(dir, cfg.vfov, cfg.handling[5] != 0).context("Synchronizing VIVR camera and aim dot")?;
+        cmd.env("LARP_VIVR_PREVIOUS_AIM", if cfg.motion_controls { "1" } else { "0" });
+    }
     cmd.spawn()
         .with_context(|| format!("Failed to start {}", larp_exe.display()))
 }

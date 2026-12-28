@@ -1,33 +1,32 @@
-## LARP VR v0.9.40
+## LARP VR v0.9.41
 
-Thank you to [vilaherba-design](https://github.com/vilaherba-design) for [VIVR](https://github.com/vilaherba-design/gta6-vr) and the original [LARP VR bridge](https://github.com/vilaherba-design/gta6-vr/tree/f01bf7af590f97a54bd65872495d5c6afb0f9f2e/larpvr).
+**Already using VIVR?** After updating LARP, close the game and choose **Update VIVR** or **Repair VIVR** under **Controls** once. This installs the new bridge and keeps your calibration. For a first installation, choose **Install VIVR**, then **Controls → Motion Controls / Arm IK → VIVR (Experimental)** and **Launch VR**.
 
-### Try VIVR motion controls (experimental)
+### VIVR camera and controls
 
-VIVR adds an optional way to control your character, with body holsters, manual reloading, hand gestures and steering with tracked hands. LARP continues to handle OpenXR, stereo rendering, frame generation and the HUD. Installing VIVR leaves your current controls selected.
+- The standard renderer now recognizes VIVR’s scripted gameplay camera. Brief tracking gaps and camera changes are less likely to switch the headset to a 2D panel and reset stereo history.
+- The launcher matches VIVR’s field of view to LARP’s at launch. This addresses a camera mismatch that could make the hands stop following the controllers shortly after closing F10. Relaunch after changing FOV.
+- **Aim Dot** in the launcher and F10 controls the same red dot at the weapon’s aim point. It defaults to On. The standard renderer hides the head-directed crosshair during VIVR gameplay. Use Aim Dot instead of the two separate VIVR dot shortcuts, which are disabled in this profile.
+- In a standard VIVR session, use **F10 → Camera Perspective → First Person** to return to built-in arms, or **VIVR First Person** to switch back. Allow a few seconds. Returning to standard controls restores the saved controller aim preference and room-step behavior.
 
-1. Close the game and open **LarpVRLauncher.exe**. Select **Install VIVR** on the main page. The launcher downloads the game mod separately. An internet connection is required for installation.
-2. Open **Controls → Motion Controls / Arm IK** and choose **VIVR (Experimental)**.
-3. Select **Launch VR**. Use the launcher each time you want VIVR. **F10** shows **External Mod** while it is selected. You can leave **External Mod Pose Export** off.
-4. To switch back, exit the game, choose **On (Built-in IK)** and launch again. **Controls** also offers repair and uninstall. Uninstall backs up the VIVR configuration.
+### Direct VIVR updates
 
-### Updating VIVR
+Thank you to [vilaherba-design](https://github.com/vilaherba-design) for [VIVR](https://github.com/vilaherba-design/gta6-vr) and the original [LARP bridge](https://github.com/vilaherba-design/gta6-vr/tree/f01bf7af590f97a54bd65872495d5c6afb0f9f2e/larpvr).
 
-The launcher checks [VIVR releases](https://github.com/vilaherba-design/gta6-vr/releases) at startup and when you click **Check Updates**. When a newer stable package is available, click **Update VIVR**. You can update the game mod independently of LARP. The launcher verifies the download, checks the mod interface and preserves your VIVR settings. A change to that interface may require a newer LARP bridge.
+The launcher includes the official VIVR 0.9.198 game module for offline installation and repair. The [LARP bridge](https://github.com/egaliTechnology/larp-vr/tree/v0.9.41/vr-launcher/vivr-bridge) handles live Aim Dot changes. **Check Updates** looks for stable upstream releases. **Update VIVR** verifies the download and checks the required interfaces before replacing files. Future changes to VIper or its actions may require a bridge update.
 
-### Compatibility
+VIVR remains experimental and targets game build 1.0.2.1. Keep the standalone VIVR package out of the LARP mods folder. The separate nonlinear runtime is unchanged. With nonlinear, keep LARP first person off with F7 and restart to switch providers. VIVR’s standalone scope, 3D wheel and interaction rings are unavailable. The new bridge passed automated tests with the official download. Live headset confirmation of the latest Aim Dot changes is still pending.
 
-- The [motion bridge](https://github.com/egaliTechnology/larp-vr/tree/v0.9.40/vr-launcher/vivr-bridge) was built for VIVR 0.9.196 and game build 1.0.2.1. Keep the standalone VIVR package out of the LARP **mods** folder to avoid loading a second renderer.
-- VIVR supplies first person. The standard runtime turns off LARP’s first-person override for that session. With the nonlinear renderer, use **F7** to turn LARP first person off if it is active.
-- LARP retains its map and weapon wheel. VIVR’s standalone scope view, 3D wheel and interaction rings are unavailable.
-- Installation, controller input and rendering were tested offline. Live headset tracking and camera alignment remain unverified.
+### Performance graph
 
-### Update or install
+The compact graph now shows the same per-eye 2× or 4× multiplier as the launcher and F10 for Alternate AER Hybrid and DLSS frame generation. Measured FPS and frame pacing are unchanged.
 
-**Existing users** can close the game and select **Check Updates > Update to v0.9.40** in the launcher. This installs the complete package.
+### Full installation
 
-**New users** can extract the [full Windows ZIP](https://github.com/egaliTechnology/larp-vr/releases/download/v0.9.40/larp-vr-v0.9.40-standalone-win64.zip) to a writable folder, open **LarpVRLauncher.exe** and select their game folder. The separate launcher download contains only the launcher. Game files and the PureDark plugin are separate.
+**Existing users** can close the game and select **Check Updates > Update to v0.9.41** in the launcher. This installs the complete package.
+
+**New users** can extract the [full Windows ZIP](https://github.com/egaliTechnology/larp-vr/releases/download/v0.9.41/larp-vr-v0.9.41-standalone-win64.zip) to a writable folder, open **LarpVRLauncher.exe** and select their game folder. The separate launcher download contains only the launcher. Game files and the PureDark plugin are separate.
 
 For PureDark AFW, choose **AER + Reconstruction** or **AER + Reconstruction + FrameGen**, then **AFW** under **Reconstruction Framework**. Use **Install AFW** if the plugin is missing. Select **DLSS FrameGen** for frame generation.
 
-[Full changelog](https://github.com/egaliTechnology/larp-vr/compare/v0.9.39...v0.9.40) · [Nonlinear build instructions](https://github.com/egaliTechnology/larp-vr/blob/v0.9.40/vr-package/NONLINEAR.md)
+[Full changelog](https://github.com/egaliTechnology/larp-vr/compare/v0.9.40...v0.9.41) · [Nonlinear build instructions](https://github.com/egaliTechnology/larp-vr/blob/v0.9.41/vr-package/NONLINEAR.md)

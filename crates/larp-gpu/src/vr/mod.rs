@@ -45,6 +45,7 @@ pub mod framegen;
 pub(crate) mod osr_fg;
 mod ahead;
 pub mod pose_export;
+pub mod vivr;
 pub(crate) mod cadence;
 mod alternate_input;
 #[cfg(test)]
@@ -4328,12 +4329,22 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         };
 
         let photo_open = photo_mode_open();
+        let camera_recent = camera_hook_recently_live();
+        let panel_menu = menu_screen_open();
+        let panel_cutscene = in_cutscene();
         let head_on = modes.display == 0
-            && camera_hook_recently_live()
-            && !menu_screen_open()
+            && camera_recent
+            && !panel_menu
             && !photo_open
             && !overlay_open
-            && !in_cutscene();
+            && !panel_cutscene;
+        if head_on != was_head_on && vivr::selected() {
+            static TRANSITIONS: AtomicU32 = AtomicU32::new(0);
+            let n = TRANSITIONS.fetch_add(1, Ordering::Relaxed);
+            if n < 32 || n % 100 == 0 {
+                vr_log(&format!("vr: VIVR transition #{n} head={head_on} camera_recent={camera_recent} menu={panel_menu} photo={photo_open} overlay={overlay_open} cutscene={panel_cutscene} display={}", modes.display));
+            }
+        }
         HEAD_ON.store(head_on, Ordering::Release);
         static PREV_PHOTO_OPEN: AtomicBool = AtomicBool::new(false);
         if PREV_PHOTO_OPEN.swap(photo_open, Ordering::Relaxed) != photo_open {
@@ -4542,7 +4553,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                         hold_pos[1] += dy * s;
                         hold_pos[2] += dz * s;
                     }
-                    let (rsx, rsy) = if roomstep_enabled() && !in_veh && !overlay_open {
+                    let (rsx, rsy) = if roomstep_enabled() && !vivr::selected() && !in_veh && !overlay_open {
                         let dt_s = (period_ns as f32 * 1e-9).clamp(0.002, 0.05);
                         advance_room_step(&mut rp, hold_pos, head_q, dt_s)
                     } else {
@@ -5310,7 +5321,10 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let sampled = !unarmed_fists && AIM_RETICLE_ACTIVE.load(Ordering::Acquire);
             let attached = larp_arms() && !third_person_active() && cs.active
                 && attachment_axis().is_some();
-            let marker = marker_flags(show, sampled, attached);
+            // VIVR paints the raycast hit in the UI texture itself. Never
+            // add LARP's camera marker on top of the external hand aim.
+            let vivr_hud = vivr::selected() && head_on && !overlay_open && !radial_wheel_open();
+            let marker = if vivr_hud { F_HIDE_UI_CENTER } else { marker_flags(show, sampled, attached) };
             flags |= marker;
             if aim_dot() == 0 {
                 // The title's own flat crosshair stays hidden too.
@@ -5353,6 +5367,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let mut hq_flags = 0u32;
                 if (marker & F_HIDE_UI_CENTER) != 0 {
                     hq_flags |= F_HIDE_UI_CENTER;
+                    if vivr_hud { hq_flags |= stereo::HUD_VIVR; }
                 }
                 if split_reticle {
                     hq_flags |= stereo::F_FOLLOW;
@@ -5637,7 +5652,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 gamma_lift: gamma_lift(),
                 edge_fade: (EDGE_FADE_X10.load(Ordering::Relaxed) as f32 * 0.1).to_radians(),
                 roll_rad: if head_on { eff_roll } else { 0.0 },
-                reticle_tx,
+                // Unused without F_RETICLE. High flag bits already carry AER depth.
+                reticle_tx: if vivr_hud { stereo::VIVR_UI_TAG } else { reticle_tx },
                 flags,
                 tag_hi: 0,
                 far_z: depth_snap.as_ref().map_or(10000.0, |d| d.far.max(1.0)),

@@ -315,13 +315,21 @@ unsafe extern "C" fn propagate_cam_frame_hook(
     let orig_addr = ORIG.load(Ordering::Acquire);
     let orig: PropagateCamFrameFn = unsafe { std::mem::transmute(orig_addr) };
 
-    let in_cutscene = crate::vehicle::is_cinematic_camera_active();
+    let vivr_live = larp_gpu::vr::vivr::camera_live();
+    let in_cutscene = crate::vehicle::cinematic_for_view(vivr_live);
     larp_gpu::vr::set_in_cutscene(in_cutscene);
     let radial = crate::mouselook::radial_wheel_active();
     let photo_mode = crate::mouselook::photo_mode_active();
     larp_gpu::vr::set_radial_wheel_open(radial);
     larp_gpu::vr::set_photo_mode_open(photo_mode);
-    if radial && !in_cutscene && !photo_mode {
+    // The scripted VIVR director can bypass look_pull entirely.
+    if vivr_live && !frame.is_null() {
+        let menu = crate::mouselook::vr_menu_screen_active();
+        larp_gpu::vr::set_menu_screen_open(menu);
+        if !menu && !in_cutscene && !photo_mode {
+            larp_gpu::vr::mark_camera_hook_live();
+        }
+    } else if radial && !in_cutscene && !photo_mode {
         // Safety net in case `look_pull` pauses while a radial wheel is open.
         larp_gpu::vr::mark_camera_hook_live();
     }

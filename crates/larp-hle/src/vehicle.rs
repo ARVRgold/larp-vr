@@ -457,7 +457,7 @@ unsafe fn director_rendering(dir: u64, dominant: u64) -> bool {
     }
 }
 
-unsafe fn cinematic_camera_active_in(base: usize) -> (bool, &'static str) {
+unsafe fn director_status(base: usize) -> (bool, &'static str, u64) {
     // SAFETY: `.data` globals of build 1.0.2.1 (or test arena).
     unsafe {
         let dominant = ((base + CAM_DOMINANT_DIRECTOR) as *const u64).read_unaligned();
@@ -465,34 +465,147 @@ unsafe fn cinematic_camera_active_in(base: usize) -> (bool, &'static str) {
         let cin_a = ((base + CAM_CINEMATIC_DIRECTOR) as *const u64).read_unaligned();
         let cin_b = ((base + CAM_CINEMATIC_ALT_DIRECTOR) as *const u64).read_unaligned();
         if director_rendering(cin_a, dominant) {
-            return (true, "cinematic_1470");
+            return (true, "cinematic_1470", dominant);
         }
         if director_rendering(cin_b, dominant) {
-            return (true, "cinematic_1478");
+            return (true, "cinematic_1478", dominant);
         }
         if ptr_ok(dominant) && ptr_ok(gameplay) && dominant != gameplay {
-            return (true, "non_gameplay");
+            return (true, "non_gameplay", dominant);
         }
-        (false, "gameplay")
+        (false, "gameplay", dominant)
     }
+}
+
+#[cfg(test)]
+unsafe fn cinematic_camera_active_in(base: usize) -> (bool, &'static str) {
+    let (active, source, _) = unsafe { director_status(base) };
+    (active, source)
+}
+
+// The script director remains the same between VIVR pose samples. Cache
+// its identity, never dereference it. A handoff, pause or mode change
+// invalidates the association. Only the camera hook may establish it.
+static VIVR_DIRECTOR: AtomicU64 = AtomicU64::new(0);
+
+fn owns_director(owner: &AtomicU64, scripted: Option<u64>, live: bool, camera_hook: bool) -> bool {
+    let Some(id) = scripted else {
+        if camera_hook {
+            owner.store(0, Ordering::Release);
+        }
+        return false;
+    };
+    let known = owner.load(Ordering::Acquire) == id;
+    if camera_hook && !known {
+        owner.store(if live { id } else { 0 }, Ordering::Release);
+    }
+    live || known
+}
+
+#[test]
+fn vivr_ownership_follows_the_confirmed_director_only() {
+    let owner = AtomicU64::new(0);
+    assert!(!owns_director(&owner, Some(1), false, true));
+    assert!(owns_director(&owner, Some(1), true, true));
+    for _ in 0..240 {
+        assert!(owns_director(&owner, Some(1), false, true));
+        assert!(owns_director(&owner, Some(1), false, false));
+    }
+    assert!(!owns_director(&owner, Some(2), false, true));
+    assert!(!owns_director(&owner, Some(1), false, true));
+    assert!(owns_director(&owner, Some(2), true, true));
+    assert!(!owns_director(&owner, None, true, true));
+    assert!(!owns_director(&owner, Some(2), false, true));
 }
 
 /// Whether the title's vehicle Cinematic Camera (`camCinematicDirector`) or a non-gameplay
 /// camera director is currently active.
 pub fn is_cinematic_camera_active() -> bool {
+    camera_status(larp_gpu::vr::vivr::camera_live(), false).0
+}
+
+fn camera_status(vivr_live: bool, camera_hook: bool) -> (bool, &'static str) {
     static LAST: AtomicBool = AtomicBool::new(false);
     let base = BASE.load(Ordering::Acquire);
-    let (active, src) = if base == 0 || !in_play(base) {
-        (false, "inactive")
+    let (active, src, dominant) = if base == 0 || !in_play(base) {
+        (false, "inactive", 0)
     } else {
         // SAFETY: `BASE` is set only for build 1.0.2.1.
-        unsafe { cinematic_camera_active_in(base) }
+        unsafe { director_status(base) }
     };
+    // VIVR owns a scripted director during gameplay. Dedicated cinematic
+    // directors still take precedence even with a recent VRG1 heartbeat.
+    let vivr_owned = larp_gpu::vr::vivr::launched() && owns_director(
+        &VIVR_DIRECTOR,
+        (larp_gpu::vr::vivr::selected() && src == "non_gameplay").then_some(dominant),
+        vivr_live,
+        camera_hook,
+    );
+    let active = active && !vivr_owned;
     if LAST.swap(active, Ordering::Relaxed) != active {
         tracing::debug!(active, src, "vehicle controls: cinematic camera changed");
     }
-    active
+    (active, src)
 }
+
+// The game briefly swaps directors while VIVR is rendering. Confirm a
+// continuous transition before tearing down both eye histories. Only the
+// camera hook advances this timer, never controller or menu queries.
+#[derive(Default)]
+struct CinematicHold {
+    since: Option<Instant>,
+}
+
+impl CinematicHold {
+    fn update(&mut self, cinematic: bool, playing: bool, now: Instant) -> bool {
+        if !cinematic || !playing {
+            self.since = None;
+            return cinematic;
+        }
+        now.duration_since(*self.since.get_or_insert(now)) >= std::time::Duration::from_millis(150)
+    }
+}
+
+pub(crate) fn cinematic_for_view(vivr_live: bool) -> bool {
+    use larp_gpu::vr;
+    static HOLD: std::sync::Mutex<CinematicHold> =
+        std::sync::Mutex::new(CinematicHold { since: None });
+    let (active, src) = camera_status(vivr_live, true);
+    if !vr::vivr::launched() {
+        return active;
+    }
+    let playing = vr::vivr::selected() && vr::head_on_live();
+    let mut hold = HOLD.lock().unwrap_or_else(|e| e.into_inner());
+    let starting = active && playing && hold.since.is_none();
+    let result = hold.update(active, playing, Instant::now());
+    drop(hold);
+    if starting {
+        static EVENTS: AtomicUsize = AtomicUsize::new(0);
+        let n = EVENTS.fetch_add(1, Ordering::Relaxed);
+        if n < 24 || n % 100 == 0 {
+            vr::log_msg(&format!("vr: VIVR cinematic candidate #{n} director={src} driven={vivr_live}"));
+        }
+    }
+    result
+}
+
+#[test]
+fn vivr_does_not_drop_stereo_for_transient_directors() {
+    let mut hold = CinematicHold::default();
+    let start = Instant::now();
+    let at = |ms| start + std::time::Duration::from_millis(ms);
+    for frame in 0..72 {
+        assert!(!hold.update(frame % 4 != 0, true, at(frame * 14)));
+    }
+    assert!(!hold.update(false, true, at(1010)));
+    assert!(!hold.update(true, true, at(1020)));
+    assert!(!hold.update(true, true, at(1169)));
+    assert!(hold.update(true, true, at(1170)));
+    assert!(hold.update(true, false, at(1180)));
+    assert!(!hold.update(false, false, at(1190)));
+    assert!(hold.update(true, false, at(1200)));
+}
+
 
 /// True whenever a non-gameplay camera director (`CAM_DOMINANT_DIRECTOR != CAM_GAMEPLAY_DIRECTOR`)
 /// is currently dominant, even while paused (e.g. Photo Studio's scripted/free camera).

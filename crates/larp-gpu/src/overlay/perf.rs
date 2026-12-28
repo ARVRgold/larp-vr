@@ -160,6 +160,16 @@ fn alternate_provider(hybrid: bool, fallback: bool) -> &'static str {
     }
 }
 
+// Alternate AER counts submissions per alternating title frame internally.
+// Each eye gets a real frame every other submission. Native already counts pairs.
+pub(super) fn display_multiplier(output: u32, provider: &str) -> u32 {
+    if matches!(provider, ALTERNATE_DLSS | ALTERNATE_HYBRID | ALTERNATE_FALLBACK) {
+        output * 2
+    } else {
+        output
+    }
+}
+
 pub(super) fn alternate_label() -> &'static str {
     use crate::vr::framegen;
     if crate::vr::native_stereo() {
@@ -755,7 +765,7 @@ mod sampler {
             }
             let mut rows = vec![Row { band: Band::Head, spans: head }];
             if matches!(provider, super::ALTERNATE_DLSS | super::ALTERNATE_HYBRID | super::ALTERNATE_FALLBACK) {
-                rows.push(line(provider, format!("{}x", each * 2), Tone::Value));
+                rows.push(line(provider, format!("{}x", super::display_multiplier(each, provider)), Tone::Value));
             }
             if let Some([rw, rh, ow, oh]) = crate::dlss::dispatch_sizes() {
                 rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));

@@ -130,6 +130,16 @@ SamplerState lin_clamp : register(s0);
 static const float2 RETICLE_HALF = float2(0.045, 0.08);
 static const float2 SPLIT_RETICLE_HALF = float2(0.018, 0.032);
 
+// VIVR draws a red disc into the HUD. Preserve its red core even when
+// pointing straight ahead, masking only a small area around the game sight.
+bool hide_game_marker(float2 uv, float4 pixel)
+{
+    if ((flags & F_HIDE_UI_CENTER) == 0u) return false;
+    if (reticle_tx != -4096.0) return all(abs(uv - 0.5) < RETICLE_HALF);
+    bool red = pixel.r > 2.0 * max(pixel.g, pixel.b);
+    return !red && all(abs(uv - 0.5) < SPLIT_RETICLE_HALF);
+}
+
 // Probes 24 dense points (~24 px spacing at 4K) just outside the tight 138x138 px
 // `SPLIT_RETICLE_HALF` box. Returns true when the perimeter has low, uniform alpha
 // (`a_max < 0.50` and `a_max - a_min < 0.08`), meaning any visible pixels inside are
@@ -1146,7 +1156,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
                 float4 h = ui_tex.SampleLevel(lin_clamp, ui_uv, 0.0);
                 // The native marker includes translucent outlines and moving ticks.
                 // Cut the central HUD patch only while drawing its replacement.
-                if ((flags & F_HIDE_UI_CENTER) != 0u && all(abs(ui_uv - 0.5) < RETICLE_HALF))
+                if (hide_game_marker(ui_uv, h))
                     h = 0.0;
                 if (is_letterbox_bar(ui_uv, h))
                     h = 0.0;
@@ -1318,7 +1328,7 @@ void CS_HudQuad(uint3 tid : SV_DispatchThreadID)
 
     float4 h = ui_tex.SampleLevel(lin_clamp, uv, 0.0);
 
-    if ((flags & F_HIDE_UI_CENTER) != 0u && all(abs(uv - 0.5) < RETICLE_HALF))
+    if (hide_game_marker(uv, h))
     {
         h = 0.0;
     }

@@ -1,6 +1,6 @@
 # LARP VR motion bridge for VIVR 0.9.196
 
-This is a modified build of [vilaherba-design's LARP adapter](https://github.com/vilaherba-design/gta6-vr/tree/f01bf7af590f97a54bd65872495d5c6afb0f9f2e/larpvr). The launcher embeds the compiled adapter in `assets/vivr_larp.bin`. Installing VIVR writes it as `vivr-controls/vivr_host.dll` alongside the upstream `vivr.dll` and the launcher-managed `vivr.toml`.
+This is a modified build of [vilaherba-design's LARP adapter](https://github.com/vilaherba-design/gta6-vr/tree/f01bf7af590f97a54bd65872495d5c6afb0f9f2e/larpvr). The launcher embeds the compiled adapter in `assets/vivr_larp.bin`. Installing VIVR writes it as `vivr-controls/vivr_host.dll` alongside the stock upstream `vivr.dll` and the launcher-managed `vivr.toml`.
 
 ## Rebuild
 
@@ -24,3 +24,15 @@ The first command fetches the pinned revision into a temporary directory, applie
 ## Attribution
 
 Based on [VIVR](https://github.com/vilaherba-design/gta6-vr/tree/f01bf7af590f97a54bd65872495d5c6afb0f9f2e) by vilaherba-design and contributors, including the LARP bridge and the motion modules from vivr_host 0.5.82. The original bridge crate declares GPL-3.0-or-later. These adapter modifications are offered under the same terms. See the [upstream license](https://github.com/vilaherba-design/gta6-vr/blob/f01bf7af590f97a54bd65872495d5c6afb0f9f2e/LICENSE) and [third-party notices](https://github.com/vilaherba-design/gta6-vr/blob/f01bf7af590f97a54bd65872495d5c6afb0f9f2e/THIRD_PARTY.md), including VIper, windows and openxr-sys. No game files are included.
+
+## Live Aim Dot with upstream VIVR
+
+The launcher installs the unmodified [VIVR game module](https://github.com/vilaherba-design/gta6-vr/releases) by vilaherba-design. The embedded bridge uses the VIper named-action queue. The launcher initializes the module's FOV and Aim Dot from the LARP profile. It unbinds the two VIVR shortcuts that independently toggle or enable the dot. Use the launcher or F10 to change Aim Dot. The size can still be set with `aim_dot_scale`.
+
+The bridge polls the saved preference every 300 ms off the render thread. Each change requests one `aim_dot` action, handled by VIper on its next game tick. The queue acknowledges acceptance only. The bridge retries startup and logs other action errors to `vivr_host.log`. A release changing the action semantics needs a new compatibility check.
+
+## Updates and repair
+
+The launcher checks vilaherba-design/gta6-vr for stable releases, downloads the exact version and verifies the archive digest, VIper link ABI, queue export and required interface strings before replacing files. The LARP bridge and user settings remain local. Version 0.9.198 can also be repaired offline using `assets/vivr_stock.bin`. This ZIP contains the four installer inputs from the upstream archive and matching sources from tag v0.9.198. The module SHA-256 is pinned in `src/vivr.rs`.
+
+Run the ignored launcher test `upstream_release_works_without_custom_dll` for a network-backed compatibility check. Test live changes in the headset before publishing a release.
