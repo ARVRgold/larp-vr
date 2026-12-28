@@ -897,7 +897,7 @@ fn plan(
     targets: [Option<Target>; 2],
     wrists: &mut [Option<Wrist>; 2],
 ) -> Option<Vec<(usize, Bone)>> {
-    plan_with_fists(rig, &[], poses, map, targets, [0.0, 0.0], None, None, wrists)
+    plan_with_fists(rig, &[], poses, map, targets, [0.0, 0.0], None, None, &mut Watch::default(), wrists)
 }
 
 fn plan_with_fists(
@@ -909,6 +909,7 @@ fn plan_with_fists(
     fists: [f32; 2],
     body: Option<&body::Map>,
     posed: Option<&body::Posed>,
+    watch: &mut Watch,
     wrists: &mut [Option<Wrist>; 2],
 ) -> Option<Vec<(usize, Bone)>> {
     let index = |i: usize| {
@@ -920,6 +921,7 @@ fn plan_with_fists(
     let mut changes = Vec::new();
     let mut seen = vec![false; poses.len()];
     let mut sides = [false; 2];
+    let mut elbows = [None; 2];
     for arm in rig {
         let [s, e, w] = arm.joints;
         let joints = [poses[index(s)?], poses[index(e)?], poses[index(w)?]];
@@ -949,6 +951,7 @@ fn plan_with_fists(
             qmul(goal.rotation, conj(qnorm(orientation(joints[2])))),
         ];
         share_roll(&mut turns, new)?;
+        elbows[side] = Some(new[1]);
         let mut wrist = Wrist {
             chain: old,
             from: old[2],
@@ -1116,6 +1119,8 @@ fn plan_with_fists(
             }
         }
         let mut worn_side: Vec<Option<usize>> = vec![None; parents.len()];
+        let live = |i: usize| Some(poses[index(i)?]).filter(|&b| valid(b));
+        let seat = watch.seat(live);
         // Two passes handle child bones whose index precedes or follows their parent.
         for _ in 0..2 {
             for i in 0..parents.len() {
@@ -1133,7 +1138,7 @@ fn plan_with_fists(
                 let inherited = usize::try_from(parents[i])
                     .ok()
                     .and_then(|pi| worn_side.get(pi).copied().flatten());
-                let chosen = inherited.or_else(|| {
+                let near = || {
                     let p = position(bone);
                     let mut best: Option<(usize, f32)> = None;
                     for (side, w) in wrists.iter().enumerate() {
@@ -1145,15 +1150,44 @@ fn plan_with_fists(
                         }
                     }
                     best.map(|(s, _)| s)
-                });
+                };
+                let chosen = match seat.filter(|_| watch.bones.contains(&i)) {
+                    Some(seat) => wrists[seat.side].is_some().then_some(seat.side),
+                    None => inherited.or_else(near),
+                };
                 if let Some(side) = chosen {
                     worn_side[i] = Some(side);
                 }
             }
         }
+        watch.posed.clear();
+        watch.worn = seat.and_then(|seat| {
+            let root = live(*watch.bones.first()?)?;
+            let (at, turn) = seat.place(wrists[seat.side].as_ref()?, elbows[seat.side]?, live(seat.skin)?, root, watch.face)?;
+            // The skin under it goes with it. The rest of the forearm takes only a part of the
+            // hand's roll, and a wrist is no cylinder: turned less, it comes out through the strap.
+            let skin = index(seat.skin)?;
+            let with = qnorm(qmul(turn, conj(qnorm(orientation(root)))));
+            if let Some((_, bone)) = changes.iter_mut().find(|c| c.0 == skin) {
+                let (rot, pos) = (qmul(with, orientation(poses[skin])), sub(position(poses[skin]), position(root)));
+                let mut turned = *bone;
+                turned[..4].copy_from_slice(&qnorm(rot));
+                turned[4..7].copy_from_slice(&add(at, qrot(with, pos)));
+                if valid(turned) {
+                    *bone = turned;
+                }
+            }
+            // Its case faces the way the root does, which the animations' does not quite.
+            let case = live(*watch.bones.last()?)?;
+            Some((seat.side, position(root), at, qnorm(qmul(qmul(turn, watch.case), conj(qnorm(orientation(case)))))))
+        });
         for (i, side) in worn_side.into_iter().enumerate() {
             let Some(side) = side else { continue };
             let Some(w) = wrists[side].as_mut() else { continue };
+            let (from, to, delta) = match watch.worn {
+                Some((s, from, to, turn)) if s == side && watch.bones.contains(&i) => (from, to, turn),
+                _ => (w.from, w.to, w.delta),
+            };
             let Some(idx) = index(i) else { continue };
             if seen[idx] {
                 continue;
@@ -1163,8 +1197,8 @@ fn plan_with_fists(
                 continue;
             }
             let p = position(bone);
-            let rot = qnorm(qmul(w.delta, orientation(bone)));
-            let pos = add(w.to, qrot(w.delta, sub(p, w.from)));
+            let rot = qnorm(qmul(delta, orientation(bone)));
+            let pos = add(to, qrot(delta, sub(p, from)));
             bone[..4].copy_from_slice(&rot);
             bone[4..7].copy_from_slice(&pos);
             if valid(bone) {
@@ -1173,6 +1207,21 @@ fn plan_with_fists(
                     w.bones[i / 64] |= 1u64 << (i % 64);
                     w.worn[i / 64] |= 1u64 << (i % 64);
                 }
+                if watch.bones.contains(&i) {
+                    watch.posed.push((i, bone));
+                }
+                changes.push((idx, bone));
+            }
+        }
+    }
+    if let Some((_, from, to, turn)) = watch.worn {
+        for idx in watch.strap(poses, map) {
+            let mut bone = poses[idx];
+            let (rot, pos) = (qmul(turn, orientation(bone)), add(to, qrot(turn, sub(position(bone), from))));
+            bone[..4].copy_from_slice(&qnorm(rot));
+            bone[4..7].copy_from_slice(&pos);
+            if valid(bone) && !seen[idx] {
+                seen[idx] = true;
                 changes.push((idx, bone));
             }
         }
@@ -1221,7 +1270,135 @@ struct Cache {
     rig: Rig,
     fingers: [Option<gunplay::FingerRig>; 2],
     body: Option<body::Map>,
+    watch: Watch,
 }
+/// The wrist watch: bones of its own under the skeleton's root, not the arm's.
+#[derive(Clone, Default)]
+struct Watch {
+    /// Its root first, its case last. Empty without one, or with `LARP_VR_WATCH=0` (it then turns
+    /// with the hand).
+    bones: Vec<usize>,
+    /// The case's turn from the root at rest, and which way from it.
+    case: Q,
+    face: V,
+    seats: [Option<Seat>; 2],
+    /// The arm it is on, and its root's place before, place after and the turn of it all.
+    worn: Option<(usize, V, V, Q)>,
+    /// Its bones as posed for that.
+    posed: Vec<(usize, Bone)>,
+}
+/// The skin of a wrist, which the title keeps the watch's root on. How far it is twisted against
+/// the hand differs between animations, and the watch with it: here it goes as with a straight,
+/// untwisted wrist.
+#[derive(Clone, Copy)]
+struct Seat {
+    side: usize,
+    skin: usize,
+    /// From the elbow to the hand, and the skin's place and turn, as seen from the hand at rest.
+    down: V,
+    at: V,
+    turn: Q,
+}
+impl Seat {
+    fn find(names: &[String], rest: &[(Q, V)], side: usize) -> Option<Self> {
+        let arm = ["l", "r"][side];
+        let bone = |name: &str| names.iter().position(|n| *n == name.replace('*', arm)).filter(|&i| i < rest.len());
+        let skin = bone("rb_*_wrist01")?;
+        let [(_, elbow), (hand, wrist), (turn, at)] = [rest[bone("skel_*_forearm")?], rest[bone("skel_*_hand")?], rest[skin]];
+        let local = |v: V| qrot(conj(hand), v);
+        Some(Self { side, skin, down: local(unit(sub(wrist, elbow))?), at: local(sub(at, wrist)), turn: qnorm(qmul(conj(hand), turn)) })
+    }
+    /// Place and turn of the watch's root on the posed arm, from where the title has it (`root`)
+    /// on the `skin` of its own. The arm posed often bends the wrist where the player's own is
+    /// straight, for nothing tells where their elbow is. So the watch's `face`, seen from its
+    /// root, looks the way the back of the hand does, as far as the forearm allows.
+    fn place(&self, hand: &Wrist, elbow: V, skin: Bone, root: Bone, face: V) -> Option<(V, Q)> {
+        let down = unit(sub(hand.to, elbow))?;
+        let ahead = qrot(hand.rotation, self.down);
+        let bend = qbetween(ahead, down)?;
+        let straight = qnorm(qmul(bend, hand.rotation));
+        let moved = qmul(qmul(straight, self.turn), conj(qnorm(orientation(skin))));
+        let off = add(qrot(straight, self.at), qrot(moved, sub(position(root), position(skin))));
+        let turn = qnorm(qmul(moved, orientation(root)));
+        let around = |v: V| sub(v, scale(down, dot(v, down)));
+        let bent = qrot(turn, face);
+        // A little of the forearm's own way settles it with the hand's back along the forearm, and
+        // more of it past a right angle, where the hand's back would flip to the other side.
+        let own = 0.25 + 3.0 * (0.2 - dot(ahead, down)).max(0.0);
+        let wanted = add(around(qrot(conj(bend), bent)), scale(around(bent), own));
+        let spin = unit(around(bent)).zip(unit(wanted)).and_then(|(a, b)| qbetween(a, b)).unwrap_or([0., 0., 0., 1.]);
+        Some((add(hand.to, qrot(spin, off)), qnorm(qmul(spin, turn))))
+    }
+}
+impl Watch {
+    fn find(names: &[String], rest: &[(Q, V)]) -> Self {
+        static ON: OnceLock<bool> = OnceLock::new();
+        let on = *ON.get_or_init(|| std::env::var("LARP_VR_WATCH").as_deref() != Ok("0"));
+        let bones: Vec<usize> = names.iter().enumerate().filter(|(_, n)| on && n.starts_with("watch_")).map(|(i, _)| i).collect();
+        let ends = bones.first().zip(bones.last()).and_then(|(&root, &case)| rest.get(root).zip(rest.get(case)));
+        let (case, face) = ends.map_or(([0., 0., 0., 1.], [0.; 3]), |(root, case)| {
+            (qnorm(qmul(conj(root.0), case.0)), qrot(conj(root.0), sub(case.1, root.1)))
+        });
+        Self { bones, case, face, seats: [0, 1].map(|side| Seat::find(names, rest, side)), ..Default::default() }
+    }
+    /// The wrist it is on.
+    fn seat(&self, live: impl Fn(usize) -> Option<Bone>) -> Option<Seat> {
+        let root = position(live(*self.bones.first()?)?);
+        let far = |s: &Seat| Some(length(sub(position(live(s.skin)?), root)));
+        let near = self.seats.iter().flatten().filter_map(|s| Some((far(s)?, *s))).filter(|(d, _)| *d < 0.10);
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, s)| s)
+    }
+    /// The strap's own poses. An outfit's parts keep theirs behind the skeleton's, unnamed and
+    /// not in `map`. The watch's begin with a copy of its root; the links after it are no farther
+    /// from that than a wrist is thick, so clothes a hand hangs beside are never taken for them.
+    fn strap(&self, poses: &[Bone], map: &[i16]) -> Vec<usize> {
+        const LINKS: usize = 8;
+        const RADIUS: f32 = 0.055;
+        let root = self.bones.first().and_then(|&i| usize::try_from(*map.get(i)?).ok()).and_then(|i| Some(*poses.get(i)?));
+        let Some(root) = root.filter(|&b| valid(b)) else { return Vec::new() };
+        let from_root = |b: Bone| length(sub(position(b), position(root)));
+        let copy = |b: Bone| {
+            let same = orientation(b).iter().zip(orientation(root)).map(|(a, b)| a * b).sum::<f32>();
+            valid(b) && from_root(b) < 0.001 && same.abs() > 0.9999
+        };
+        let behind = map.iter().filter_map(|&i| usize::try_from(i).ok()).max().map_or(0, |i| i + 1);
+        let Some(first) = (behind..poses.len()).find(|&i| copy(poses[i])) else { return Vec::new() };
+        (first..poses.len().min(first + LINKS)).filter(|&i| valid(poses[i]) && from_root(poses[i]) < RADIUS).collect()
+    }
+    /// The same for the body as drawn, `size` times its skeleton.
+    fn drawn(mut self, size: f32) -> Self {
+        for (_, bone) in &mut self.posed {
+            let at = scale(position(*bone), size);
+            bone[4..7].copy_from_slice(&at);
+        }
+        self
+    }
+    /// The dial, which the title attaches to `bone` of the watch, on that bone and `off` from it.
+    /// Its place in `rows` is for the title's own pose of the arm. `was` is the wrist the watch
+    /// was posed with, `now` that of the camera being drawn.
+    fn carry(&self, bone: usize, off: V, was: &Wrist, now: &Wrist, body: Matrix, mut rows: Matrix) -> Option<Matrix> {
+        let at = self.posed.iter().find(|b| b.0 == bone)?.1;
+        let since = qnorm(qmul(now.rotation, conj(was.rotation)));
+        let turn = qnorm(qmul(since, orientation(at)));
+        let axes = basis(body)?;
+        let from_model = |v: V| add(add(scale(axes[0], v[0]), scale(axes[1], v[1])), scale(axes[2], v[2]));
+        let on_wrist = add(sub(position(at), was.to), qrot(qnorm(orientation(at)), off));
+        let place = add(world(body[3]), from_model(add(now.to, qrot(since, on_wrist))));
+        if length(sub(place, world(rows[3]))) > 1.5 {
+            return None;
+        }
+        let sector = sub(world(rows[3]), xyz(rows[3]));
+        rows[3][..3].copy_from_slice(&sub(place, sector));
+        for (i, row) in rows[..3].iter_mut().enumerate() {
+            let size = length(xyz(*row));
+            let axis = std::array::from_fn(|k| if k == i { size } else { 0.0 });
+            row[..3].copy_from_slice(&from_model(qrot(turn, axis)));
+        }
+        rows.iter().all(|r| r[..3].iter().all(|x| x.is_finite())).then_some(rows)
+    }
+}
+static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+
 /// The body posed last, for what the title attaches to it.
 struct Worn {
     player: usize,
@@ -1277,6 +1454,7 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
     // and committed ranges are validated. End all immutable borrows before writes.
     let mut wrists = [None, None];
     let mut posed = None;
+    let mut watch;
     // From here to the poses written: the skeleton's own size.
     let size = frame.size;
     let targets = frame.targets.map(|t| t.map(|t| Target { wrist: scale(t.wrist, 1.0 / size), ..t }));
@@ -1308,6 +1486,7 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
             let body = body.ok();
             *cache = Some(Cache {
                 body,
+                watch: skeleton.as_ref().map(|(names, rest)| Watch::find(names, rest)).unwrap_or_default(),
                 data,
                 parents: p.to_vec(),
                 rig,
@@ -1338,6 +1517,7 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
                 ));
             }
         }
+        watch = cache.watch.clone();
         let mut changes = plan_with_fists(
             &cache.rig,
             p,
@@ -1347,6 +1527,7 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
             vr::unarmed_fist_levels(),
             cache.body.as_ref(),
             posed.as_ref(),
+            &mut watch,
             &mut wrists,
         )
         .or_else(|| {
@@ -1398,6 +1579,9 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
         let moved = |p: body::Posed| p.moved.into_iter().map(|m| m.map(|(from, to, turn)| (scale(from, size), scale(to, size), turn))).collect();
         *WORN.lock().unwrap_or_else(|e| e.into_inner()) =
             posed.map(|p| Worn { player: frame.player, when: frame.when, moved: moved(p) });
+        // Read together with the wrists, in this order.
+        let mut worn = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        *worn = Some(watch.drawn(size));
         *WRISTS.lock().unwrap_or_else(|e| e.into_inner()) = wrists.map(|w: Option<Wrist>| {
             w.map(|motion| Motion {
                 motion: motion.drawn(size),
@@ -2004,6 +2188,120 @@ mod tests {
             );
             assert!(changes.iter().all(|p| p.0 < 75));
         }
+    }
+
+    /// The watch keeps its place on the skin under it, whichever way the hand turns, and the dial
+    /// keeps its place on the watch.
+    #[test]
+    fn watch_sits_on_the_forearm() {
+        let (mut parents, mut poses) = fixture();
+        // The skin of the left wrist, the watch's root on it, 4 cm above the hand, and its case
+        // 3 cm off that. The watch does not hang under the arm.
+        let (skin, root, case) = (50, 51, 52);
+        (parents[skin], parents[root], parents[case]) = (2, 0, 0);
+        let up = unit(sub(position(poses[2]), position(poses[3]))).unwrap();
+        let out = unit(cross(up, [0.3, 0.8, 0.1])).unwrap();
+        for (i, off) in [(skin, scale(up, 0.03)), (root, scale(up, 0.04)), (case, add(scale(up, 0.04), scale(out, 0.03)))] {
+            let at = add(position(poses[3]), off);
+            poses[i][4..7].copy_from_slice(&at);
+        }
+        let mut names = vec![String::new(); poses.len()];
+        for (i, name) in [(2, "skel_l_forearm"), (3, "skel_l_hand"), (skin, "rb_l_wrist01"), (root, "watch_root"), (case, "watch_case"), (40, "stopwatch")] {
+            names[i] = name.into();
+        }
+        // At rest the title has the watch nowhere near the arm.
+        let mut rest: Vec<(Q, V)> = poses.iter().map(|&b| (qnorm(orientation(b)), position(b))).collect();
+        (rest[root].1, rest[case].1) = ([0., 0., -1.], add([0., 0., -1.], scale(out, 0.03)));
+        let found = Watch::find(&names, &rest);
+        assert_eq!(found.bones, [root, case]);
+        let map: Vec<i16> = (0..poses.len() as i16).collect();
+        let rig = discover(&parents, &poses, &map).unwrap();
+        // Behind the skeleton's: a sleeve beside the watch, then the strap's root, something on
+        // the other wrist and two links.
+        let sleeve = poses.len();
+        let (other, links) = (sleeve + 2, [sleeve + 1, sleeve + 3, sleeve + 4]);
+        for off in [[0.02, 0., 0.], [0.; 3], [0.5, 0., 0.], [0., 0.035, 0.], [0., -0.035, 0.]] {
+            let mut bone = poses[root];
+            bone[4..7].copy_from_slice(&add(position(poses[root]), off));
+            poses.push(bone);
+        }
+        assert!(found.strap(&poses[..sleeve], &map).is_empty());
+        for turn in 0..12 {
+            let a = turn as f32 * 0.5;
+            let mut goal = target(-1.);
+            goal.rotation = qnorm(qmul([a.sin(), 0., 0., a.cos()], goal.rotation));
+            let mut placed_at = None;
+            // The animation twists the wrist's skin by any angle against the hand, the watch with it.
+            for spin in [0.0f32, 0.4, 1.4] {
+                let mut poses = poses.clone();
+                let around = [up[0] * spin.sin(), up[1] * spin.sin(), up[2] * spin.sin(), spin.cos()];
+                let centre = position(poses[root]);
+                for i in [skin, root, case].into_iter().chain(links) {
+                    let at = add(centre, qrot(around, sub(position(poses[i]), centre)));
+                    let q = qnorm(qmul(around, orientation(poses[i])));
+                    poses[i][..4].copy_from_slice(&q);
+                    poses[i][4..7].copy_from_slice(&at);
+                }
+                let mut wrists = [None, None];
+                let mut watch = found.clone();
+                let changes = plan_with_fists(&rig, &parents, &poses, &map, [Some(goal), None], [0.; 2], None, None, &mut watch, &mut wrists).unwrap();
+                let at = |i: usize| changes.iter().find(|c| c.0 == i).unwrap().1;
+                assert!(changes.iter().all(|c| c.0 != sleeve && c.0 != other));
+                // All of it keeps its shape and the skin inside it, and stays as far along and off
+                // the forearm.
+                for i in [root, skin].into_iter().chain(links) {
+                    let local = |case: Bone, b: Bone| qrot(conj(qnorm(orientation(case))), sub(position(b), position(case)));
+                    close(local(at(case), at(i)), local(poses[case], poses[i]));
+                }
+                let wrist = wrists[0].take().unwrap();
+                let down = unit(sub(position(at(3)), position(at(2)))).unwrap();
+                let off = sub(position(at(case)), wrist.to);
+                assert!((dot(off, down) + 0.04).abs() < 1e-4 && (length(off) - 0.05).abs() < 1e-4, "{off:?}");
+                // Whatever the animation, and turning with the hand.
+                close(position(at(case)), *placed_at.get_or_insert(position(at(case))));
+                let half = [0.3f32.sin(), 0.3f32.cos()];
+                let twist = [down[0] * half[0], down[1] * half[0], down[2] * half[0], half[1]];
+                let twisted = Wrist { rotation: qnorm(qmul(twist, wrist.rotation)), ..wrist.clone() };
+                let seat = found.seats[0].unwrap();
+                let [(a, q), (b, r)] = [&wrist, &twisted].map(|w| seat.place(w, position(at(2)), poses[skin], poses[root], found.face).unwrap());
+                close(sub(b, wrist.to), qrot(twist, sub(a, wrist.to)));
+                close(qrot(r, [1., 0., 0.]), qrot(twist, qrot(q, [1., 0., 0.])));
+                // With the wrist bent the face still looks the way the hand's back does, and it
+                // never jumps on the way to a hand folded back.
+                let back = qrot(qmul(wrist.rotation, conj(rest[3].0)), out);
+                let ahead = qrot(wrist.rotation, seat.down);
+                let mut last = None;
+                for step in 0..=32 {
+                    let bend = step as f32 * 0.09;
+                    let down = add(scale(ahead, bend.cos()), scale(back, bend.sin()));
+                    let elbow = sub(wrist.to, scale(down, 0.3));
+                    let (_, q) = seat.place(&wrist, elbow, poses[skin], poses[root], found.face).unwrap();
+                    let face = unit(qrot(q, found.face)).unwrap();
+                    assert!(bend > 1.2 || dot(face, back) > 0.98 * bend.cos(), "{bend} {face:?} {back:?}");
+                    assert!(dot(face, *last.get_or_insert(face)) > 0.95, "{bend}");
+                    last = Some(face);
+                }
+                // The dial, asked for with the same camera and with a newer one.
+                let mut dial = identity();
+                dial[3][..3].copy_from_slice(&add(position(poses[case]), [0.005, -0.014, 0.009]));
+                let placed = watch.carry(case, [0., -0.004, 0.], &wrist, &wrist, identity(), dial).unwrap();
+                let outward = qrot(qnorm(orientation(at(case))), [0., -0.004, 0.]);
+                close(xyz(placed[3]), add(position(at(case)), outward));
+                for (i, axis) in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].into_iter().enumerate() {
+                    close(xyz(placed[i]), qrot(qnorm(orientation(at(case))), axis));
+                }
+                assert!(watch.carry(3, [0.; 3], &wrist, &wrist, identity(), dial).is_none());
+                let step = [0.03, 0.01, -0.02];
+                let newer = wrist.moved_to(Target { wrist: add(goal.wrist, step), ..goal });
+                let placed = watch.carry(case, [0.; 3], &wrist, &newer, identity(), dial).unwrap();
+                close(xyz(placed[3]), add(position(at(case)), step));
+                let (watch, wrist) = (watch.drawn(1.027), wrist.drawn(1.027));
+                let placed = watch.carry(case, [0.; 3], &wrist, &wrist, identity(), dial).unwrap();
+                close(xyz(placed[3]), scale(position(at(case)), 1.027));
+            }
+        }
+        // Off the wrist: left alone.
+        assert!(found.seat(|i| poses.get(if i == root { 0 } else { i }).copied()).is_none());
     }
 
     #[test]
@@ -2933,7 +3231,13 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
         skipped("no-bone", raw, direct);
         return;
     };
-    let mut wrists = WRISTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // Both of the same pose.
+    let (watch, mut wrists) = {
+        let watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        let wrists = WRISTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        ((own < 0).then(|| watch.clone()).flatten(), wrists)
+    };
+    let posed_wrists = (own < 0).then(|| wrists.clone());
     // LarpCity VR: with the arm's pose missing (the title skips it at times, for one when the
     // weapon is aimed far from the view), the weapon in hand follows the controller itself.
     let live = |w: &Motion| w.player == player && w.when.elapsed() < Duration::from_millis(300);
@@ -2966,6 +3270,23 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 }
                 w.motion = w.motion.moved_to(t);
             }
+        }
+    }
+    if let Some(posed) = posed_wrists.filter(|_| attached_to(record, player)) {
+        let watch = watch.filter(|w| w.bones.contains(&bone));
+        let side = watch.as_ref().and_then(|w| w.worn).map(|w| w.0);
+        if let Some((watch, side)) = watch.zip(side).filter(|(_, side)| frame.targets[*side].is_some())
+            && let (Some(was), Some(now)) = (&posed[side], wrists[side].as_ref().filter(|w| live(w)))
+        {
+            // The record has the bone's place seen from the dial, which is not turned against it.
+            let off = read::<V>(record + 0x30).filter(|&v| length(v) < 0.03).map_or([0.0; 3], |v| scale(v, -1.0));
+            if let Some(new) = watch.carry(bone, off, &was.motion, &now.motion, frame.body, rows) {
+                // SAFETY: the title's own output matrix, checked for null above.
+                unsafe {
+                    out.write_unaligned(new);
+                }
+            }
+            return;
         }
     }
     for (side, wrist) in wrists.iter().enumerate() {

@@ -726,7 +726,7 @@ mod tests {
         let table: Vec<i16> = (0..bones.len() as i16).collect();
         let carried = |body: Option<&Map>| {
             let targets = [None, Some(target([0.25, 0.4, 0.4]))];
-            let changes = plan_with_fists(&rig, parents, &bones, &table, targets, [0.0; 2], body, None, &mut [None, None]).unwrap();
+            let changes = plan_with_fists(&rig, parents, &bones, &table, targets, [0.0; 2], body, None, &mut Watch::default(), &mut [None, None]).unwrap();
             assert!([u, f, h].iter().all(|i| changes.iter().any(|c| c.0 == *i)));
             changes.iter().filter(|c| map.is_body(c.0) && ![u, f, h].contains(&c.0)).count()
         };
