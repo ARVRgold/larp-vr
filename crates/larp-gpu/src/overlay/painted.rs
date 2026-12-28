@@ -293,6 +293,24 @@ mod tests {
         assert_eq!(s.fps, 36.0);
         assert_eq!(s.screen_fps, 72.0);
         assert_eq!(s.generation, (2, false));
+
+        // A measured 72 Hz output must survive the conversion from eyes to pairs.
+        crate::vr::simulate_native_screen(false);
+        for (rate, dlss) in [(1, false), (2, false), (2, true), (3, true), (4, true)] {
+            crate::vr::set_native_output(rate, dlss);
+            let mut native = recorder_with(100);
+            let eyes = 144 / rate;
+            native.counts = (0, 0.0, eyes);
+            let pair = native.snapshot(1000.0, u64::from(eyes));
+            assert_eq!(pair.fps, 72.0 / f64::from(rate));
+            assert_eq!(pair.screen_fps, 72.0);
+            assert_eq!(pair.frame_ms, 1000.0 / pair.fps);
+            assert_eq!(pair.low1_fps, 50.0);
+        }
+        super::super::perf::test_pair_header();
+        crate::vr::simulate_native_screen(true);
+        assert_eq!(super::super::perf::presents_per_frame(), 1.0);
+        crate::vr::simulate_native_screen(false);
         crate::vr::set_stereo_mode(2);
         assert_eq!(r.snapshot(2000.0, 72).generation.0, 0);
     }

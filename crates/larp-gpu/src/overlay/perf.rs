@@ -134,10 +134,14 @@ fn session(t: u32) -> u32 {
     t / 3
 }
 
-/// The synced game tick spans two eye presents. Alternate and AFW each
-/// advance the game on every present.
+/// Native Stereo and Synced Stereo present two eyes per game update.
+/// Native's single-image screens are excluded by native_stereo(). The OpenXR
+/// output meter already counts complete pairs and never uses this divisor.
 pub(super) fn presents_per_frame() -> f32 {
-    if crate::vr::active() && crate::vr::stereo_synced() && crate::vr::head_tracking_live() {
+    if crate::vr::active()
+        && (crate::vr::native_stereo()
+            || (crate::vr::stereo_synced() && crate::vr::head_tracking_live()))
+    {
         2.0
     } else {
         1.0

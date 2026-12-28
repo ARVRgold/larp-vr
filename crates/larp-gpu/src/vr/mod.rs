@@ -2135,6 +2135,12 @@ pub(crate) fn native_selected() -> bool { stereo_mode() == DUAL_PASS }
 /// RT histories and direct recording are fixed at the start.
 pub fn native_needs_restart() -> bool { !crate::xr::enabled_at_launch() || crate::list::thin_on() }
 pub fn native_stereo() -> bool { stereo_mode() == DUAL_PASS && !screen_view() }
+#[cfg(test)]
+pub(crate) fn simulate_native_screen(flat: bool) {
+    // Only for isolated overlay tests without the game's render hooks.
+    STEREO_MODE.store(DUAL_PASS, Ordering::Relaxed);
+    SCREEN_VIEW.store(flat, Ordering::Release);
+}
 pub fn finish_dual_pass_setup() {
     if stereo_mode() == DUAL_PASS && !dual_pass_available() {
         vr_log("vr: Native Stereo unavailable on this image, falling back to Alternate AER");
