@@ -548,7 +548,9 @@ export component MainWindow inherits Window {
 
                         SettingRow {
                             title: "Stereo Projection Mode";
-                            subtitle: root.native-stereo
+                            subtitle: root.stereo-mode == 11
+                                ? "Experimental Darner Native (Hustler) renderer with OpenXR + Alternate AER (ofxr_ofa.dll)."
+                                : root.native-stereo
                                 ? "Both eyes render the same game update. Per-eye RT is on and deferred command lists are off."
                                 : root.alternate-aer
                                 ? (root.alternate-output-idx < 2
@@ -559,20 +561,29 @@ export component MainWindow inherits Window {
                                     : "AER + PureDark AFW + DLSS FG is recommended on NVIDIA RTX 40/50 GPUs.";
                             ComboBox {
                                 width: 310px;
-                                model: [
-                                    "Parallel (Depth 3D)",
-                                    "Converged (Depth 3D)",
-                                    "AER + Reconstruction",
-                                    "Synced Stereo (Non-AER)",
-                                    "Mono (2D VR)",
-                                    "AER + Reconstruction + FrameGen",
-                                    "Kestrel Hybrid",
-                                    "Kestrel Hybrid + DLSS FG",
-                                    "Nonlinear AFW + DLSS FG",
+                                model: (root.stereo-mode == 9 || root.stereo-mode == 10 || root.stereo-mode == 11 || root.stereo-mode == 4) ? [
                                     "Alternate AER (OFXR)",
-                                    "Native Stereo (Dual Pass)"
+                                    "Native Stereo (Dual Pass)",
+                                    "Darner Native (Alt. AER, Exp.)",
+                                    "Mono (2D VR)"
+                                ] : [
+                                    "Alternate AER (OFXR)",
+                                    "Native Stereo (Dual Pass)",
+                                    "Darner Native (Alt. AER, Exp.)",
+                                    "Mono (2D VR)",
+                                    "Advanced (see Graphics & Advanced)"
                                 ];
-                                current-index <=> root.stereo-mode;
+                                current-index: root.stereo-mode == 9 ? 0
+                                    : root.stereo-mode == 10 ? 1
+                                    : root.stereo-mode == 11 ? 2
+                                    : root.stereo-mode == 4 ? 3
+                                    : 4;
+                                selected(val) => {
+                                    if (val == "Alternate AER (OFXR)") { root.stereo-mode = 9; }
+                                    else if (val == "Native Stereo (Dual Pass)") { root.stereo-mode = 10; }
+                                    else if (val == "Darner Native (Alt. AER, Exp.)") { root.stereo-mode = 11; }
+                                    else if (val == "Mono (2D VR)") { root.stereo-mode = 4; }
+                                }
                             }
                         }
 
@@ -1171,6 +1182,49 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         padding: 16px;
                         spacing: 14px;
+
+                        SettingRow {
+                            title: "Legacy / Advanced Stereo Modes";
+                            subtitle: "Older or experimental projection modes (Depth 3D, Synced, AER + Reconstruction, Kestrel, Nonlinear). Selecting one overrides the main VR mode.";
+                            ComboBox {
+                                width: 250px;
+                                model: [
+                                    "None (Use main VR mode)",
+                                    "Parallel (Depth 3D)",
+                                    "Converged (Depth 3D)",
+                                    "AER + Reconstruction",
+                                    "Synced Stereo (Non-AER)",
+                                    "AER + Reconstruction + FrameGen",
+                                    "Kestrel Hybrid",
+                                    "Kestrel Hybrid + DLSS FG",
+                                    "Nonlinear AFW + DLSS FG"
+                                ];
+                                current-index: root.stereo-mode == 0 ? 1
+                                    : root.stereo-mode == 1 ? 2
+                                    : root.stereo-mode == 2 ? 3
+                                    : root.stereo-mode == 3 ? 4
+                                    : root.stereo-mode == 5 ? 5
+                                    : root.stereo-mode == 6 ? 6
+                                    : root.stereo-mode == 7 ? 7
+                                    : root.stereo-mode == 8 ? 8
+                                    : 0;
+                                selected(val) => {
+                                    if (val == "None (Use main VR mode)") {
+                                        if (root.stereo-mode != 4 && root.stereo-mode != 9 && root.stereo-mode != 10 && root.stereo-mode != 11) {
+                                            root.stereo-mode = 9;
+                                        }
+                                    }
+                                    else if (val == "Parallel (Depth 3D)") { root.stereo-mode = 0; }
+                                    else if (val == "Converged (Depth 3D)") { root.stereo-mode = 1; }
+                                    else if (val == "AER + Reconstruction") { root.stereo-mode = 2; }
+                                    else if (val == "Synced Stereo (Non-AER)") { root.stereo-mode = 3; }
+                                    else if (val == "AER + Reconstruction + FrameGen") { root.stereo-mode = 5; }
+                                    else if (val == "Kestrel Hybrid") { root.stereo-mode = 6; }
+                                    else if (val == "Kestrel Hybrid + DLSS FG") { root.stereo-mode = 7; }
+                                    else if (val == "Nonlinear AFW + DLSS FG") { root.stereo-mode = 8; }
+                                }
+                            }
+                        }
 
                         SettingRow {
                             title: "VR Output Resolution";

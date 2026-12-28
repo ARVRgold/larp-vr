@@ -15,6 +15,7 @@ pub const OFA_RESOLUTIONS: [i32; 2] = [25, 50];
 // Index 8 already selects the separate Nonlinear renderer (runtime mode 5).
 pub const ALTERNATE_AER_INDEX: i32 = 9;
 pub const NATIVE_STEREO: i32 = 10;
+pub const DARNER_NATIVE: i32 = 11;
 const ALTERNATE_AER_ID: i32 = 8;
 
 // Keep the legacy clamp for unknown IDs. Only an explicit 8 selects Alternate AER.
@@ -28,7 +29,7 @@ fn stereo_index(mode: i32) -> i32 {
 
 fn stereo_id(index: i32) -> i32 {
     match index {
-        8 => 5,
+        8 | DARNER_NATIVE => 5,
         ALTERNATE_AER_INDEX => ALTERNATE_AER_ID,
         NATIVE_STEREO => NATIVE_STEREO,
         _ => index.clamp(0, 7),
@@ -705,12 +706,22 @@ impl LauncherConfig {
                 .filter(|v| (0..=ALTERNATE_AER_ID).contains(v) || *v == NATIVE_STEREO)
                 .map(stereo_index)
                 .map(|mode| {
-                    if mode == 5 && parse_ini_map(&local_app_data_larp().join("launcher_env.ini"))
-                        .get("nonlinear_renderer").is_some_and(|v| v == "1") { 8 } else { mode }
+                    if mode == 5 {
+                        let env = parse_ini_map(&local_app_data_larp().join("launcher_env.ini"));
+                        if env.get("darner_native").is_some_and(|v| v == "1") {
+                            DARNER_NATIVE
+                        } else if env.get("nonlinear_renderer").is_some_and(|v| v == "1") {
+                            8
+                        } else {
+                            mode
+                        }
+                    } else {
+                        mode
+                    }
                 })
                 .unwrap_or(stereo)
         } else {
-            stereo.clamp(0, NATIVE_STEREO)
+            stereo.clamp(0, DARNER_NATIVE)
         };
         self.reconstruction_framework = if selected == self.reconstruction_framework {
             reconstruction_from(&vr, selected)
@@ -917,7 +928,9 @@ impl LauncherConfig {
         if cfg.console_profile == 0 && get_i32(&env, "graphics_preset", 0) == 1 {
             cfg.console_profile = 2;
         }
-        if cfg.stereo_mode == 5 && get_i32(&env, "nonlinear_renderer", 0) == 1 {
+        if cfg.stereo_mode == 5 && get_i32(&env, "darner_native", 0) == 1 {
+            cfg.stereo_mode = DARNER_NATIVE;
+        } else if cfg.stereo_mode == 5 && get_i32(&env, "nonlinear_renderer", 0) == 1 {
             cfg.stereo_mode = 8;
         }
         if cfg.skeletal_ik == 2 && env.get("vivr_selected").is_some_and(|v| v == "1") {
@@ -1219,6 +1232,7 @@ impl LauncherConfig {
                 ("nonlinear_lock", if self.stereo_mode == 8 { self.fps_lock.clamp(0, 2).to_string() }
                     else { prev_env.get("nonlinear_lock").cloned().unwrap_or_else(|| "1".into()) }),
                 ("nonlinear_renderer", i32::from(self.stereo_mode == 8).to_string()),
+                ("darner_native", i32::from(self.stereo_mode == DARNER_NATIVE).to_string()),
                 ("roomstep", if self.roomstep { "1" } else { "0" }.to_string()),
                 ("veh_tilt_pct", self.veh_tilt_pct.to_string()),
                 ("cpu_cores", (1 + self.cpu_cores).to_string()),

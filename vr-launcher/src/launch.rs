@@ -77,6 +77,97 @@ fn deferred_lists_for_launch(vr_mode: bool, stereo_mode: i32, preference: i32) -
 }
 
 pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::Child> {
+    if vr_mode && cfg.stereo_mode == crate::config::DARNER_NATIVE {
+        let game_dir = normalize_game_dir(&cfg.game_dir);
+        let game_exe = game_dir.join(GAME_EXE);
+        if !game_exe.is_file() {
+            bail!("{GAME_EXE} not found in {}. Select your game folder first.", game_dir.display());
+        }
+        let runtime = cfg.install_dir.join("darner-native");
+        let tool = runtime.join("darner-native.exe");
+        let dll = runtime.join("darner_native.dll");
+        let pc_exe = runtime.join("game_pc.exe");
+        let render_pack = runtime.join("render.pack");
+        for path in [&tool, &dll] {
+            if !path.is_file() {
+                bail!("Darner Native VR component missing at {}.", path.display());
+            }
+        }
+        // Automatically mirror D3D12\ Agility SDK into darner-native\ if missing.
+        let nl_d3d12 = runtime.join("D3D12");
+        let root_d3d12 = cfg.install_dir.join("D3D12");
+        if !nl_d3d12.join("D3D12Core.dll").is_file() && root_d3d12.is_dir() {
+            let _ = std::fs::create_dir_all(&nl_d3d12);
+            if let Ok(entries) = std::fs::read_dir(&root_d3d12) {
+                for entry in entries.flatten() {
+                    let dst = nl_d3d12.join(entry.file_name());
+                    if entry.path().is_file() && !dst.is_file() {
+                        let _ = std::fs::copy(entry.path(), dst);
+                    }
+                }
+            }
+        }
+        // Automatically mirror ofxr_ofa.dll into darner-native\ if missing.
+        let nl_ofa = runtime.join("ofxr_ofa.dll");
+        let root_ofa = cfg.install_dir.join("ofxr_ofa.dll");
+        if !nl_ofa.is_file() && root_ofa.is_file() {
+            let _ = std::fs::copy(&root_ofa, &nl_ofa);
+        }
+        if !render_pack.is_file() {
+            let gen_exe = runtime.join("darner-pack-gen.exe");
+            if !gen_exe.is_file() {
+                let status = Command::new("curl.exe")
+                    .args([
+                        "-sSL",
+                        "-o",
+                        &gen_exe.to_string_lossy(),
+                        "https://git.gtahub.st/TrustNo1/Darner/releases/download/v2026.12.27.01/darner.exe",
+                    ])
+                    .status()
+                    .context("Failed to download Darner pack generator")?;
+                if !status.success() || !gen_exe.is_file() {
+                    bail!("render.pack is missing and downloading the Darner generator failed.");
+                }
+            }
+            // Start Darner's one-time render.pack generator so the user sees its progress window.
+            let _ = Command::new(&gen_exe)
+                .current_dir(&runtime)
+                .arg("run")
+                .arg(&game_exe)
+                .spawn();
+            bail!("Generating darner-native\\render.pack for the first time. Wait for the Darner window to finish, copy native\\render.pack into darner-native\\, then click Launch VR again.");
+        }
+        if !pc_exe.is_file() {
+            let status = Command::new(&tool)
+                .current_dir(&runtime)
+                .args(["pc-program"])
+                .arg(&game_exe)
+                .arg(&pc_exe)
+                .arg("v0.9.42")
+                .status()
+                .context("Failed to run darner-native.exe pc-program")?;
+            if !status.success() {
+                bail!("darner-native.exe pc-program failed (exit {status}).");
+            }
+        }
+        cfg.save_for_mode(vr_mode).context("Failed to save settings before launch")?;
+        let mut cmd = Command::new(&pc_exe);
+        cmd.current_dir(&runtime)
+            .env("DARNER_GAME_DIR", &game_dir)
+            .env("LARP_VR", "1")
+            .env("RUST_LOG", "info");
+        let dlss_dir = cfg.install_dir.join("dlss");
+        if dlss_dir.is_dir() {
+            cmd.env("LARP_DLSS_PATH", &dlss_dir)
+                .env("DARNER_DLSS_PATH", &dlss_dir);
+        }
+        let fsr_dir = cfg.install_dir.join("fsr");
+        if fsr_dir.is_dir() {
+            cmd.env("LARP_FSR_PATH", &fsr_dir)
+                .env("DARNER_FSR_PATH", &fsr_dir);
+        }
+        return cmd.spawn().with_context(|| format!("Failed to start {}", pc_exe.display()));
+    }
     let nonlinear = vr_mode && cfg.stereo_mode == 8;
     let runtime = if nonlinear { cfg.install_dir.join("nonlinear") } else { cfg.install_dir.clone() };
     let larp_exe = runtime.join("larp.exe");

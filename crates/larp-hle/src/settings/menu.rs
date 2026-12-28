@@ -184,6 +184,9 @@ fn stereo_choices(nonlinear: bool, dual_pass: bool) -> Vec<String> {
     if dual_pass {
         modes.push("Native Stereo (Dual Pass)".into());
     }
+    if darner_native_available() {
+        modes.push("Darner Native (Alt. AER, Restart)".into());
+    }
     modes
 }
 
@@ -194,6 +197,7 @@ enum VrRow {
     ConsoleProfile,
     Resolution,
     StereoMode,
+    StereoModeAdv,
     ReconstructionFramework,
     AlternateOutput,
     NativeOutput,
@@ -330,6 +334,7 @@ const VR_ROWS: &[VrRow] = &[
 
 const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::Resolution,
+    VrRow::StereoModeAdv,
     VrRow::Vrs,
     VrRow::HairSync,
     VrRow::AdaptiveLod,
@@ -540,7 +545,38 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
                 vec!["2688x2496".into()]
             }
         }
-        VrRow::StereoMode => stereo_choices(nonlinear_available(), larp_gpu::vr::dual_pass_available()),
+        VrRow::StereoMode => {
+            let mut m = vec![
+                "Alternate AER (OFXR)".into(),
+                "Mono (2D VR)".into(),
+            ];
+            if larp_gpu::vr::dual_pass_available() {
+                m.push("Native Stereo (Dual Pass)".into());
+            }
+            if darner_native_available() {
+                m.push("Darner Native (Alt. AER, Restart)".into());
+            }
+            if is_legacy_stereo() {
+                m.push("Advanced (see VR Adv)".into());
+            }
+            m
+        }
+        VrRow::StereoModeAdv => {
+            let mut m = vec![
+                "None (Use main VR mode)".into(),
+                "Parallel (Depth 3D)".into(),
+                "Converged (Depth 3D)".into(),
+                "AER + Reconstruction".into(),
+                "Synced Stereo (Non-AER)".into(),
+                "AER + Reconstruction + FrameGen".into(),
+                "Kestrel Hybrid".into(),
+                "Kestrel Hybrid + DLSS FG".into(),
+            ];
+            if nonlinear_available() {
+                m.push("Nonlinear AFW + DLSS FG (Restart)".into());
+            }
+            m
+        }
         VrRow::NativeOutput => NATIVE_OUTPUTS.iter().map(|&name| name.into()).collect(),
         VrRow::NonlinearOuter => vec![
             "Mild (3/4 Outer)".into(),
@@ -711,12 +747,38 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
             indices.iter().position(|&i| i == real_idx).unwrap_or(default_pos)
         }),
         VrRow::StereoMode => {
-            if vr::stereo_mode() == DUAL_PASS_MODE {
-                dual_pass_index(nonlinear_available())
-            } else if vr::stereo_mode() == 5 && launcher_nonlinear_flag() {
-                NONLINEAR_INDEX
+            let dp = vr::dual_pass_available();
+            let dn = darner_native_available();
+            if vr::stereo_mode() == ALTERNATE_AER_MODE {
+                0
+            } else if vr::stereo_mode() == 4 {
+                1
+            } else if vr::stereo_mode() == DUAL_PASS_MODE && dp {
+                2
+            } else if vr::stereo_mode() == 5 && launcher_darner_flag() {
+                2 + usize::from(dp)
+            } else if is_legacy_stereo() {
+                2 + usize::from(dp) + usize::from(dn)
             } else {
-                (vr::stereo_mode() as usize).min(ALTERNATE_AER_INDEX)
+                0
+            }
+        }
+        VrRow::StereoModeAdv => {
+            if vr::stereo_mode() == 5 && launcher_nonlinear_flag() && nonlinear_available() {
+                8
+            } else if vr::stereo_mode() == 5 && launcher_darner_flag() {
+                0
+            } else {
+                match vr::stereo_mode() {
+                    0 => 1,
+                    1 => 2,
+                    2 => 3,
+                    3 => 4,
+                    5 => 5,
+                    6 => 6,
+                    7 => 7,
+                    _ => 0,
+                }
             }
         }
         VrRow::ReconstructionFramework => vr::reconstruction_framework() as usize,
@@ -855,6 +917,35 @@ fn nonlinear_available() -> bool {
     installed && !larp_gpu::vr::osr_selected() && larp_gpu::vr::framegen::backend() == 0
 }
 
+const ALTERNATE_AER_MODE: u32 = 8;
+
+fn is_legacy_stereo() -> bool {
+    let m = larp_gpu::vr::stereo_mode();
+    if m == 5 && launcher_darner_flag() {
+        return false;
+    }
+    matches!(m, 0 | 1 | 2 | 3 | 5 | 6 | 7)
+}
+
+fn darner_native_available() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("darner-native").join("darner-native.exe").is_file()))
+        .unwrap_or(false)
+}
+
+fn darner_index(nonlinear: bool, dual_pass: bool) -> usize {
+    ALTERNATE_AER_INDEX + 1 + usize::from(nonlinear) + usize::from(dual_pass)
+}
+
+fn launcher_darner_flag() -> bool {
+    darner_native_available() && launcher_env_i32("darner_native", 0) == 1
+}
+
+fn set_launcher_darner_flag(on: bool) {
+    set_launcher_env_val("darner_native", if on { "1" } else { "0" });
+}
+
 fn launcher_nonlinear_flag() -> bool {
     nonlinear_available() && launcher_env_i32("nonlinear_renderer", 0) == 1
 }
@@ -906,25 +997,56 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
             return;
         }
         VrRow::StereoMode => {
-            if idx == dual_pass_index(nonlinear_available()) && vr::dual_pass_available() {
+            let nl = nonlinear_available();
+            let dp = vr::dual_pass_available();
+            let dn = darner_native_available();
+            if idx == 0 {
+                if nl { set_launcher_nonlinear_flag(false); }
+                set_launcher_darner_flag(false);
+                vr::set_stereo_mode(ALTERNATE_AER_MODE);
+            } else if idx == 1 {
+                if nl { set_launcher_nonlinear_flag(false); }
+                set_launcher_darner_flag(false);
+                vr::set_stereo_mode(4);
+            } else if dp && idx == 2 {
                 if vr::stereo_mode() != DUAL_PASS_MODE && vr::native_needs_restart() {
                     s.menu.note = Some("Choose Native Stereo in the launcher and restart to enable direct recording and per-eye lighting.".to_owned());
                     return;
                 }
-                if nonlinear_available() { set_launcher_nonlinear_flag(false); }
+                if nl { set_launcher_nonlinear_flag(false); }
+                set_launcher_darner_flag(false);
                 vr::set_stereo_mode(DUAL_PASS_MODE);
-            } else if idx == NONLINEAR_INDEX {
-                if !nonlinear_available() {
-                    return;
-                }
+            } else if dn && idx == 2 + usize::from(dp) {
+                if nl { set_launcher_nonlinear_flag(false); }
+                set_launcher_darner_flag(true);
                 vr::set_stereo_mode(5);
-                set_launcher_nonlinear_flag(true);
-                s.menu.note = Some("Nonlinear AFW saved — restart from the launcher to apply.".to_owned());
-            } else if idx <= ALTERNATE_AER_INDEX {
-                if nonlinear_available() {
-                    set_launcher_nonlinear_flag(false);
+                s.menu.note = Some("Darner Native saved — restart from the launcher to apply.".to_owned());
+            }
+        }
+        VrRow::StereoModeAdv => {
+            let nl = nonlinear_available();
+            match idx {
+                0 => {
+                    if is_legacy_stereo() {
+                        if nl { set_launcher_nonlinear_flag(false); }
+                        set_launcher_darner_flag(false);
+                        vr::set_stereo_mode(ALTERNATE_AER_MODE);
+                    }
                 }
-                vr::set_stereo_mode(idx as u32);
+                1 => { if nl { set_launcher_nonlinear_flag(false); } set_launcher_darner_flag(false); vr::set_stereo_mode(0); }
+                2 => { if nl { set_launcher_nonlinear_flag(false); } set_launcher_darner_flag(false); vr::set_stereo_mode(1); }
+                3 => { if nl { set_launcher_nonlinear_flag(false); } set_launcher_darner_flag(false); vr::set_stereo_mode(2); }
+                4 => { if nl { set_launcher_nonlinear_flag(false); } set_launcher_darner_flag(false); vr::set_stereo_mode(3); }
+                5 => { if nl { set_launcher_nonlinear_flag(false); } set_launcher_darner_flag(false); vr::set_stereo_mode(5); }
+                6 => { if nl { set_launcher_nonlinear_flag(false); } set_launcher_darner_flag(false); vr::set_stereo_mode(6); }
+                7 => { if nl { set_launcher_nonlinear_flag(false); } set_launcher_darner_flag(false); vr::set_stereo_mode(7); }
+                8 if nl => {
+                    set_launcher_darner_flag(false);
+                    vr::set_stereo_mode(5);
+                    set_launcher_nonlinear_flag(true);
+                    s.menu.note = Some("Nonlinear AFW saved — restart from the launcher to apply.".to_owned());
+                }
+                _ => {}
             }
         }
         VrRow::NonlinearOuter => {
@@ -1159,7 +1281,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         } else {
             "DLSS Frame Generation uses separate motion, depth and history for each eye."
         }),
-        VrRow::StereoMode => ("Stereo Projection", "AER alternates eyes. Select AFW or OSR under Reconstruction Framework. FrameGen adds intermediate stereo pairs."),
+        VrRow::StereoModeAdv => ("Legacy / Advanced Stereo", "Older or experimental projection modes (Depth 3D, Synced, AER + Reconstruction, Kestrel, Nonlinear). Select None to return to the main VR mode."),
+        VrRow::StereoMode => ("Stereo Projection", "Primary VR projection modes (Alternate AER, Native Stereo, Darner Native, Mono). Legacy/experimental modes are in VR Adv."),
         VrRow::AlternateOutput => ("AER Output", "Per eye, 2x fills the missing view and 4x adds an intermediate stereo pair. DLSS FG 4x requires MFG support."),
         VrRow::AerCabinSr => ("DLSS cabin motion", "Correct nearby cockpit motion in DLSS Super Resolution for AFW and OSR. Independent of OSR cabin correction."),
         VrRow::AerMotionRecovery => ("AER motion recovery", "Recover rejected DLSS motion when nearby pixels agree across both frames. The cabin correction stays independent."),
