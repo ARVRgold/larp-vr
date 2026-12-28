@@ -22,9 +22,12 @@ pub mod aim_hud;
 mod reticle;
 pub mod vehicle_hud;
 
-/// Starts compiling the Kestrel Hybrid shaders in the background (see `stereo::hybrid`).
-pub(crate) fn prewarm_hybrid() {
+/// Starts compiling the headset's slow shaders in the background (see `stereo::kernels`).
+pub(crate) fn prewarm_shaders() {
     stereo::hybrid::prewarm();
+    if parse_bool_env("LARP_VR", false) {
+        stereo::prewarm();
+    }
 }
 mod prediction;
 pub use prediction::{camera_prediction,set_camera_prediction,observe_camera};
