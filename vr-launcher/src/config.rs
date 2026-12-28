@@ -176,7 +176,7 @@ pub struct LauncherConfig {
     pub vfov: i32,              // 70..=110
     pub sharpness_pct: i32,     // 0..=100 (saved as 0.00..=1.00)
     pub handling: [i32; HANDLING.len()],
-    pub skeletal_ik: i32,       // 0=Off, 1=Built-in IK, 2=External Mod
+    pub skeletal_ik: i32,       // 0=Off, 1=Built-in IK, 2=External Mod, 3=VIVR (external in F10)
     pub motion_controls: bool,  // Controller Aim
     pub foveated_dlss_pct: i32, // 0 = Off (saved as 100), 20..=95 = box size %
     pub foveal_scale_index: i32,
@@ -571,6 +571,26 @@ fn reconstruction_from(vr: &HashMap<String, String>, previous: i32) -> i32 {
         .unwrap_or(previous)
 }
 
+// Uninstall restores only fields managed by the launcher, never a whole INI.
+pub fn restore_vivr_controls() -> Result<i32> {
+    let dir = local_app_data_larp();
+    let path = dir.join("launcher_env.ini");
+    let vr_path = dir.join("vr_settings.ini");
+    let env = parse_ini_map(&path);
+    let vr = parse_ini_map(&vr_path);
+    let current = vr.get("skeletal_ik").and_then(|s| s.parse::<i32>().ok()).unwrap_or(1).clamp(0, 2);
+    if !vr_flag(&env, "vivr_selected", false) { return Ok(current); }
+    let next = if current == 2 {
+        env.get("vivr_previous_ik").and_then(|s| s.parse::<i32>().ok()).unwrap_or(1).clamp(0, 2)
+    } else { current };
+    update_ini_preserving(&vr_path, None, &[
+        ("skeletal_ik", next.to_string()),
+        ("motion_controls", i32::from(vr_flag(&env, "vivr_previous_aim", true)).to_string()),
+    ])?;
+    update_ini_preserving(&path, None, &[("vivr_selected", "0".to_owned())])?;
+    Ok(next)
+}
+
 // The separate nonlinear executable shares vr_settings.ini with the main
 // renderer. Keep unsupported options in the launcher while that EXE runs.
 fn regular_preferences(app: &Path) -> HashMap<String, String> {
@@ -898,6 +918,12 @@ impl LauncherConfig {
         if cfg.stereo_mode == 5 && get_i32(&env, "nonlinear_renderer", 0) == 1 {
             cfg.stereo_mode = 8;
         }
+        if env.get("vivr_selected").is_some_and(|v| v == "1") {
+            if cfg.skeletal_ik == 2 {
+                cfg.skeletal_ik = crate::vivr::MODE;
+            }
+            cfg.motion_controls = vr_flag(&env, "vivr_previous_aim", cfg.motion_controls);
+        }
         cfg.roomstep = get_i32(&env, "roomstep", 1) != 0;
         cfg.veh_tilt_pct = get_i32(&env, "veh_tilt_pct", 100).clamp(0, 100);
         // Keep the existing INI numbering. For core placement, zero (legacy)
@@ -949,10 +975,18 @@ impl LauncherConfig {
         let native = self.stereo_mode == NATIVE_STEREO;
         let env_path = app_dir.join("launcher_env.ini");
         let prev_env = parse_ini_map(&env_path);
+        let vivr = self.skeletal_ik == crate::vivr::MODE;
+        let previous_ik = if prev_env.get("vivr_selected").is_some_and(|s| s == "1") {
+            prev_env.get("vivr_previous_ik")
+        } else {
+            None
+        };
         // The legacy Nonlinear F10 writer can drop unknown VR keys. Restore
         // them before clearing the parked flag, even when returning via AFW.
         // Read the latest F10 settings before either executable writes the shared file.
         let regular = regular_preferences(&app_dir);
+        let prior_ik = previous_ik.or_else(|| regular.get("skeletal_ik"))
+            .and_then(|v| v.parse::<i32>().ok()).unwrap_or(1).clamp(0,2);
         let saved_flag = |key: &str| i32::from(regular.get(key).is_some_and(|s| s == "1")).to_string();
         let dpad = regular.get("dpad_mod").cloned().unwrap_or_default();
         let restore_alternate = !nonlinear
@@ -995,8 +1029,8 @@ impl LauncherConfig {
                 ("fps_lock", self.fps_lock.to_string()),
                 ("vfov", self.vfov.to_string()),
                 ("sharpness", format!("{:.2}", self.sharpness_pct as f32 / 100.0)),
-                ("skeletal_ik", self.skeletal_ik.to_string()),
-                ("motion_controls", if self.motion_controls { "1" } else { "0" }.to_string()),
+                ("skeletal_ik", self.skeletal_ik.clamp(0, 2).to_string()),
+                ("motion_controls", if !vivr && self.motion_controls { "1" } else { "0" }.to_string()),
                 (
                     "foveated_dlss_pct",
                     if self.foveated_dlss_pct < 20 {
@@ -1163,6 +1197,9 @@ impl LauncherConfig {
                 ("clarity_lod", i32::from(self.clarity_lod).to_string()),
                 ("clarity_history", i32::from(self.clarity_history).to_string()),
                 ("clarity_periphery", i32::from(self.clarity_periphery).to_string()),
+                ("vivr_selected", i32::from(vivr).to_string()),
+                ("vivr_previous_ik", prior_ik.to_string()),
+                ("vivr_previous_aim", i32::from(self.motion_controls).to_string()),
                 ("regular_preferences_parked", i32::from(nonlinear).to_string()),
                 ("native_rt_parked", i32::from(native).to_string()),
                 ("native_rate", self.native_rate.clamp(1, 4).to_string()),
@@ -1258,6 +1295,35 @@ mod tests {
         assert_eq!(local_app_data_larp(), root.join("larp"));
         assert!(find_settings_ini().starts_with(root.join("larp").join("data")));
         Some((root, local_app_data_larp().join("vr_settings.ini")))
+    }
+
+    #[test]
+    fn vivr_external_mode_round_trip() {
+        let Some((root, path)) = isolated_preferences("vivr-controls") else { return };
+        let mut cfg = LauncherConfig::default();
+        cfg.install_dir = root;
+        cfg.game_dir.clear();
+        cfg.skeletal_ik = 1;
+        cfg.motion_controls = true;
+        cfg.save().unwrap();
+        cfg.skeletal_ik = crate::vivr::MODE;
+        cfg.save().unwrap();
+        let vr = parse_ini_map(&path);
+        assert_eq!(vr["skeletal_ik"],"2");
+        assert_eq!(vr["motion_controls"],"0");
+        let mut active = LauncherConfig::load();
+        assert_eq!(active.skeletal_ik, crate::vivr::MODE);
+        assert!(active.motion_controls);
+        active.install_dir = cfg.install_dir.clone();
+        active.game_dir.clear();
+        active.save().unwrap();
+        assert_eq!(restore_vivr_controls().unwrap(),1);
+        let old = LauncherConfig::load();
+        assert_eq!(old.skeletal_ik,1);
+        assert!(old.motion_controls);
+        cfg.skeletal_ik = 2;
+        cfg.save().unwrap();
+        assert_eq!(LauncherConfig::load().skeletal_ik,2);
     }
 
     #[test]

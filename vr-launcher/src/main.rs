@@ -4,6 +4,8 @@ mod calibration;
 mod config;
 mod launch;
 mod updater;
+mod vivr;
+mod vivr_config;
 
 use std::sync::{Arc, Mutex};
 
@@ -156,6 +158,8 @@ fn sync_cfg_to_ui(cfg: &LauncherConfig, ui: &MainWindow) {
     ui.set_game_dir(cfg.game_dir.clone().into());
     ui.set_game_dir_ok(game_dir_valid(&cfg.game_dir));
     ui.set_has_larp_exe(cfg.has_larp_exe());
+    ui.set_has_vivr(vivr::installed(&cfg.install_dir));
+    ui.set_vivr_current(vivr::current(&cfg.install_dir));
     ui.set_has_puredark(cfg.has_puredark_afw());
     ui.set_has_kerosene(cfg.has_kerosene());
     ui.set_installed_version(
@@ -384,9 +388,55 @@ fn watch_game(mut game: std::process::Child, weak: slint::Weak<MainWindow>,
     std::thread::spawn(move || {
         if game.wait().is_ok() {
             let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.set_games_running((ui.get_games_running() - 1).max(0));
                 refresh_after_game(&ui, &mut cfg.lock().unwrap());
             });
         }
+    });
+}
+
+fn wire_vivr(ui: &MainWindow, cfg: Arc<Mutex<LauncherConfig>>) {
+    let weak = ui.as_weak();
+    ui.on_manage_vivr(move |remove| {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_busy_updating() || ui.get_games_running() > 0 { return; }
+        let root = cfg.lock().unwrap().install_dir.clone();
+        let weak = weak.clone();
+        let cfg = cfg.clone();
+        ui.set_busy_updating(true);
+        ui.set_update_progress(0.0);
+        ui.set_update_progress_text("VIVR motion controls".into());
+        ui.set_status_error(false);
+        ui.set_status_text(if remove { "Removing VIVR..." } else { "Verifying VIVR motion controls..." }.into());
+        std::thread::spawn(move || {
+            let result = if remove {
+                vivr::remove(&root).and_then(|_| config::restore_vivr_controls()).map(Some)
+            } else {
+                vivr::install(&root, |progress, text| {
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        ui.set_update_progress(progress);
+                        ui.set_update_progress_text(text.into());
+                    });
+                }).map(|_| None)
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.set_busy_updating(false);
+                ui.set_status_error(result.is_err());
+                match result {
+                    Ok(Some(previous)) => {
+                        let mut baseline = cfg.lock().unwrap();
+                        if ui.get_skeletal_ik() == vivr::MODE { ui.set_skeletal_ik(previous); }
+                        if baseline.skeletal_ik == vivr::MODE { baseline.skeletal_ik = previous; }
+                        ui.set_status_text("VIVR removed. Its settings were backed up.".into());
+                    }
+                    Ok(None) => ui.set_status_text(format!(
+                        "VIVR {} installed. Select it under Controls > Motion Controls / Arm IK.", vivr::VERSION).into()),
+                    Err(e) => ui.set_status_text(format!("VIVR: {e:#}").into()),
+                }
+                ui.set_has_vivr(vivr::installed(&root));
+                ui.set_vivr_current(vivr::current(&root));
+            });
+        });
     });
 }
 
@@ -487,6 +537,8 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     wire_controls(&ui, cfg.clone());
+
+    wire_vivr(&ui, cfg.clone());
 
     // Automatic GitHub release check on startup
     {
@@ -758,6 +810,7 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_game_dir_ok(game_dir_valid(&c.game_dir));
             match launch::launch_game(&c, vr_mode) {
                 Ok(game) => {
+                    ui.set_games_running(ui.get_games_running() + 1);
                     watch_game(game, ui.as_weak(), cfg.clone());
                     ui.set_status_error(false);
                     ui.set_status_text(

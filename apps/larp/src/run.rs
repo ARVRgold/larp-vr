@@ -311,6 +311,13 @@ pub fn run(
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
+    // VIVR supplies its own first-person view. Leave the user's saved F7
+    // preference intact for every other launch, including generic external IK.
+    if std::env::var_os("VIVR_PUENTE_LARPVR").is_some_and(|v| v == "1")
+        && larp_gpu::vr::active() && larp_gpu::vr::external_arms()
+    {
+        larp_hle::firstperson::set(false);
+    }
     larp_loader::report_crashes();
     if std::env::var_os("LARP_PARACHUTE_GUARD").is_some_and(|value| value == "1") {
         if larp_loader::enable_parachute_guard(&hash, image.base()) {

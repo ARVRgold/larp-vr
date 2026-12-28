@@ -1,0 +1,153 @@
+    // Keep menus and untracked or stale input sessions entirely in LARP's hands.
+    if !fresh || shm::game_paused() { return quest; }
+    if menu { return Pad::default(); }
+    let Some(game) = g else { return quest };
+    let flags = game.flags;
+    let on_foot = flags & shm::GAME_ON_FOOT != 0;
+    let driving = is_driver(flags) && cfg.stick_drive;
+    let mut out = quest;
+    if on_foot && flags & (shm::GAME_CHUTE | shm::GAME_USING | shm::GAME_PHONE) == 0
+        && cfg.move_dir == crate::config::MoveDir::Hand
+    {
+        if let Some(d) = hand_turn {
+            (out.lx, out.ly) = padmap::turn_stick(quest.lx, quest.ly, d);
+        }
+    }
+    let mut keep = crate::holster::keep_from_game(quest.buttons);
+    if !cfg.right_grip && flags & (shm::GAME_RB | shm::GAME_USING) == 0 {
+        keep |= padmap::RIGHT_SHOULDER;
+    }
+    if !cfg.left_grip { keep |= padmap::LEFT_SHOULDER; }
+    if flags & (shm::GAME_FLYING | shm::GAME_CHUTE | shm::GAME_WHEEL) != 0 {
+        keep &= !padmap::RIGHT_SHOULDER;
+    }
+    out.buttons &= !keep;
+    if quest.focus && on_foot && cfg.b_bullet_time && focus_allowed(flags) {
+        out.buttons = (out.buttons & !padmap::B) | padmap::LEFT_THUMB | padmap::RIGHT_THUMB;
+    }
+    if driving {
+        let (wheel, held) = with_seen(|s| {
+            let wheel = s.steer.filter(|(_, at)| at.elapsed() < STALE);
+            (wheel.map(|(w,_)| w.push), wheel.is_some() && s.left_steers)
+        });
+        let hands = if held { padmap::no_gun(quest) } else { quest };
+        out = padmap::drive(out, hands, Pad::default(), wheel);
+        if flags & shm::GAME_ROOM_STEP != 0 { out.ly = game.step[1]; }
+    } else if on_foot && flags & shm::GAME_CHUTE == 0 {
+        const REST: i32 = 32767 * 15 / 100;
+        if flags & shm::GAME_ROOM_STEP != 0 && i32::from(out.lx).abs() < REST
+            && i32::from(out.ly).abs() < REST
+        {
+            [out.lx, out.ly] = game.step;
+        }
+        if flags & shm::GAME_STRAFE != 0 { out.lt = u8::MAX; }
+        if flags & shm::GAME_FISTS != 0 {
+            (out.lt, out.rt) = crate::fist::game_triggers(quest.lt, quest.rt);
+            if crate::fist::punching() { out.buttons |= padmap::X; }
+        }
+        if flags & shm::GAME_NO_FIRE != 0 { out.rt = 0; }
+        if flags & shm::GAME_SNAP != 0 { out.rx = game.turn_rx; }
+    }
+    out
+}
+
+fn focus_allowed(flags: u32) -> bool {
+    flags & (shm::GAME_DUCKED | shm::GAME_USING | shm::GAME_PHONE | shm::GAME_NO_B
+        | shm::GAME_CHUTE | shm::GAME_WHEEL) == 0
+}
+
+fn is_driver(flags: u32) -> bool {
+    flags & shm::GAME_IN_VEHICLE != 0 && flags & (shm::GAME_FLYING | shm::GAME_ON_FOOT) == 0
+}
+
+// Mirror vivr_host 0.5.82's hand ownership and VRH1 flags. LARP owns
+// the weapon wheel and map so neither standalone overlay should be requested.
+fn publish_controls(hands: &mut [shm::Hand; 2], flags: u32, pos: [f32; 3], orient: [f32; 4],
+                    right: Option<[f32; 2]>, left: Option<[f32; 2]>, t: u64, seq: u32, frame: u32) {
+    let game = shm::game_state().unwrap_or_default();
+    let placed = |h: &shm::Hand| (h.flags & shm::HAND_POSITION != 0).then_some(h.pos);
+    let now = Instant::now();
+    let steers = with_seen(|s| {
+        let fresh = s.pad.game_at.is_some_and(|at| at.elapsed() < STALE);
+        let head = crate::math::flat_yaw(orient)
+            .filter(|_| flags & shm::FLAG_POSITION != 0)
+            .map(|y| (pos, [-y.sin(), -y.cos()]));
+        let steering = crate::wheel::Seen {
+            driving: fresh && !shm::game_paused() && is_driver(game.flags),
+            left_there: game.flags & shm::GAME_AT_WHEEL != 0,
+            head, hands: [placed(&hands[0]), placed(&hands[1])],
+            grips: [hands[0].grip, hands[1].grip],
+        };
+        let wheel = s.wheel.step(&steering, now);
+        s.steer = wheel.map(|w| (w, now));
+        s.left_steers = s.wheel.left_is_wheels();
+        if s.left_steers { hands[0].grip = 0.0; }
+        wheel.is_some_and(|w| w.hands[0])
+    });
+    shm::publish_hands(hands, right, left, true, false, steers, false, t, seq, frame);
+}
+
+#[cfg(test)]
+mod larp_tests {
+    use super::*;
+    #[test]
+    fn native_controls_pass_through_without_game_data() {
+        let input = Pad { buttons: padmap::B, lt: 201, rt: 37, lx: 123, rx: 128, ..Pad::default() };
+        assert_eq!(game_pad(input), input);
+    }
+    #[test]
+    fn game_and_controller_channels_round_trip() {
+        // Isolate the static channels from other bridge tests.
+        const CHILD: &str = "LARP_VIVR_PROTOCOL_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1").output().unwrap();
+            assert!(child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+                "{}", String::from_utf8_lossy(&child.stdout));
+            return;
+        }
+        let (game, hand) = shm::protocol_buffers();
+        // The test-only buffers are zeroed u64 arrays with the full VRG1/VRH1 sizes.
+        let put = |offset: usize, v: u32| unsafe { ((game + offset) as *mut u32).write(v) };
+        let read = |offset: usize| unsafe { ((hand + offset) as *const u32).read() };
+        let input = Pad { rt: 180, rx: 900, ..Pad::default() };
+        put(20, 1);
+        put(12, shm::GAME_ON_FOOT | shm::GAME_SNAP | shm::GAME_ROOM_STEP | shm::GAME_NO_FIRE);
+        put(28, (-1700i32) as u32);
+        put(44, 43);
+        put(48, 502);
+        let mapped = game_pad(input);
+        assert_eq!((mapped.rt, mapped.rx, mapped.lx, mapped.ly), (0, -1700, 43, 502));
+        put(56, 1);
+        assert_eq!(game_pad(input), input, "paused game should retain unmodified buttons");
+        put(56, 0);
+        put(8, 3); // Torn VRG1 update
+        assert_eq!(game_pad(input), input);
+        put(8, 4);
+        let mut hands = [shm::Hand::default(); 2];
+        hands[1].buttons = shm::BTN_FACE1;
+        hands[1].grip = 0.75;
+        publish_controls(&mut hands, 0, [0.0;3], [0.0,0.0,0.0,1.0],
+            Some([0.5, -0.3]), Some([0.7, 0.2]), 200, 18, 7);
+        assert_eq!(read(8), 2);
+        assert_eq!(read(12), shm::HANDS_BUTTONS | shm::HANDS_STICK | shm::HANDS_LEFT_STICK);
+        assert_eq!((read(24), read(28)), (18, 7));
+        assert_eq!((f32::from_bits(read(104)), read(108)), (0.75, shm::BTN_FACE1));
+        assert_eq!((f32::from_bits(read(112)), f32::from_bits(read(120))), (0.5, 0.7));
+    }
+    #[test]
+    fn seated_ownership_is_explicit() {
+        assert!(is_driver(shm::GAME_IN_VEHICLE | shm::GAME_AT_WHEEL));
+        assert!(!is_driver(shm::GAME_HEAD_DRIVEN));
+        assert!(!is_driver(shm::GAME_IN_VEHICLE | shm::GAME_FLYING));
+        assert!(!is_driver(shm::GAME_ON_FOOT));
+    }
+    #[test]
+    fn phone_and_interactions_never_trigger_focus() {
+        assert!(focus_allowed(shm::GAME_ON_FOOT));
+        for flag in [shm::GAME_DUCKED, shm::GAME_PHONE, shm::GAME_NO_B, shm::GAME_USING, shm::GAME_CHUTE, shm::GAME_WHEEL] {
+            assert!(!focus_allowed(shm::GAME_ON_FOOT | flag));
+        }
+    }
+}

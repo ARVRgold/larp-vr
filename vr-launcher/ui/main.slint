@@ -149,6 +149,10 @@ export component MainWindow inherits Window {
     in-out property <string> game-dir: "";
     in-out property <bool> game-dir-ok: false;
     in-out property <bool> has-larp-exe: false;
+    in-out property <bool> has-vivr: false;
+    in-out property <bool> vivr-current: false;
+    in-out property <int> games-running: 0;
+    callback manage-vivr(bool);
     in-out property <bool> has-puredark: false;
     in-out property <bool> has-kerosene: false;
     in-out property <bool> kerosene-update-available: false;
@@ -475,6 +479,32 @@ export component MainWindow inherits Window {
                             }
                         }
 
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: "VIVR motion controls";
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.has-vivr ? "Manage in Controls" : "Optional  •  Experimental";
+                                color: Theme.text-dim;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            ActionButton {
+                                width: 126px;
+                                label: root.has-vivr ? "Manage VIVR" : "Install VIVR";
+                                enabled: !root.busy-updating && root.has-larp-exe && root.games-running == 0;
+                                clicked => {
+                                    if root.has-vivr { root.open-controls(); root.active-tab = 3; }
+                                    else { root.manage-vivr(false); }
+                                }
+                            }
+                        }
                         // Release Notes viewer
                         Rectangle {
                             vertical-stretch: 1;
@@ -710,7 +740,8 @@ export component MainWindow inherits Window {
                             subtitle: "Choose External mod when running a separate body/IK mod in mods\\.";
                             ComboBox {
                                 width: 250px;
-                                model: ["Off", "On (Built-in IK)", "External Mod"];
+                                model: root.has-vivr ? ["Off", "On (Built-in IK)", "External Mod", "VIVR (Experimental)"]
+                                    : ["Off", "On (Built-in IK)", "External Mod"];
                                 current-index <=> root.skeletal-ik;
                             }
                         }
@@ -732,10 +763,12 @@ export component MainWindow inherits Window {
                                 spacing: 14px;
                                 CheckBox {
                                     text: "Controller Aim";
+                                    enabled: root.skeletal-ik != 3;
                                     checked <=> root.motion-controls;
                                 }
                                 CheckBox {
                                     text: "Roomscale Step";
+                                    enabled: root.skeletal-ik != 3;
                                     checked <=> root.roomstep;
                                 }
                             }
@@ -948,11 +981,33 @@ export component MainWindow inherits Window {
                             subtitle: "Use built-in IK in first person for the weapon and body options below.";
                             ComboBox {
                                 width: 250px;
-                                model: ["Off", "On (Built-in IK)", "External Mod"];
+                                model: root.has-vivr ? ["Off", "On (Built-in IK)", "External Mod", "VIVR (Experimental)"]
+                                    : ["Off", "On (Built-in IK)", "External Mod"];
                                 current-index <=> root.skeletal-ik;
                             }
                         }
 
+                        SettingRow {
+                            title: root.has-vivr ? "VIVR motion controls  •  Experimental" : "Optional VIVR motion controls";
+                            subtitle: root.skeletal-ik == 3
+                                ? (root.stereo-mode == 8 ? "Nonlinear: switch LARP first person off with F7. Restart to change providers." : "VIVR owns first person, aim and room steps. F10 shows External Mod. Restart to switch.")
+                                : "Install, then select VIVR above. Settings below apply to built-in IK.";
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ActionButton {
+                                    width: 120px;
+                                    label: !root.has-vivr ? "Install VIVR" : root.vivr-current ? "Repair VIVR" : "Update VIVR";
+                                    enabled: !root.busy-updating && root.has-larp-exe && root.games-running == 0;
+                                    clicked => { root.manage-vivr(false); }
+                                }
+                                if root.has-vivr : ActionButton {
+                                    width: 104px;
+                                    label: "Uninstall";
+                                    enabled: !root.busy-updating && root.games-running == 0;
+                                    clicked => { root.manage-vivr(true); }
+                                }
+                            }
+                        }
                         Text { text: "Grip and body"; font-size: 15px; font-weight: 700; color: Theme.accent; }
                         SettingRow {
                             title: "Two-Hand Grip";

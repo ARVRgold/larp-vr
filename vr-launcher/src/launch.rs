@@ -108,6 +108,8 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
         );
     }
 
+    let vivr = crate::vivr::prepare(&cfg.install_dir, &runtime,
+        vr_mode && cfg.skeletal_ik == crate::vivr::MODE)?;
     cfg.save_for_mode(vr_mode)
         .context("Failed to save settings before launch")?;
 
@@ -218,6 +220,7 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
         cmd.arg("--").arg("-skipToIIS");
     }
 
+    crate::vivr::activate(&mut cmd, vivr.as_deref());
     cmd.spawn()
         .with_context(|| format!("Failed to start {}", larp_exe.display()))
 }

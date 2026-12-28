@@ -1,0 +1,10 @@
+
+// Test-only, process-private pages. No connection to a running game or headset.
+#[cfg(test)]
+pub(crate) fn protocol_buffers() -> (usize, usize) {
+    let g = Box::into_raw(Box::new([0u64; GAME_SIZE / 8])) as usize;
+    let h = Box::into_raw(Box::new([0u64; HANDS_SIZE / 8])) as usize;
+    GAME.store(g, Ordering::Release);
+    HANDS.store(h, Ordering::Release);
+    (g, h)
+}

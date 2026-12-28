@@ -235,6 +235,15 @@ These features draw on ideas from [Kestrel Next v0.20.1](https://github.com/nian
 
 ---
 
+### Optional VIVR motion controls (experimental)
+
+Use **Install VIVR** in the launcher, then **Controls → Motion Controls / Arm IK → VIVR (Experimental)** and **Launch VR**. This installs the [vilaherba-design VIVR 0.9.196](https://github.com/vilaherba-design/gta6-vr/releases/tag/v0.9.196) game mod with a LARP-specific bridge. The upstream mod targets game build 1.0.2.1. Installation alone leaves your current controls selected. Use the launcher each time you want VIVR.
+
+- F10 shows **External Mod**. VIVR handles the arms, aiming and room steps. LARP handles the headset, rendering, HUD, map and weapon wheel. VIVR's separate scope display, interaction rings and 3D wheel are unavailable. Pose export is unnecessary.
+- The standard renderer releases its first-person override for this session. With the older nonlinear renderer, keep LARP first person off with F7 while using VIVR. Avoid switching providers during a game.
+- To go back, exit the game, select **On (Built-in IK)** and launch again. **Controls** also offers repair, update when a newer compatible package is bundled, and uninstall with a settings backup.
+- Files live in `vivr-controls` beside the launcher. Do not put the standalone VIVR package in `mods`. For troubleshooting check `vivr-controls/vivr_host.log` and `%LOCALAPPDATA%/larp/vr.log`. Leave custom mod directories disabled for VIVR.
+
 ### Pose export for external body mods
 
 Set `LARP_VR_POSE_EXPORT=1` to publish the headset and controller poses every headset frame in the shared memory block `Local\LarpVrPose1`. A native mod in `mods\` can use it to drive a full body, arms and hands (weapons in hand, holsters, finger tracking) from the same poses larp-vr renders with. It is off by default and changes nothing in the renderer. Keep **Motion Controls** set to **Off** or **External mod** while such a mod moves the arms. Layout and reading rules: [docs/vr-pose-export.md](docs/vr-pose-export.md).

@@ -20,7 +20,7 @@ pub struct ReleaseInfo {
     pub asset_name: String,
     pub download_url: String,
     pub size_bytes: u64,
-    sha256: [u8; 32],
+    pub(crate) sha256: [u8; 32],
 }
 
 #[derive(Deserialize)]
@@ -245,18 +245,9 @@ fn verified_download<R: Read>(
     Ok(file)
 }
 
-/// Downloads the standalone release zip and extracts it into `install_dir`,
-/// preserving `game_path.txt`, `PDAFWPlugin.dll`, `xinput1_4.dll`, and `%LOCALAPPDATA%\larp\cache`.
-/// If the release contains a newer launcher executable, it is swapped in via rename-in-place
-/// and `Ok(true)` is returned so the caller can restart into the new binary.
-pub fn download_and_install<F>(
-    release: &ReleaseInfo,
-    install_dir: &Path,
-    mut on_progress: F,
-) -> Result<bool>
-where
-    F: FnMut(f32, String),
-{
+pub(crate) fn download_archive(
+    release: &ReleaseInfo, install_dir: &Path, mut on_progress: impl FnMut(f32, String),
+) -> Result<File> {
     fs::create_dir_all(install_dir)
         .with_context(|| format!("create install dir {}", install_dir.display()))?;
 
@@ -273,8 +264,22 @@ where
             .map(|response| response.map(|body| body.into_reader()))
             .context("Failed to download release archive")
     };
-    let file = verified_download(release, request, install_dir, &mut on_progress)?;
+    verified_download(release, request, install_dir, &mut on_progress)
+}
 
+/// Downloads the standalone release zip and extracts it into `install_dir`,
+/// preserving `game_path.txt`, `PDAFWPlugin.dll`, `xinput1_4.dll`, and `%LOCALAPPDATA%\larp\cache`.
+/// If the release contains a newer launcher executable, it is swapped in via rename-in-place
+/// and `Ok(true)` is returned so the caller can restart into the new binary.
+pub fn download_and_install<F>(
+    release: &ReleaseInfo,
+    install_dir: &Path,
+    mut on_progress: F,
+) -> Result<bool>
+where
+    F: FnMut(f32, String),
+{
+    let file = download_archive(release, install_dir, &mut on_progress)?;
     on_progress(0.76, format!("Extracting {}...", release.tag));
 
     let mut archive = zip::ZipArchive::new(file).context("Invalid zip archive")?;
