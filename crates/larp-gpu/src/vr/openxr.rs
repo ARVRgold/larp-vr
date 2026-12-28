@@ -1797,6 +1797,30 @@ impl OpenXrSession {
         }))
     }
 
+    /// The head's orientation at another instant than the frame's own. `None` when not tracked.
+    pub(super) fn head_orientation_at(&self, time: i64) -> Option<XrQuaternionf> {
+        let locate_info = XrViewLocateInfo {
+            ty: XR_TYPE_VIEW_LOCATE_INFO,
+            next: ptr::null(),
+            viewConfigurationType: XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+            displayTime: time,
+            space: self.space,
+        };
+        let mut view_state = XrViewState { ty: XR_TYPE_VIEW_STATE, next: ptr::null_mut(), viewStateFlags: 0 };
+        let mut views = [XrView::default(); 2];
+        let mut view_count = 0u32;
+        let r = unsafe {
+            (self.fns.locate_views)(self.session, &locate_info, &mut view_state, 2, &mut view_count, views.as_mut_ptr())
+        };
+        let q = views[0].pose.orientation;
+        let length = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+        (xr_succeeded(r)
+            && view_count >= 2
+            && (view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0
+            && (0.5..2.0).contains(&length))
+        .then_some(q)
+    }
+
     /// Ensures a lazily-allocated quad swapchain matches `w x h`, acquires &
     /// waits for the next writable image, and returns `(resource, format)`.
     pub fn acquire_quad_image(&mut self, w: u32, h: u32) -> Result<(ID3D12Resource, DXGI_FORMAT), String> {

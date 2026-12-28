@@ -390,7 +390,7 @@ fn alternate_ofa_gpu() {
         let eye = |id: u64, color: &ID3D12Resource| super::SharedFrame {
             color: color.clone(), ui: None, format: DXGI_FORMAT_R8G8B8A8_UNORM,
             width: 1920, height: 1080, depth: None, live_fov_rad: Some(1.2),
-            stamped_q: None, is_gen: false, native_stamp: None, fence_val: id, pose_ms: id * 12,
+            stamped_q: None, aim: super::HeadAim::NONE, is_gen: false, native_stamp: None, fence_val: id, pose_ms: id * 12,
             alternate_input: Some(super::alternate_input::Pass { serial: id + 30, swap, reset: false }),
             slot: id as usize,
         };

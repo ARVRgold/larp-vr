@@ -28,6 +28,8 @@ pub(crate) fn prewarm_hybrid() {
 }
 mod prediction;
 pub use prediction::{camera_prediction,set_camera_prediction,observe_camera};
+mod pose_lead;
+pub use pose_lead::{HeadAim, head_lead, set_head_lead};
 mod comfort;
 mod weapon_calib;
 pub use weapon_calib::{note_weapon_in_hand, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
@@ -453,6 +455,7 @@ pub struct HeadDriveState {
     pub right_stick_active: bool,
     pub recenter_gen: u32,
     pub local_epoch: u32,
+    pub aim: HeadAim,
 }
 
 static HEAD_DRIVE_STATE: Mutex<HeadDriveState> = Mutex::new(HeadDriveState {
@@ -463,6 +466,7 @@ static HEAD_DRIVE_STATE: Mutex<HeadDriveState> = Mutex::new(HeadDriveState {
     right_stick_active: false,
     recenter_gen: 0,
     local_epoch: 0,
+    aim: HeadAim::NONE,
 });
 static RECENTER_GEN: AtomicU32 = AtomicU32::new(0);
 
@@ -472,9 +476,10 @@ pub fn head_drive_state() -> HeadDriveState {
 
 /// Stamps the given OpenXR head orientation (`[x, y, z, w]`) into `CAM_POSE_RING` and returns the
 /// 6-bit tag (`0..63`) to pack into `camFrame.near` bits `1..6`.
-pub fn stamp_cam_render_pose_q(q_arr: [f32; 4], space: u32) -> u32 {
+pub fn stamp_cam_render_pose_q(q_arr: [f32; 4], space: u32, aim: HeadAim) -> u32 {
     let q = q_norm(XrQuaternionf { x: q_arr[0], y: q_arr[1], z: q_arr[2], w: q_arr[3] });
     let tag = CAM_POSE_SEQ.fetch_add(1, Ordering::Relaxed) & 63;
+    pose_lead::stamp(tag, aim);
     let mut ring = CAM_POSE_RING.lock().unwrap_or_else(|e| e.into_inner());
     ring[tag as usize] = (space == local_epoch()).then_some(q);
     tag
@@ -1381,6 +1386,7 @@ pub fn save_settings() {
          pacing_trace = {}\n\
          hud_follow = {}\n\
          camera_prediction = {}\n\
+         head_lead = {}\n\
          afw_near = {}\n\
          afw_near_veh = {}\n\
          hybrid_fill = {}\n\
@@ -1457,6 +1463,7 @@ pub fn save_settings() {
         pacing_trace(),
         hud_follow(),
         camera_prediction(),
+        head_lead(),
         afw_near(),
         afw_near_veh(),
         hybrid_fill(),
@@ -1592,6 +1599,7 @@ fn load_saved_settings() {
             "pacing_trace" => if let Ok(n) = val.parse::<u32>() { set_pacing_trace(n); loaded += 1; },
             "hud_follow" => if let Ok(n) = val.parse::<u32>() { set_hud_follow(n); loaded += 1; },
             "camera_prediction" => if let Ok(n) = val.parse::<u32>() { set_camera_prediction(n); loaded += 1; },
+            "head_lead" => if let Ok(n) = val.parse::<u32>() { set_head_lead(n); loaded += 1; },
             "afw_near" => if let Ok(n) = val.parse::<u32>() { set_afw_near(n); loaded += 1; },
             "afw_near_veh" => if let Ok(n) = val.parse::<u32>() { set_afw_near_veh(n); loaded += 1; },
             "hybrid_fill" => if let Ok(n) = val.parse::<u32>() { set_hybrid_fill(n); loaded += 1; },
@@ -3125,6 +3133,7 @@ struct SharedFrame {
     depth: Option<DepthSnapshot>,
     live_fov_rad: Option<f32>,
     stamped_q: Option<(u32, XrQuaternionf)>,
+    aim: HeadAim,
     is_gen: bool,
     alternate_input: Option<alternate_input::Pass>,
     native_stamp: Option<native_pair::Stamp>,
@@ -3649,6 +3658,7 @@ fn submit_frame_inner(
         depth: depth.clone(),
         live_fov_rad,
         stamped_q,
+        aim: metadata.map_or(HeadAim::NONE, |m| pose_lead::lookup(m.0)),
         is_gen: fg_frac < 0.999,
         // Camera guesses are valid for the original stereo fallback only.
         // Never feed them back into either eye's optical history.
@@ -3899,6 +3909,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut filt_pos: Option<[f32; 3]> = None;
     let mut filt_pos_ms: u64 = 0;
     let mut filt_cam_q: Option<XrQuaternionf> = None;
+    let mut lead = pose_lead::Lead::default();
     let mut filt_cam_ms: u64 = 0;
     let mut last_atw_target_ms: u64 = 0;
     let mut last_warp_copy_val: u64 = 0;
@@ -4308,39 +4319,51 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         } else {
             if level { center.heading.unwrap_or(head_q) } else { ref_quat.unwrap_or(XrQuaternionf::IDENTITY) }
         };
+        // Native Stereo shows a picture several refreshes after its camera pose was read. Aim that
+        // pose at the refresh that will show it (`pose_lead`). An external body mod reads the
+        // measured head, so its arms need the camera there too.
+        let lead_mode = if was_head_on && paired.is_some() && !external_arms() { head_lead() } else { 0 };
+        if frame.space_changed || pose_snapped { lead.reset(); }
+        let now_ns = frame.predicted_display_time;
+        let ahead_ns = lead.advance(now_ns, DISPLAY_PERIOD_NS.load(Ordering::Relaxed), lead_mode);
+        let led_q = (ahead_ns > 0 && frame.raw_orientation_valid && !pose_snapped)
+            .then(|| xr.head_orientation_at(now_ns + ahead_ns)).flatten()
+            .map(|led| lead.aim(now_ns, ahead_ns, head_q, led));
+        lead.note_head(now_ns, head_q);
+        let drive_q = led_q.unwrap_or(head_q);
         // Smooth tiny sub-0.05 deg IMU/optical micro-tremor on the quaternion driving the title's
         // camera (OpenXR ATW still uses raw `head_q` for 0-latency display warp).
         let cam_head_q = if frame.orientation_valid && !pose_snapped {
             if let Some(fq) = filt_cam_q {
                 let dt = (now_ms.saturating_sub(filt_cam_ms) as f32 * 0.001).clamp(0.002, 0.1);
-                let dot = (fq.x * head_q.x + fq.y * head_q.y + fq.z * head_q.z + fq.w * head_q.w)
+                let dot = (fq.x * drive_q.x + fq.y * drive_q.y + fq.z * drive_q.z + fq.w * drive_q.w)
                     .abs()
                     .min(1.0);
                 let ang = 2.0 * dot.acos();
                 if ang > 0.35 {
-                    filt_cam_q = Some(head_q);
+                    filt_cam_q = Some(drive_q);
                     filt_cam_ms = now_ms;
-                    head_q
+                    drive_q
                 } else {
                     let ang_vel = ang / dt; // rad/s
                     let cutoff = 3.5 + 45.0 * ang_vel;
                     let tau = 1.0 / (std::f32::consts::TAU * cutoff);
                     let alpha = (dt / (dt + tau)).clamp(0.12, 1.0);
-                    let nq = nlerp_pose([fq.x, fq.y, fq.z, fq.w], [head_q.x, head_q.y, head_q.z, head_q.w], alpha);
+                    let nq = nlerp_pose([fq.x, fq.y, fq.z, fq.w], [drive_q.x, drive_q.y, drive_q.z, drive_q.w], alpha);
                     let next = XrQuaternionf { x: nq[0], y: nq[1], z: nq[2], w: nq[3] };
                     filt_cam_q = Some(next);
                     filt_cam_ms = now_ms;
                     next
                 }
             } else {
-                filt_cam_q = Some(head_q);
+                filt_cam_q = Some(drive_q);
                 filt_cam_ms = now_ms;
-                head_q
+                drive_q
             }
         } else {
-            filt_cam_q = Some(head_q);
+            filt_cam_q = Some(drive_q);
             filt_cam_ms = now_ms;
-            head_q
+            drive_q
         };
         let rel_q = q_norm(q_mul(q_conj(active_ref), cam_head_q));
         let (yaw, pitch, roll) = quat_to_ypr(rel_q);
@@ -4355,6 +4378,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             right_stick_active,
             recenter_gen: RECENTER_GEN.load(Ordering::Relaxed),
             local_epoch: local_epoch(),
+            aim: HeadAim::new(now_ns, head_q, local_epoch()),
         };
 
         let photo_open = photo_mode_open();
@@ -4390,7 +4414,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             hold_pos = head_pos;
         }
         if larp_arms() || IK_LIVE.load(Ordering::Relaxed) {
-            update_grips(&cs,raw_head_pos,head_q,head_on && frame.position_valid && frame.orientation_valid && cs.active);
+            // The title places the hands relative to its camera, so they need the camera's pose.
+            let view_q = if led_q.is_some() { cam_head_q } else { head_q };
+            update_grips(&cs,raw_head_pos,view_q,head_on && frame.position_valid && frame.orientation_valid && cs.active);
         }
         let period_ns = DISPLAY_PERIOD_NS.load(Ordering::Relaxed);
         let real = FG_REAL_COPIES.load(Ordering::Relaxed);
@@ -4601,8 +4627,10 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                             cam_head_q, delta_room, !third_person_active() && !in_veh,
                         )
                     } else {
-                        let (_, _, head_roll) = quat_to_ypr(head_q);
-                        let head_no_roll = q_norm(q_mul(head_q, q_from_z_roll(-head_roll)));
+                        // The title adds the offset along its camera's axes.
+                        let view_q = if led_q.is_some() { cam_head_q } else { head_q };
+                        let (_, _, head_roll) = quat_to_ypr(view_q);
+                        let head_no_roll = q_norm(q_mul(view_q, q_from_z_roll(-head_roll)));
                         q_rotate(q_conj(head_no_roll), delta_room)
                     };
                     let ws = world_scale();
@@ -4805,6 +4833,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         let previous_midpoint = midpoint_time.take();
         let mut selected_ids = None;
         let mut native_input = None;
+        let mut native_aim = HeadAim::NONE;
         let mut native_guides = [None, None];
         let mut alternate_pass = None;
         let mut alternate_guide = None;
@@ -4859,6 +4888,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             } else if let Some(fg)=&paired {
                 if let Some(([l,r], pass)) = native_pair::select(&g,copy_done,aer_swap_eyes(),fg.drain(),local_epoch()){
                     native_input=Some(pass);
+                    native_aim=l.aim;
                     native_guides=[l.depth.clone(),r.depth.clone()];
                     (Some(l),Some(r))
                 }else{ (None,None) }
@@ -6127,6 +6157,12 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     post_frames += 1;
                     atw_render_q = midpoint_q.map_or(atw_render_q, |(a, b)| q_nlerp(a, b, midpoint_t));
                 }
+                if let Some(pass) = native_input && head_on && frame.raw_orientation_valid {
+                    lead.shown(pose_lead::Shown {
+                        pair: pass.serial, midpoint, time: now_ns, aim: native_aim,
+                        drawn: atw_render_q, head: head_q, space: local_epoch(),
+                    });
+                }
                 gpu_inputs.extend(depth_snap.iter().cloned());
                 gpu_inputs.extend(afw_old.iter().cloned());
                 if d3d_prior_active {
@@ -6192,6 +6228,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     if use_osr { osr_controller.report(); }
                     if post_selected {
                         if let Some(fg) = &paired { fg.report(); }
+                        if let Some(line) = lead.line(head_lead()) { vr_log(&line); }
                         if let Some(fg) = &alternate { fg.report(); }
                         if !ofxr_aer {
                             let resets = post.take_resets();
