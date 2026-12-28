@@ -92,6 +92,12 @@ static const uint F_HANDS          = 1u << 11;
 static const uint F_AMBIENT_FILL   = 1u << 16;
 // Depth 3D only (never overlaps `near_mm = flags >> 17`, which is AER/AFW only).
 static const uint F_D3D_PRIOR      = 1u << 17;
+// Late Head Warp (`late_warp.rs`): Native Stereo only, never together with F_AFW.
+static const uint F_LATE           = 1u << 19;
+// With F_LATE: a generated in-between picture. Its near surfaces trail a soft smear.
+static const uint F_LATE_BETWEEN   = 1u << 20;
+// With F_LATE: the picture is as wide as the view, so only a turn uncovers something beside it.
+static const uint F_LATE_FILL      = 1u << 21;
 
 // Each eye's share of the disparity: +-0.5 normally; the aiming eye (VIVR) moves the split so one
 // eye gets 0 (the game's own camera, sights aligned) and the other the whole parallax.
@@ -586,6 +592,171 @@ float2 translated_sample(int e, float2 q0, float2 q)
     return q;
 }
 
+// Late Head Warp. The picture was drawn from where the eyes were, and is shown from where they are.
+// A point seen along `wr` (this eye now, turned into the drawn head's axes) at inverse distance `w`
+// lies along `wr + shift * w` for the drawn eye. The scene depth there tells whether it is the
+// surface on show: walk from near to far and take the first surface met.
+float2 late_pixel(float3 dir)
+{
+    float2 t = float2(dir.x, -dir.y) / max(-dir.z, 1e-4);
+    return (t / float2(tw, th) + 1.0) * 0.5 * float2((float)src_w, (float)src_h);
+}
+
+// Inverse scene distance along `dir`, which the drawn picture sees at `w`. An in-between picture
+// borrows the depth of the pair after it, whose head had turned (`asw_qr`) and moved a little
+// further (`k`, `cap`, `conv_px`: from there to the drawn head, in the drawn head's axes).
+// x: the scene's, y: that of the point at `w` in the same axes. The nearest of the four texels
+// around it: a near surface keeps the soft fringe that the picture has around it.
+float2 late_inverse(int e, float3 dir, float w)
+{
+    float3 p = q_rotate(float4(asw_qr_x, asw_qr_y, asw_qr_z, asw_qr_w), dir + float3(k, cap, conv_px) * w);
+    float ahead = max(-p.z, 1e-4);
+    // The title may draw into a corner of a larger texture. Stay on the texels it drew.
+    uint dw, dh;
+    dep.GetDimensions(dw, dh);
+    float2 drawn = float2((float)rw, (float)rh);
+    float2 uv = clamp((float2(p.x, -p.y) / (ahead * float2(tw, th)) * 0.5 + 0.5) * drawn, 0.5, drawn - 0.51)
+        / float2((float)dw, (float)dh);
+    float4 d = e == 0 ? dep.Gather(lin_clamp, uv) : old_dep.Gather(lin_clamp, uv);
+    float d_near = (flags & F_DEPTH_INVERTED) != 0u ? max(max(d.x, d.y), max(d.z, d.w))
+                                                    : min(min(d.x, d.y), min(d.z, d.w));
+    return float2(1.0 / afw_z(d_near), w / ahead);
+}
+
+// Background right beside a near surface. Generated pictures smear the surface over it: read the
+// background from a little further away instead, once the two have come apart by more than a texel
+// (`texel_w`: the difference in inverse distance that takes).
+float2 late_clear(int e, float3 dir, float w, float texel_w)
+{
+    if ((flags & F_LATE_BETWEEN) == 0u)
+        return late_pixel(dir);
+    static const float2 AROUND[4] = { float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0) };
+    float reach = 6.0 * 2.0 * tw / (float)rw * max(-dir.z, 1e-4);
+    float2 away = 0.0;
+    [unroll]
+    for (int i = 0; i < 4; ++i)
+    {
+        float beside = late_inverse(e, dir + float3(AROUND[i] * reach, 0.0), w).x;
+        if (beside > 1.3 * w + 0.15)
+            away -= AROUND[i] * saturate((beside - w) / texel_w * 0.33 - 0.33);
+    }
+    return late_pixel(dir + float3(away * reach, 0.0));
+}
+
+// `eye`: the eye whose picture to read, normally `e` itself. `veil` > 0: hidden, blur that wide.
+float2 late_sample(int e, float3 wr, inout int eye, inout float veil)
+{
+    float3 shift = e == 0 ? float3(asw_lx, asw_ly, asw_lz) : float3(asw_rx, asw_ry, asw_rz);
+    // Nothing worth stereo is nearer than this (metres).
+    static const float NEAREST = 1.0 / 0.15;
+    float2 to_depth = float2((float)rw / (float)src_w, (float)rh / (float)src_h);
+    float reach = length((late_pixel(wr + shift * NEAREST) - late_pixel(wr)) * to_depth);
+    // Under a quarter of a depth texel even for the nearest surface.
+    if (reach < 0.25)
+        return late_pixel(wr);
+
+    int steps = clamp((int)ceil(reach / 1.5), 2, 20);
+    float step_w = NEAREST / (float)steps;
+    float texel_w = NEAREST / reach;
+    float w = NEAREST;
+    float2 s = late_inverse(e, wr + shift * w, w);
+    if (s.y <= s.x)
+        return late_pixel(wr + shift * min(s.x, 2.0 * NEAREST));
+    float gap = s.y - s.x;
+    float open_w = w;    // the last point seen in front of the scene,
+    float open_s = s.x;  // and the scene behind it
+    [loop]
+    for (int i = 1; i <= steps; ++i)
+    {
+        float next_w = NEAREST - step_w * (float)i;
+        float2 n = late_inverse(e, wr + shift * next_w, next_w);
+        float next_gap = n.y - n.x;
+        if (next_gap <= 0.0 && gap > 0.0)
+        {
+            // The scene was reached in between. A slope closes the gap, an edge does not.
+            float front = w, back = next_w, front_gap = gap, back_gap = next_gap;
+            float mid = back, mid_gap = back_gap;
+            [unroll]
+            for (int j = 0; j < 2; ++j)
+            {
+                mid = back + (front - back) * saturate(-back_gap / max(front_gap - back_gap, 1e-6));
+                float2 m = late_inverse(e, wr + shift * mid, mid);
+                mid_gap = m.y - m.x;
+                if (mid_gap > 0.0) { front = mid; front_gap = mid_gap; open_w = mid; open_s = m.x; }
+                else { back = mid; back_gap = mid_gap; }
+            }
+            if (abs(mid_gap) <= 0.75 * texel_w)
+                return late_clear(e, wr + shift * mid, mid, texel_w);
+        }
+        if (next_gap > 0.0) { open_w = next_w; open_s = n.x; }
+        w = next_w;
+        gap = next_gap;
+    }
+    // Hidden from the drawn eye behind a nearer edge. The other eye may have seen it.
+    float across = e == 0 ? -afw_baseline : afw_baseline;
+    float other_w = open_s;
+    [unroll]
+    for (int o = 0; o < 2; ++o)
+    {
+        float3 dir = wr + (shift + float3(across, 0.0, 0.0)) * other_w;
+        float2 seen = late_inverse(1 - e, dir, other_w);
+        float2 at = late_pixel(dir);
+        if (abs(seen.y - seen.x) <= max(0.04 * seen.x, 0.01)
+            && all(at >= 0.0) && all(at < float2((float)src_w, (float)src_h)))
+        {
+            eye = 1 - e;
+            return late_clear(eye, dir, other_w, texel_w);
+        }
+        // The near thing itself does not belong here.
+        if (seen.x >= open_w)
+            break;
+        other_w = seen.x;
+    }
+    // Neither did. Continue the background from beyond that edge, mirrored so it does not streak.
+    float close_by = min(open_w + ((flags & F_LATE_BETWEEN) != 0u ? 8.0 : 2.5) * texel_w, NEAREST);
+    float beyond = clamp(2.0 * open_w - open_s, close_by, NEAREST);
+    float2 b = late_inverse(e, wr + shift * beyond, beyond);
+    if (b.x > open_s + step_w)
+        beyond = close_by;
+    veil = clamp((open_w - open_s) / texel_w * 0.25, 1.0, 12.0);
+    return late_pixel(wr + shift * beyond);
+}
+
+// A soft patch for what no eye has seen.
+float4 late_veil(int e, float2 q, float r)
+{
+    static const float2 AROUND[8] = {
+        float2(0.0, 1.0), float2(0.0, -1.0), float2(0.0, 0.5), float2(0.0, -0.5),
+        float2(0.5, 0.0), float2(-0.5, 0.0), float2(0.35, 0.8), float2(-0.35, -0.8)
+    };
+    float4 c = frame_at_eye(e, q);
+    [unroll]
+    for (int i = 0; i < 8; ++i)
+        c += frame_at_eye(e, q + AROUND[i] * r);
+    return c / 9.0;
+}
+
+// Past the drawn picture's edge, where a black bar would show while the head turns: carry the edge
+// on, blurred and dimmed the further it is stretched. No turn uncovers half a picture: that far out
+// it is black. Cutscenes and scopes are windows in the view and keep their soft border instead.
+float4 late_edge(int e, float2 q)
+{
+    float2 size = float2((float)src_w, (float)src_h);
+    float2 inside = clamp(q, 2.0, size - 3.0);
+    float over = length(q - inside);
+    float r = clamp(over * 0.35, 1.0, size.y * 0.03);
+    static const float2 AROUND[8] = {
+        float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),
+        float2(0.7, 0.7), float2(-0.7, 0.7), float2(0.7, -0.7), float2(-0.7, -0.7)
+    };
+    float4 c = frame_at_eye(e, inside);
+    [unroll]
+    for (int i = 0; i < 8; ++i)
+        c += frame_at_eye(e, clamp(inside + AROUND[i] * r, 0.0, size - 1.0));
+    float dim = lerp(1.0, 0.6, saturate(over / (size.y * 0.25))) * (1.0 - smoothstep(0.25, 0.5, over / size.y));
+    return float4(c.rgb / 9.0 * dim, 1.0);
+}
+
 // Gamepad LT on foot. Only the unused hand payload carries aim data.
 // Two extra words after the depth splat buffer store one shared, filtered
 // inverse distance and the camera timestamp. No readback on the frame path.
@@ -702,7 +873,9 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
     float2 t = float2(wr.x, -wr.y) / max(-wr.z, 1e-6);
     float eff_tw = (clamp_tw > 0.01) ? min(tw, clamp_tw) : tw;
     float eff_th = (clamp_th > 0.01) ? min(th, clamp_th) : th;
-    if (abs(t.x) >= eff_tw || abs(t.y) >= eff_th)
+    bool late = (flags & F_LATE) != 0u;
+    bool fill = (flags & F_LATE_FILL) != 0u;
+    if (!fill && (abs(t.x) >= eff_tw || abs(t.y) >= eff_th))
     {
         // Fill any rolled corner pixels with the same soft ambient color so opaque Layer 1
         // transitions seamlessly into the 16-deg Layer 0 background with zero black slivers.
@@ -748,7 +921,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
     }
 
     float edge = 1.0;
-    if (edge_fade > 0.0 && (flags & F_AMBIENT_FILL) == 0u)
+    if (!fill && edge_fade > 0.0 && (flags & F_AMBIENT_FILL) == 0u)
     {
         // Fast exact-derivative angular edge fade on floating screens; immersive mode
         // transitions directly into the ambient peripheral fill without a black seam.
@@ -897,7 +1070,19 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
     }
 
     float2 q = q0 + (mm - ex) * dv;
-    q = translated_sample(e, q0, q);
+    bool past_edge = false;
+    int late_eye = e;
+    float veil = 0.0;
+    [branch] if (late)
+    {
+        q = f;
+        past_edge = any(q < 0.0) || any(q >= float2((float)src_w, (float)src_h));
+        if (!past_edge)
+            q = late_sample(e, wr, late_eye, veil);
+        past_edge = any(q < 0.0) || any(q >= float2((float)src_w, (float)src_h));
+    }
+    else
+        q = translated_sample(e, q0, q);
     if ((flags & F_PREDICT) != 0u)
     {
         // Conservative inverse reprojection. Taper close to silhouettes to
@@ -909,11 +1094,11 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         float other = afw_z(dep.Load(int3(texel_at(q+delta),0)));
         q += delta * (1-smoothstep(0.08,0.35,abs(z-other)/max(z,0.01)));
     }
-    int source_eye = e;
+    int source_eye = late_eye;
     if ((flags & F_AFW) != 0u && e == (int)asw_stale)
         afw_gather(e, q, source_eye);
 
-    if (q.x < 0.0 || q.x >= (float)src_w || q.y < 0.0 || q.y >= (float)src_h)
+    if (!past_edge && (q.x < 0.0 || q.x >= (float)src_w || q.y < 0.0 || q.y >= (float)src_h))
     {
         write_eye(e, op, float4(0.0, 0.0, 0.0, 1.0));
         return;
@@ -925,7 +1110,11 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
     );
 
     float4 c;
-    if (hole != 0.0 && (flags & F_HOLE_MIRROR) != 0u)
+    if (past_edge)
+        c = late_edge(e, q);
+    else if (veil > 0.0)
+        c = late_veil(e, q, veil);
+    else if (hole != 0.0 && (flags & F_HOLE_MIRROR) != 0u)
     {
         // Clean background-only disocclusion inpainting (anti-double-image around people):
         // Step strictly OUTWARD into the true far background (`<= hole_far_d + 1.5`, NEVER
@@ -1080,7 +1269,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
     // Both real and generated AFW outputs use the same raw per-eye foreground.
     // Include both silhouettes plus a 4-render-texel (~7-8 output px) guard band so
     // fine arm hair and alpha-tested fringes outside the opaque arm depth stay intact.
-    uint near_mm = flags >> 17;
+    uint near_mm = (flags & F_AFW) != 0u ? flags >> 17 : 0u;
     [branch] if (near_mm != 0u) {
         static const int2 NEAR12[12] = {
             int2(-2,0), int2(2,0), int2(0,-2), int2(0,2),

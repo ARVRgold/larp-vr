@@ -63,19 +63,29 @@ pub(super) fn current_pose(
     stamp.and_then(|(epoch, q)| (epoch == space).then_some(q))
 }
 
+/// The near-vertical cutoff applies only when acquiring an origin. Use
+/// the same live yaw as the drawn camera throughout the rest of play.
+fn level_basis(head: XrQuaternionf) -> XrQuaternionf {
+    let (y, w) = (0.5 * quat_to_ypr(head).0).sin_cos();
+    XrQuaternionf {
+        x: 0.0,
+        y,
+        z: 0.0,
+        w,
+    }
+}
+
+/// Where in LOCAL space a camera ends up that adds `offset` to `origin` along level axes.
+pub(super) fn level_place(head: XrQuaternionf, origin: [f32; 3], offset: [f32; 3]) -> [f32; 3] {
+    let d = q_rotate(level_basis(head), offset);
+    std::array::from_fn(|i| origin[i] + d[i])
+}
+
 /// Match the axes used by vrcam: level on foot in first person, pitched in
 /// vehicles and third person. The displacement is already in LOCAL space.
 pub(super) fn camera_offset(head: XrQuaternionf, delta: [f32; 3], level: bool) -> [f32; 3] {
     let basis = if level {
-        // The near-vertical cutoff applies only when acquiring an origin. Use
-        // the same live yaw as the drawn camera throughout the rest of play.
-        let (y, w) = (0.5 * quat_to_ypr(head).0).sin_cos();
-        XrQuaternionf {
-            x: 0.0,
-            y,
-            z: 0.0,
-            w,
-        }
+        level_basis(head)
     } else {
         q_norm(q_mul(head, q_from_z_roll(-quat_to_ypr(head).2)))
     };
@@ -140,6 +150,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_level_offset_is_placed_where_it_was_taken_from() {
+        let (head, origin, delta) = (pose(0.7, -0.6, 0.2), [0.1, 1.5, -0.3], [0.12, -0.05, 0.3]);
+        let at = |level| level_place(head, origin, camera_offset(head, delta, level));
+        let off = |p: [f32; 3]| (0..3).map(|i| (p[i] - origin[i] - delta[i]).abs()).fold(0.0, f32::max);
+        assert!(off(at(true)) < 1e-6);
+        // Taken along the pitched axes it ends up beside the head.
+        assert!(off(at(false)) > 0.05);
     }
 
     #[test]

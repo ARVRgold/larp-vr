@@ -366,14 +366,15 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         larp_gpu::vr::set_in_vehicle(in_vehicle);
         larp_gpu::vr::vehicle_hud::seat(seat as u64);
         let vehicle_aim = in_vehicle && larp_gpu::vr::vehicle_hud::active();
-        let (hd, six_dof_off, vehicle_aim) = if larp_gpu::vr::stereo_synced() && larp_gpu::vr::synced_freeze_active() {
+        let (mut hd, six_dof_off, vehicle_aim) = if larp_gpu::vr::stereo_synced() && larp_gpu::vr::synced_freeze_active() {
             // Pass 1 (Right eye, `dt = 0`): reuse Pass 0's exact head orientation & 6DoF offset
             // so Left and Right eyes share the identical pose `Q_0` (zero Right-eye ATW judder!).
             let latched = *SYNCED_PASS0_STATE.lock().unwrap_or_else(|e| e.into_inner());
             latched.unwrap_or_else(|| (larp_gpu::vr::head_drive_state(), larp_gpu::vr::six_dof_offset(), vehicle_aim))
         } else {
-            let cur_hd = larp_gpu::vr::head_drive_state();
-            let cur_off = larp_gpu::vr::six_dof_offset();
+            let mut cur_hd = larp_gpu::vr::head_drive_state();
+            let (cur_off, eye) = larp_gpu::vr::six_dof_sample();
+            cur_hd.aim = cur_hd.aim.at(eye);
             if larp_gpu::vr::stereo_synced() {
                 *SYNCED_PASS0_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some((cur_hd, cur_off, vehicle_aim));
             }
@@ -616,6 +617,8 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 if fists || recently_swung {
                     // Keep the camera tightly tethered to the player's eye socket during boxing/melee
                     // lunges and never allow leaning backward into the neck/head mesh.
+                    // This camera leaves the head, so Late Head Warp must not bring it back.
+                    hd.aim = hd.aim.at(None);
                     dx = dx.clamp(-0.08, 0.08);
                     dy = dy.min(0.06);
                     dz = dz.clamp(-0.08, 0.02);

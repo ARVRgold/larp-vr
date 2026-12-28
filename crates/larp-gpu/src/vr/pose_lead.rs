@@ -42,19 +42,30 @@ pub struct HeadAim {
     /// The head pose at that refresh: the one the camera takes with the setting off.
     measured: [f32; 4],
     space: u32,
+    /// The head position the camera was put at (LOCAL metres), if it followed the head at all.
+    eye: Option<[f32; 3]>,
 }
 impl HeadAim {
     pub const NONE: Self = Self {
         base: 0,
         measured: [0.0, 0.0, 0.0, 1.0],
         space: 0,
+        eye: None,
     };
     pub(super) fn new(base: i64, q: XrQuaternionf, space: u32) -> Self {
         Self {
             base,
             measured: [q.x, q.y, q.z, q.w],
             space,
+            eye: None,
         }
+    }
+    /// The same aim, for a camera put at this head position.
+    pub fn at(self, eye: Option<[f32; 3]>) -> Self {
+        Self { eye, ..self }
+    }
+    pub(super) fn eye(&self, space: u32) -> Option<[f32; 3]> {
+        self.eye.filter(|_| self.space == space)
     }
 }
 

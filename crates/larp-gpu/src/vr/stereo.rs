@@ -57,6 +57,12 @@ pub(crate) const F_AMBIENT_FILL: u32 = 1 << 16;
 /// Depth 3D only: `src_r` (t4) holds previous frame color and `old_dep` (t6) holds previous frame
 /// depth for hole-only disocclusion reuse. Never set together with `F_AER` / `near_mm` (bits 17..31).
 pub(crate) const F_D3D_PRIOR: u32 = 1 << 17;
+/// Late Head Warp (`late_warp.rs`). Never set together with `F_AFW` / `near_mm` (bits 17..31).
+/// `rot` turns the ray into the drawn picture's axes, `asw_l` / `asw_r` hold how far each eye has
+/// moved since, `asw_qr` turns drawn axes into those of the depth, and t1 / t6 are the two eyes' depth.
+pub(crate) const F_LATE: u32 = 1 << 19;
+pub(crate) const F_LATE_BETWEEN: u32 = 1 << 20;
+pub(crate) const F_LATE_FILL: u32 = 1 << 21;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

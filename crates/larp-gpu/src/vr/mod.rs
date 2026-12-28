@@ -30,6 +30,8 @@ mod prediction;
 pub use prediction::{camera_prediction,set_camera_prediction,observe_camera};
 mod pose_lead;
 pub use pose_lead::{HeadAim, head_lead, set_head_lead};
+pub mod late_warp;
+pub use late_warp::{late_warp, set_late_warp};
 mod comfort;
 mod weapon_calib;
 pub use weapon_calib::{note_weapon_in_hand, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
@@ -1387,6 +1389,7 @@ pub fn save_settings() {
          hud_follow = {}\n\
          camera_prediction = {}\n\
          head_lead = {}\n\
+         late_warp = {}\n\
          afw_near = {}\n\
          afw_near_veh = {}\n\
          hybrid_fill = {}\n\
@@ -1464,6 +1467,7 @@ pub fn save_settings() {
         hud_follow(),
         camera_prediction(),
         head_lead(),
+        late_warp(),
         afw_near(),
         afw_near_veh(),
         hybrid_fill(),
@@ -1600,6 +1604,7 @@ fn load_saved_settings() {
             "hud_follow" => if let Ok(n) = val.parse::<u32>() { set_hud_follow(n); loaded += 1; },
             "camera_prediction" => if let Ok(n) = val.parse::<u32>() { set_camera_prediction(n); loaded += 1; },
             "head_lead" => if let Ok(n) = val.parse::<u32>() { set_head_lead(n); loaded += 1; },
+            "late_warp" => if let Ok(n) = val.parse::<u32>() { set_late_warp(n); loaded += 1; },
             "afw_near" => if let Ok(n) = val.parse::<u32>() { set_afw_near(n); loaded += 1; },
             "afw_near_veh" => if let Ok(n) = val.parse::<u32>() { set_afw_near_veh(n); loaded += 1; },
             "hybrid_fill" => if let Ok(n) = val.parse::<u32>() { set_hybrid_fill(n); loaded += 1; },
@@ -2452,6 +2457,17 @@ fn advance_room_step(rp: &mut [f32; 3], hold_pos: [f32; 3], head_q: XrQuaternion
     )
 }
 
+/// The published head offset with the room position it stands for, written and read as one: a
+/// camera stamped with the position of another tick would make Late Head Warp shake.
+static SIX_DOF_EYE: Mutex<Option<([f32; 3], [f32; 3])>> = Mutex::new(None);
+/// `six_dof_offset` and the head position behind it (LOCAL metres), None while the head does not
+/// move the camera.
+pub fn six_dof_sample() -> ([f32; 3], Option<[f32; 3]>) {
+    match *SIX_DOF_EYE.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some((offset, eye)) if six_dof() => (offset, Some(eye)),
+        _ => (six_dof_offset(), None),
+    }
+}
 pub fn six_dof_offset() -> [f32; 3] {
     if !head_tracking_live() || !six_dof() {
         return [0.0; 3];
@@ -3618,7 +3634,7 @@ fn submit_frame_inner(
     // Alternate Hybrid can lease both same-eye SR motion and depth.
     // Its stamp remains valid for optical fallback even when the copy failed.
     let depth = if native {
-        candidate.filter(|_| metadata.is_some() && (!native_stereo() || native_rate() > 1)).map(|mut d| {
+        candidate.filter(|_| metadata.is_some() && (!native_stereo() || native_rate() > 1 || late_warp::wants_depth())).map(|mut d| {
             // A reset can also be requested after recording (e.g. recenter).
             if d.reset { d.motion = None; }
             d
@@ -3910,6 +3926,10 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut filt_pos_ms: u64 = 0;
     let mut filt_cam_q: Option<XrQuaternionf> = None;
     let mut lead = pose_lead::Lead::default();
+    let mut late_track = late_warp::Track::default();
+    // Whether the last pair could be redrawn: its upscaler left its depth.
+    let mut late_warped = false;
+    let mut late_report = late_warp::Report::default();
     let mut filt_cam_ms: u64 = 0;
     let mut last_atw_target_ms: u64 = 0;
     let mut last_warp_copy_val: u64 = 0;
@@ -4122,6 +4142,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 center.heading = None;
                 overlay_ref_quat = None;
                 let mut ring = CAM_POSE_RING.lock().unwrap_or_else(|e| e.into_inner());
+                // Measured in the space that ends here.
+                *SIX_DOF_EYE.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 LOCAL_EPOCH.fetch_add(1, Ordering::AcqRel);
                 ring.fill(None);
             }
@@ -4447,6 +4469,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         };
         was_head_on = head_on;
         let vehicle_aim = vehicle_hud::sync(head_on && frame.orientation_valid);
+        let mut six_dof_eye = None;
         let rot_mat = if head_on && frame.orientation_valid {
             let dead_rad = (HEAD_DEAD_X100.load(Ordering::Relaxed) as f32 * 0.01).to_radians();
             let gain = head_gain();
@@ -4601,9 +4624,11 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     let dy = head_pos[1] - hold_pos[1];
                     let dz = head_pos[2] - hold_pos[2];
                     let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                    const DEAD_M: f32 = 0.01; // 1 cm hold-and-drag dead zone for rock-solid TAA & shadows
-                    if dist > DEAD_M {
-                        let s = (dist - DEAD_M) / dist;
+                    // 1 cm hold-and-drag dead zone for rock-solid TAA & shadows. Late Head Warp makes up
+                    // the difference in the picture, so there it only has to swallow tracking noise.
+                    let dead_m: f32 = if late_warped && native_stereo() { 0.002 } else { 0.01 };
+                    if dist > dead_m {
+                        let s = (dist - dead_m) / dist;
                         hold_pos[0] += dx * s;
                         hold_pos[1] += dy * s;
                         hold_pos[2] += dz * s;
@@ -4634,10 +4659,22 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                         q_rotate(q_conj(head_no_roll), delta_room)
                     };
                     let ws = world_scale();
+                    let mut published = [0.0f32; 3];
+                    let mut reached = true;
                     for i in 0..3 {
                         let v = (d_cam[i] * ws).clamp(-1.25, 1.25);
+                        reached &= v == d_cam[i] * ws;
+                        published[i] = v;
                         SIX_DOF_OFFSET_01MM[i].store((v * 10_000.0).round() as i32, Ordering::Relaxed);
                     }
+                    // On foot the title adds the offset along level axes. Unless it was made for those,
+                    // looking up or down puts the camera beside the head: Late Head Warp starts there.
+                    let camera_at = if !level && !third_person_active() && !in_veh {
+                        center::level_place(cam_head_q, rp, d_cam)
+                    } else {
+                        hold_pos
+                    };
+                    six_dof_eye = reached.then_some((published, camera_at));
                 }
             } else {
                 for a in &SIX_DOF_OFFSET_01MM {
@@ -4665,6 +4702,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             // F10 overlay / menus / title screen / 3D Screen mode: room-fixed 3D window.
             q_to_mat3(rel_q)
         };
+
+        *SIX_DOF_EYE.lock().unwrap_or_else(|e| e.into_inner()) = six_dof_eye;
 
         let use_aer = stereo_true() && stereo_on && ipd_mm() > 0.0;
         let flat = stereo_true() && !stereo_on;
@@ -5155,6 +5194,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         let mut alternate_poses = None;
         let mut alternate_source_poses = [head_q; 2];
         let submit_fovs = [frame.views[0].fov, frame.views[1].fov];
+        // Set once this refresh was redrawn for the head pose it is submitted with.
+        let mut late_shift = None;
         let mut midpoint_q = None;
         let mut submitted_pair = None;
         if let Some((color, color_r, ui_tex, format, src_w, src_h, depth_snap, live_fov_rad, copy_val, pose_ms_l, pose_ms_r, stamped_l, stamped_r, dt_game_ms, asw_l, asw_r, asw_stale)) = src_snap {
@@ -5223,6 +5264,13 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     atw_render_q = stamped_l.unwrap_or_else(|| lookup_pose_at(target_ms, head_q));
                 }
             }
+            if let Some(pass) = native_input {
+                late_track.pair(pass.serial, native_aim.eye(space));
+            }
+            let late_guides = (late_warp() != 0 && native_input.is_some() && color_r.is_some() && head_on
+                && !overlay_open && frame.orientation_valid && frame.position_valid)
+                .then(|| late_warp::Guides::of(&native_guides)).flatten();
+            if native_input.is_some() { late_warped = late_guides.is_some(); }
             let (rw, rh) = depth_snap
                 .as_ref()
                 .map(|d| (d.render[0].max(1), d.render[1].max(1)))
@@ -5639,7 +5687,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let a = frame.views[0].pose.position;
                 let b = frame.views[1].pose.position;
                 let mid = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5];
-                let inv = q_conj(q_norm(atw_render_q));
+                let inv = q_conj(q_norm(if late_guides.is_some() { head_q } else { atw_render_q }));
                 // Snapped to 3 mm so a still hand keeps the warp's cached eye images (a moving
                 // hand re-warps each refresh, which costs one full CS_Warp per refresh).
                 let local = |p: XrVector3f| {
@@ -6025,14 +6073,24 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     let axis = q_rotate(q_mul(q_conj(submitted_q), head_q), [0., 0., -1.]);
                     aim_hud::project(&mut c, vfov, axis);
                 }
+                if let Some(guides) = &late_guides {
+                    let drawn_q = alternate_poses.map_or(atw_render_q, |poses| poses[0]);
+                    let drawn = (drawn_q, late_track.drawn_from(midpoint.then_some(midpoint_t)));
+                    let spacing = if aer_swap_eyes() { -ipd_m } else { ipd_m };
+                    let scale = world_scale();
+                    let shift = late_warp::Shift::new(drawn, (head_q, raw_head_pos), spacing, scale);
+                    shift.apply(&mut c, guides, drawn, (atw_render_q, late_track.drawn_from(None)), midpoint, spacing, scale);
+                    late_shift = Some(shift);
+                }
+                let late_depth = late_guides.as_ref().map(|g| g.depth.each_ref().map(|d| d.as_ref()));
                 let hit = stereo.record(
                     &device,
                     &list,
                     left,
                     right,
-                    depth_snap.as_ref().and_then(|d| d.depth.as_deref()),
+                    late_depth.map(|d| d[0]).or(depth_snap.as_ref().and_then(|d| d.depth.as_deref())),
                     afw.and_then(|(_, d)| d.motion.as_deref()),
-                    afw.and_then(|(old, _)| old.depth.as_deref()).or(d3d_old_depth),
+                    late_depth.map(|d| d[1]).or(afw.and_then(|(old, _)| old.depth.as_deref()).or(d3d_old_depth)),
                     ui_tex.as_ref(),
                     real_eyes,
                     [xr_eye_l, xr_eye_r],
@@ -6157,6 +6215,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     post_frames += 1;
                     atw_render_q = midpoint_q.map_or(atw_render_q, |(a, b)| q_nlerp(a, b, midpoint_t));
                 }
+                if native_input.is_some() && late_warp() != 0 { late_report.add(late_shift.as_ref()); }
                 if let Some(pass) = native_input && head_on && frame.raw_orientation_valid {
                     lead.shown(pose_lead::Shown {
                         pair: pass.serial, midpoint, time: now_ns, aim: native_aim,
@@ -6229,6 +6288,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     if post_selected {
                         if let Some(fg) = &paired { fg.report(); }
                         if let Some(line) = lead.line(head_lead()) { vr_log(&line); }
+                        if let Some(line) = late_report.line() { vr_log(&line); }
                         if let Some(fg) = &alternate { fg.report(); }
                         if !ofxr_aer {
                             let resets = post.take_resets();
@@ -6312,6 +6372,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let poses = display_roll::submit(
                 alternate_poses.unwrap_or([atw_render_q; 2]), active_ref, displayed_roll,
             );
+            // A late-warped pair was redrawn for this very pose.
+            let poses = if late_shift.is_some() { [head_q; 2] } else { poses };
             render_poses[0].orientation = poses[0];
             render_poses[1].orientation = poses[1];
         }
