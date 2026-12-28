@@ -897,7 +897,7 @@ fn plan(
     targets: [Option<Target>; 2],
     wrists: &mut [Option<Wrist>; 2],
 ) -> Option<Vec<(usize, Bone)>> {
-    plan_with_fists(rig, &[], poses, map, targets, [0.0, 0.0], None, wrists)
+    plan_with_fists(rig, &[], poses, map, targets, [0.0, 0.0], None, None, wrists)
 }
 
 fn plan_with_fists(
@@ -907,7 +907,8 @@ fn plan_with_fists(
     map: &[i16],
     targets: [Option<Target>; 2],
     fists: [f32; 2],
-    posed: Option<(&body::Map, &body::Posed)>,
+    body: Option<&body::Map>,
+    posed: Option<&body::Posed>,
     wrists: &mut [Option<Wrist>; 2],
 ) -> Option<Vec<(usize, Bone)>> {
     let index = |i: usize| {
@@ -915,6 +916,7 @@ fn plan_with_fists(
             .ok()
             .filter(|&v| v < poses.len())
     };
+    let posed = body.zip(posed);
     let mut changes = Vec::new();
     let mut seen = vec![false; poses.len()];
     let mut sides = [false; 2];
@@ -1117,7 +1119,7 @@ fn plan_with_fists(
         // Two passes handle child bones whose index precedes or follows their parent.
         for _ in 0..2 {
             for i in 0..parents.len() {
-                if arm_ancestor[i] || worn_side[i].is_some() || posed.is_some_and(|(m, _)| m.is_torso(i)) {
+                if arm_ancestor[i] || worn_side[i].is_some() || body.is_some_and(|m| m.is_body(i)) {
                     continue;
                 }
                 let Some(idx) = index(i) else { continue };
@@ -1343,7 +1345,8 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
             indices,
             targets,
             vr::unarmed_fist_levels(),
-            map.zip(posed.as_ref()),
+            cache.body.as_ref(),
+            posed.as_ref(),
             &mut wrists,
         )
         .or_else(|| {
