@@ -216,6 +216,8 @@ static HEAD_LIVE: AtomicBool = AtomicBool::new(false);
 /// True only during live head-tracked VR gameplay (`head_on` in `vr_worker_thread`:
 /// excludes pause menus, map, title screen, cutscenes, F10 overlay, and 3D Screen).
 static HEAD_ON: AtomicBool = AtomicBool::new(false);
+/// True whenever stereo rendering is live (VR head-tracked gameplay, cutscenes, and 3D Screen modes).
+static STEREO_ON: AtomicBool = AtomicBool::new(false);
 /// True while live gameplay HUD is submitted on its own 3D OpenXR quad layer, so
 /// `draw.rs::vr_hud_viewport()` renders `ui_tex` at full 100% 4K sharpness.
 static HUD_QUAD_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -2492,6 +2494,12 @@ pub fn head_on_live() -> bool {
         && !menu_screen_open()
         && !photo_mode_open()
 }
+pub fn stereo_on_live() -> bool {
+    (STEREO_ON.load(Ordering::Acquire) || fake_head_enabled())
+        && !crate::overlay::menu_shown()
+        && !menu_screen_open()
+        && !photo_mode_open()
+}
 
 /// Optional automated frame capture (`LARP_VR_CAPTURE_DIR=<dir>`) for offline visual verification
 /// of Left/Right stereo frames (both real and DLSS-FG generated) directly from the VR ring slot.
@@ -4332,12 +4340,11 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         let camera_recent = camera_hook_recently_live();
         let panel_menu = menu_screen_open();
         let panel_cutscene = in_cutscene();
-        let head_on = modes.display == 0
-            && camera_recent
+        let stereo_on = camera_recent
             && !panel_menu
             && !photo_open
-            && !overlay_open
-            && !panel_cutscene;
+            && !overlay_open;
+        let head_on = modes.display == 0 && stereo_on;
         if head_on != was_head_on && vivr::selected() {
             static TRANSITIONS: AtomicU32 = AtomicU32::new(0);
             let n = TRANSITIONS.fetch_add(1, Ordering::Relaxed);
@@ -4346,6 +4353,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             }
         }
         HEAD_ON.store(head_on, Ordering::Release);
+        STEREO_ON.store(stereo_on, Ordering::Release);
         static PREV_PHOTO_OPEN: AtomicBool = AtomicBool::new(false);
         if PREV_PHOTO_OPEN.swap(photo_open, Ordering::Relaxed) != photo_open {
             vr_log(&format!(
@@ -4609,8 +4617,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             q_to_mat3(rel_q)
         };
 
-        let use_aer = stereo_true() && head_on && !overlay_open && ipd_mm() > 0.0;
-        let flat = stereo_true() && !head_on;
+        let use_aer = stereo_true() && stereo_on && ipd_mm() > 0.0;
+        let flat = stereo_true() && !stereo_on;
         let screen_changed = SCREEN_VIEW.swap(flat, Ordering::AcqRel) != flat;
         if screen_changed && stereo_mode()==DUAL_PASS {
             // Discard any unmatched pre-cutscene camera.

@@ -333,7 +333,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         // Safety net in case `look_pull` pauses while a radial wheel is open.
         larp_gpu::vr::mark_camera_hook_live();
     }
-    if !frame.is_null() && larp_gpu::vr::head_on_live() && !in_cutscene && !photo_mode {
+    if !frame.is_null() && larp_gpu::vr::head_on_live() && !photo_mode {
         let f = unsafe { &mut *frame };
         let game_camera = *f;
 
@@ -724,6 +724,44 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             pose_tag, eye_bit, shifted.is_some() && !aim_zoom, is_third_person,
             game_camera, eye_center, *f, hd,
         );
+    } else if !frame.is_null() && larp_gpu::vr::stereo_on_live() && !photo_mode {
+        // 3D Screen modes (`display_mode != 0`): keep the title's camera orientation & position
+        // untouched, and apply only the stereo eye offset + pose/eye tag so the floating screen
+        // stays true stereoscopic 3D.
+        let mut g = FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_some() {
+            *g = None;
+        }
+        *AIM_ANCHOR_BASIS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *AIM_PREV_GTA_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *SYNCED_PASS0_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        larp_gpu::vr::set_move_yaw_offset(0.0);
+        larp_gpu::vr::set_cam_residual(0.0, 0.0);
+
+        let f = unsafe { &mut *frame };
+        let hd = larp_gpu::vr::head_drive_state();
+        let pose_tag = larp_gpu::vr::stamp_cam_render_pose_q(hd.head_q, hd.local_epoch);
+        let shifted = larp_gpu::vr::aer_next_eye_shift();
+        let eye_bit = if let Some((eye, eye_shift_m)) = shifted {
+            let _ = stereo_eye::apply(f, 0.0, eye_shift_m);
+            eye & 1u32
+        } else {
+            0u32
+        };
+        if shifted.is_some() && larp_gpu::vr::native_stereo() {
+            let fov = unsafe { (frame as *const u8).add(0x50).cast::<f32>().read_unaligned() };
+            larp_gpu::vr::dual_camera(*f, fov, pose_tag, hd.local_epoch);
+        }
+        let near_ptr = unsafe { (frame as *mut u8).add(0x54).cast::<f32>() };
+        let near_val = unsafe { near_ptr.read_unaligned() };
+        if near_val.is_finite() && near_val > 0.0 {
+            let tagged = f32::from_bits((near_val.to_bits() & !0x7Fu32) | ((pose_tag & 0x3Fu32) << 1) | eye_bit);
+            if shifted.is_some() {
+                larp_gpu::xr::record_camera(tagged, hd.recenter_gen);
+            }
+            unsafe { near_ptr.write_unaligned(tagged) };
+        }
     } else {
         let mut g = FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_some() {
