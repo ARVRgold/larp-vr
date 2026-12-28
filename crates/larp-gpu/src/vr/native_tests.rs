@@ -48,6 +48,7 @@ fn native_hybrid_gpu() {
                 depth: None,
                 live_fov_rad: Some(1.2),
                 stamped_q: Some((3, pose(pair as f32))),
+                aim: super::HeadAim::NONE,
                 is_gen: false,
                 fence_val: serial + 1,
                 pose_ms: serial * 13,

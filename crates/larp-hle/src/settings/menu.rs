@@ -213,6 +213,7 @@ enum VrRow {
     PacingTrace,
     HudFollow,
     CameraPrediction,
+    HeadLead,
     AfwNear,
     AfwNearVeh,
     HybridFill,
@@ -348,6 +349,7 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::TimeOfDay,
     VrRow::HudFollow,
     VrRow::CameraPrediction,
+    VrRow::HeadLead,
     VrRow::RtHistoryFix,
     VrRow::RtReflHistory,
     VrRow::HybridFill,
@@ -449,6 +451,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
             .filter(|row| match row {
                 VrRow::HybridFill => !hybrid && !osr && !alternate && !native,
                 VrRow::CameraPrediction => !osr && !alternate && !native,
+                VrRow::HeadLead => native,
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
                 VrRow::AsymAer => larp_gpu::vr::stereo_mode() == 8,
                 VrRow::RtHistoryFix | VrRow::RtReflHistory => {
@@ -613,6 +616,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::HybridReflect => vec!["Off".into(), "On".into(), "Debug (Magenta = Fixed, Cyan = Missed)".into()],
         VrRow::HybridDebug => vec!["Off".into(), "No reconstruction (flat)".into(), "Color paths".into()],
         VrRow::CameraPrediction | VrRow::HybridFill => vec!["Off".into(), "On".into()],
+        VrRow::HeadLead => vec!["Off".into(), "Half".into(), "Full".into()],
         VrRow::WristPitch => (-18..=18).map(|i| match i {
             0 => "Auto (0 deg)".into(), _ => format!("{:+} deg", i*5)
         }).collect(),
@@ -800,6 +804,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::PacingTrace => vr::pacing_trace() as usize,
         VrRow::HudFollow => vr::hud_follow() as usize,
         VrRow::CameraPrediction => vr::camera_prediction() as usize,
+        VrRow::HeadLead => vr::head_lead() as usize,
         VrRow::AfwNear => vr::afw_near() as usize,
         VrRow::AfwNearVeh => vr::afw_near_veh() as usize,
         VrRow::HybridFill => vr::hybrid_fill() as usize,
@@ -1092,6 +1097,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::PacingTrace => vr::set_pacing_trace(idx as u32),
         VrRow::HudFollow => vr::set_hud_follow(idx as u32),
         VrRow::CameraPrediction => vr::set_camera_prediction(idx as u32),
+        VrRow::HeadLead => vr::set_head_lead(idx as u32),
         VrRow::AfwNear => vr::set_afw_near(idx as u32),
         VrRow::AerCabinSr => vr::set_aer_cabin_sr(idx != 0),
         VrRow::AerMotionRecovery => vr::set_aer_motion_recovery(idx != 0),
@@ -1309,6 +1315,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::PacingTrace => ("Pacing diagnostics", "Log OpenXR timing, VR CPU work and OFA submission times."),
         VrRow::HudFollow => ("HUD follow", "Move the separate gameplay UI as you turn. Lazy follows large turns smoothly. Room uses the recentered direction."),
         VrRow::CameraPrediction => ("Camera Motion Prediction", "Experimental. Predict game camera movement for Hybrid and PureDark AFW with or without DLSS FG. Disable if you notice edge shimmer."),
+        VrRow::HeadLead => ("Head Latency Compensation", "Experimental. Native Stereo only. Draws each picture for where your head will be when the headset shows it, so its edge keeps up with fast turns. Try Half if the view overshoots when you stop."),
         VrRow::AfwNear => ("Disable AFW up close", "PureDark AFW and Kestrel Hybrid. Inside this distance each eye shows its own last real image, turned with the head, instead of a reconstruction. Removes halos and trails around hands and close objects but may add judder to them."),
         VrRow::AfwNearVeh => ("Disable AFW in Vehicle", "PureDark AFW cockpit-only bypass (1.35 m) while driving. Keeps car interior and mirrors on the real eye without affecting on-foot."),
         VrRow::HybridFill => ("Hybrid edge fill (experimental)", "Native AFW fallback only. Look for background at stereo edges using both eyes. PureDark output is unchanged."),
@@ -3403,6 +3410,7 @@ mod tests {
             (VrRow::HudFollow,"hud_follow",2),
             (VrRow::PacingTrace,"pacing_trace",1),
             (VrRow::CameraPrediction,"camera_prediction",1),
+            (VrRow::HeadLead,"head_lead",2),
             (VrRow::AfwNear,"afw_near",5),
             (VrRow::HybridFill,"hybrid_fill",1),
             (VrRow::TrackedHands,"skeletal_ik",2),
