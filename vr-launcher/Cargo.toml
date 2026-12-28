@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+object = { version = "0.41", default-features = false, features = ["read_core", "pe", "std"] }
+semver = "1"
 rfd = { version = "0.15", default-features = false }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }

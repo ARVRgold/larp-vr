@@ -158,8 +158,7 @@ fn sync_cfg_to_ui(cfg: &LauncherConfig, ui: &MainWindow) {
     ui.set_game_dir(cfg.game_dir.clone().into());
     ui.set_game_dir_ok(game_dir_valid(&cfg.game_dir));
     ui.set_has_larp_exe(cfg.has_larp_exe());
-    ui.set_has_vivr(vivr::installed(&cfg.install_dir));
-    ui.set_vivr_current(vivr::current(&cfg.install_dir));
+    show_vivr(ui, &cfg.install_dir);
     ui.set_has_puredark(cfg.has_puredark_afw());
     ui.set_has_kerosene(cfg.has_kerosene());
     ui.set_installed_version(
@@ -395,12 +394,23 @@ fn watch_game(mut game: std::process::Child, weak: slint::Weak<MainWindow>,
     });
 }
 
+fn show_vivr(ui: &MainWindow, root: &std::path::Path) {
+    let latest = ui.get_vivr_latest();
+    let target = vivr::target(root, latest.as_str());
+    let installed = vivr::installed_version(root);
+    ui.set_has_vivr(vivr::installed(root));
+    ui.set_vivr_current(vivr::current(root) && installed.as_ref() == Some(&target));
+    ui.set_vivr_version(installed.map(|v| v.to_string()).unwrap_or_default().into());
+    ui.set_vivr_target(target.to_string().into());
+}
+
 fn wire_vivr(ui: &MainWindow, cfg: Arc<Mutex<LauncherConfig>>) {
     let weak = ui.as_weak();
     ui.on_manage_vivr(move |remove| {
         let Some(ui) = weak.upgrade() else { return };
         if ui.get_busy_updating() || ui.get_games_running() > 0 { return; }
         let root = cfg.lock().unwrap().install_dir.clone();
+        let latest = ui.get_vivr_latest().to_string();
         let weak = weak.clone();
         let cfg = cfg.clone();
         ui.set_busy_updating(true);
@@ -412,7 +422,7 @@ fn wire_vivr(ui: &MainWindow, cfg: Arc<Mutex<LauncherConfig>>) {
             let result = if remove {
                 vivr::remove(&root).and_then(|_| config::restore_vivr_controls()).map(Some)
             } else {
-                vivr::install(&root, |progress, text| {
+                vivr::install(&root, &latest, |progress, text| {
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         ui.set_update_progress(progress);
                         ui.set_update_progress_text(text.into());
@@ -430,11 +440,10 @@ fn wire_vivr(ui: &MainWindow, cfg: Arc<Mutex<LauncherConfig>>) {
                         ui.set_status_text("VIVR removed. Its settings were backed up.".into());
                     }
                     Ok(None) => ui.set_status_text(format!(
-                        "VIVR {} installed. Select it under Controls > Motion Controls / Arm IK.", vivr::VERSION).into()),
+                        "VIVR {} installed. Select it under Controls > Motion Controls / Arm IK.", vivr::target(&root, &latest)).into()),
                     Err(e) => ui.set_status_text(format!("VIVR: {e:#}").into()),
                 }
-                ui.set_has_vivr(vivr::installed(&root));
-                ui.set_vivr_current(vivr::current(&root));
+                show_vivr(&ui, &root);
             });
         });
     });
@@ -447,10 +456,20 @@ fn trigger_update_check(
     has_kerosene: bool,
     kerosene_ver: String,
 ) {
+    let vivr_ui = ui_weak.clone();
+    std::thread::spawn(move || {
+        let release = vivr::latest();
+        let _ = vivr_ui.upgrade_in_event_loop(move |ui| {
+            ui.set_vivr_offline(release.is_err());
+            if let Ok(tag) = release { ui.set_vivr_latest(tag.into()); }
+            let root = ui.get_install_dir();
+            show_vivr(&ui, std::path::Path::new(root.as_str()));
+        });
+    });
     if let Some(ui) = ui_weak.upgrade() {
         ui.set_latest_version("Checking...".into());
         ui.set_status_error(false);
-        ui.set_status_text("Checking GitHub for the latest LARP-VR & Kerosene releases...".into());
+        ui.set_status_text("Checking GitHub for LARP VR, VIVR and Kerosene updates...".into());
     }
     std::thread::spawn(move || {
         let res = fetch_latest_release();
