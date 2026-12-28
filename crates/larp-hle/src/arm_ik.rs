@@ -10,6 +10,7 @@ use std::sync::{
         AtomicUsize,
         Ordering::{Acquire, Relaxed, Release},
     },
+    OnceLock,
 };
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,8 @@ struct Frame {
     player: usize,
     instance: usize,
     body: Matrix,
+    /// How much larger than its skeleton the title draws the player ([`body_size`]).
+    size: f32,
     view: Matrix,
     targets: [Option<Target>; 2],
     posture: body::Posture,
@@ -106,6 +109,31 @@ fn read<T: Copy + Default>(at: usize) -> Option<T> {
     };
     (ok != 0 && n == size_of::<T>()).then_some(result)
 }
+/// The title draws a character larger or smaller than its skeleton, by a factor of its model and
+/// from the body's origin: 1.027 for one lead, 2 cm at an outstretched hand. The skeleton is
+/// posed for that, or the hands stand past the controllers.
+/// `LARP_VR_BODY_SIZE=0`: 1, as without this.
+fn body_size(player: usize) -> f32 {
+    if !body_size_on() {
+        return 1.0;
+    }
+    let model = player.checked_add(0x20).and_then(read::<usize>).filter(|&m| m >= 65536);
+    let size = model.and_then(|m| read::<f32>(m.checked_add(0x1cc)?)).filter(|s| (0.8..1.25).contains(s)).unwrap_or(1.0);
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    if LAST.swap(size.to_bits() as usize, Relaxed) != size.to_bits() as usize {
+        vr::log_msg(&format!("vr: IK player drawn at {size:.4} of its skeleton"));
+    }
+    size
+}
+fn body_size_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_VR_BODY_SIZE").as_deref() != Ok("0"))
+}
+/// Where a right-hand weapon sits in the hand, from the wrist (+X ahead, +Y up, +Z right). Judged by
+/// eye, the second on a hand drawn 2 cm past the controller: both look the same in the hand.
+fn palm_socket() -> V {
+    if body_size_on() { [0.081, 0.053, -0.020] } else { [0.100, 0.062, -0.020] }
+}
 /// Straight ahead in the view (right, forward, up): how knives, bottles and grenades are aimed.
 /// Along the thing itself, as with a barrel, the title would throw it at the sky or the feet.
 const AHEAD: V = [0.0, 1.0, 0.0];
@@ -156,6 +184,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         player,
         instance,
         body,
+        size: body_size(player),
         view: cam,
         targets,
         posture,
@@ -1246,6 +1275,9 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
     // and committed ranges are validated. End all immutable borrows before writes.
     let mut wrists = [None, None];
     let mut posed = None;
+    // From here to the poses written: the skeleton's own size.
+    let size = frame.size;
+    let targets = frame.targets.map(|t| t.map(|t| Target { wrist: scale(t.wrist, 1.0 / size), ..t }));
     let changes = {
         let p = unsafe { std::slice::from_raw_parts(parents as *const i16, n) };
         let poses = unsafe { std::slice::from_raw_parts(first as *const Bone, m) };
@@ -1286,10 +1318,11 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
             let b = *poses.get(usize::try_from(*indices.get(i)?).ok()?)?;
             valid(b).then(|| (qnorm(orientation(b)), position(b)))
         };
-        let posture = (vr::body_ik() == 2).then_some(&frame.posture);
+        let posture = body::Posture { lean: scale(frame.posture.lean, 1.0 / size), ..frame.posture };
+        let posture = (vr::body_ik() == 2).then_some(&posture);
         posed = map.and_then(|map| {
             let mut state = BODY.lock().unwrap_or_else(|e| e.into_inner());
-            body::pose(map, live, frame.targets, posture, frame.when, state.get_or_insert_default())
+            body::pose(map, live, targets, posture, frame.when, state.get_or_insert_default())
         });
         if map.is_some() {
             static POSED: AtomicUsize = AtomicUsize::new(0);
@@ -1308,7 +1341,7 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
             p,
             poses,
             indices,
-            frame.targets,
+            targets,
             vr::unarmed_fist_levels(),
             map.zip(posed.as_ref()),
             &mut wrists,
@@ -1358,11 +1391,13 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
         DATA.store(data, Release);
     }
     if s == SKELETON.load(Acquire) {
+        // What the title attaches goes by the size drawn.
+        let moved = |p: body::Posed| p.moved.into_iter().map(|m| m.map(|(from, to, turn)| (scale(from, size), scale(to, size), turn))).collect();
         *WORN.lock().unwrap_or_else(|e| e.into_inner()) =
-            posed.map(|p| Worn { player: frame.player, when: frame.when, moved: p.moved });
-        *WRISTS.lock().unwrap_or_else(|e| e.into_inner()) = wrists.map(|w| {
+            posed.map(|p| Worn { player: frame.player, when: frame.when, moved: moved(p) });
+        *WRISTS.lock().unwrap_or_else(|e| e.into_inner()) = wrists.map(|w: Option<Wrist>| {
             w.map(|motion| Motion {
-                motion,
+                motion: motion.drawn(size),
                 player: frame.player,
                 body: frame.body,
 
@@ -1792,6 +1827,24 @@ mod tests {
     }
 
     #[test]
+    fn a_weapon_gets_the_wrist_as_it_is_drawn() {
+        let (parents, poses) = fixture();
+        let map: Vec<i16> = (0..poses.len() as i16).collect();
+        let rig = discover(&parents, &poses, &map).unwrap();
+        let hand = target(1.);
+        for size in [1.0, 1.027, 0.95] {
+            let posed = Target { wrist: scale(hand.wrist, 1.0 / size), ..hand };
+            let mut wrists = [None, None];
+            plan(&rig, &poses, &map, [None, Some(posed)], &mut wrists).unwrap();
+            let drawn = wrists[1].take().unwrap().drawn(size);
+            close(drawn.to, hand.wrist);
+            // Also with a newer hand pose than the one the arm was posed for.
+            let next = Target { wrist: sub(hand.wrist, [0.0, 0.03, 0.02]), ..hand };
+            close(drawn.refreshed(next).unwrap().to, next.wrist);
+        }
+    }
+
+    #[test]
     fn binding_follows_actor_while_animation_lags() {
         let mut slot = None;
         let key = (1, 2, 3, 4, 5);
@@ -1951,6 +2004,19 @@ mod tests {
     }
 
     #[test]
+    fn body_size_comes_from_the_model() {
+        let mut model = [0f32; 0x1d0 / 4];
+        let mut player = [0usize; 8];
+        assert_eq!(body_size(player.as_ptr() as usize), 1.0);
+        player[4] = model.as_ptr() as usize;
+        for (stored, size) in [(1.027, 1.027), (0.95, 0.95), (0.0, 1.0), (f32::NAN, 1.0), (30.0, 1.0)] {
+            model[0x1cc / 4] = stored;
+            std::hint::black_box(&model);
+            assert_eq!(body_size(std::hint::black_box(&player).as_ptr() as usize), size);
+        }
+    }
+
+    #[test]
     fn one_hand_only_and_bad_maps() {
         let (mut parents, pose) = fixture();
         let mut indices = (0..N as i16).collect::<Vec<_>>();
@@ -1994,18 +2060,21 @@ mod tests {
             player: 1,
             instance: 2,
             body: identity(),
+            size: 1.0,
             view: identity(),
 
             targets: [Some(target(-1.)), Some(target(1.))],
             posture: body::Posture { lean: [0.; 3], yaw: 0., armed: false },
         };
-        for _ in 0..4 {
+        for size in [1.0, 1.0, 1.027, 0.95] {
+            let frame = Frame { size, ..frame };
             let guard = unsafe { apply(s, frame, false) }.unwrap();
             assert_eq!(guard.entries.len(), 36);
             assert!(unsafe { apply(s, frame, false) }.is_none());
             for (w, sign) in [(3, -1.), (33, 1.)] {
                 let wrist = buffer[N + 1 + w];
-                close(position(wrist), target(sign).wrist);
+                // On the controller once the title has drawn the body at its size.
+                close(scale(position(wrist), size), target(sign).wrist);
                 close(qrot(orientation(wrist), [1., 0., 0.]), [0., 1., 0.]);
                 close(
                     sub(position(buffer[N + 2 + w]), position(wrist)),
@@ -2677,6 +2746,12 @@ impl Motion {
 }
 
 impl Wrist {
+    /// The same for the body as drawn, `size` times its skeleton.
+    fn drawn(self, size: f32) -> Self {
+        let at = |v: V| scale(v, size);
+        Self { chain: self.chain.map(at), from: at(self.from), to: at(self.to), goal: at(self.goal), ..self }
+    }
+
     // Re-evaluate the same reach-limited pose as the skinning pass.
     // Rotate the stored animation delta too, so rebinding remains local.
     fn refreshed(&self, goal: Target) -> Option<Self> {
@@ -3002,7 +3077,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 };
                 let mut palm = add(
                     add(world(body[3]), world_dir(wrist.to)),
-                    world_dir(qrot(wrist.rotation, [0.100, 0.062, -0.020])),
+                    world_dir(qrot(wrist.rotation, palm_socket())),
                 );
                 // The weapon keeps one rotation in the hand, whatever animation was running
                 // when it was taken: the grip it was calibrated on, or the one learned.
@@ -3035,7 +3110,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 let c = vr::weapon_calib(used);
                 if !part && used != 0 {
                     let turn = qmul(calib_turn(c[3] as f32, c[4] as f32, c[5] as f32), vr::weapon_grip(used).unwrap_or(USUAL_GRIP));
-                    let origin = [0.100 + c[0] as f32 * 0.001, 0.062 + c[1] as f32 * 0.001, -0.020 + c[2] as f32 * 0.001];
+                    let origin = add(palm_socket(), [c[0] as f32 * 0.001, c[1] as f32 * 0.001, c[2] as f32 * 0.001]);
                     gunplay::note(player, entity, handle, used);
                     let (grip, support) = weapon_points(entity, used, weapon_model(entity).1);
                     let place = |p: V| add(origin, qrot(turn, p));
