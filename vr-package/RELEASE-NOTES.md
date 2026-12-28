@@ -1,32 +1,27 @@
-## LARP VR v0.9.38
+## LARP VR v0.9.39
 
-Thanks to [Rivas1985](https://github.com/Rivas1985) for the performance, adaptive detail and overlay improvements from [LarpCity VR 0.9.361](https://github.com/Rivas1985/larp-vr/tree/fd469b6dca4d3be9616542ca7abab3e32bc2c078).
+### Native Stereo FPS counter
 
-### Adaptive Crowd & Traffic
+Both performance overlays now count a complete left and right eye pair as one rendered frame in Native Stereo. For example, 48 eye renders per second now appear as 24 native FPS. The output counter still measures distinct stereo images submitted to OpenXR, including generated frames. Frame times and low FPS readings also use the stereo pair rate.
 
-In the launcher or **F10**, choose **Off** (default) or a minimum of **70%, 50% or 30%** of your saved density settings. When the real frame rate stays low, the game gradually reduces new pedestrians and vehicles. It restores them slowly as performance recovers. Your density sliders stay unchanged.
+This changes the readings only. Rendering speed and frame generation are unchanged.
 
-Adaptive LOD now waits longer before raising detail again to reduce repeated shifts in scenery. If both settings are enabled, Adaptive LOD acts first. Crowd reduction also works independently with Adaptive LOD off. Both are inactive in Synced Stereo.
+### F10 settings and launcher sync
 
-### Rendering and overlays
+Leave the launcher open while you play. When the game exits, the launcher refreshes shared settings such as Native Stereo output, resolution, DLSS quality and Adaptive Crowd & Traffic. It checks again before saving or launching, so an older launcher value no longer overwrites a newer F10 change.
 
-- AER modes can now use **Deferred Command Lists** with per-eye ray-traced lighting. The renderer records the camera for each lighting pass so worker threads can use the correct view. You can turn deferred lists off in the launcher to compare.
-- Updated CPU scheduling on systems with up to 16 available logical processors to give rendering workers more time.
-- Fixed a black rectangle that could obscure the view and capture controller input during small Kerosene notifications.
-- **Native Stereo** still requires direct recording. If F10 prompts you, select Native Stereo in the launcher and restart. Restart after leaving Native Stereo to restore your deferred list preference.
-
-These changes apply to the standard renderer. The nonlinear renderer and existing control defaults are unchanged. No shader cache reset is needed.
+If you edited the same setting in both places, your pending launcher edit takes priority. Launcher-only clarity settings also survive F10 rewriting the settings file.
 
 ### Update or install
 
-**Existing users** can close the game and select **Check Updates > Update to v0.9.38** in the launcher. This installs the complete package.
+**Existing users** can close the game and select **Check Updates > Update to v0.9.39** in the launcher. This installs the complete package.
 
-**New users** can extract the [full Windows ZIP](https://github.com/egaliTechnology/larp-vr/releases/download/v0.9.38/larp-vr-v0.9.38-standalone-win64.zip) to a writable folder, open **LarpVRLauncher.exe** and select their game folder. The separate launcher download contains only the launcher. Game files and the PureDark plugin are separate.
+**New users** can extract the [full Windows ZIP](https://github.com/egaliTechnology/larp-vr/releases/download/v0.9.39/larp-vr-v0.9.39-standalone-win64.zip) to a writable folder, open **LarpVRLauncher.exe** and select their game folder. The separate launcher download contains only the launcher. Game files and the PureDark plugin are separate.
 
 For PureDark AFW, choose **AER + Reconstruction** or **AER + Reconstruction + FrameGen**, then **AFW** under **Reconstruction Framework**. Use **Install AFW** if the plugin is missing. Select **DLSS FrameGen** for frame generation.
 
 ### Verification
 
-Offline testing covered adaptive density, launcher settings, stereo HUD projection, Native Hybrid, Alternate DLSS FrameGen, OSR and AFW with DLSS FrameGen. Live headset performance and AMD hardware remain unverified.
+Automated tests covered both overlays at Native Stereo 1× through 4×, menus, and a simulated game exit with pending launcher edits. The fixes have not been verified in a live headset session.
 
-[Full changelog](https://github.com/egaliTechnology/larp-vr/compare/v0.9.37...v0.9.38) · [Nonlinear build instructions](https://github.com/egaliTechnology/larp-vr/blob/v0.9.38/vr-package/NONLINEAR.md)
+[Full changelog](https://github.com/egaliTechnology/larp-vr/compare/v0.9.38...v0.9.39) · [Nonlinear build instructions](https://github.com/egaliTechnology/larp-vr/blob/v0.9.39/vr-package/NONLINEAR.md)
