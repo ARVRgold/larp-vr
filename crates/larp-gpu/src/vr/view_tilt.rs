@@ -3,7 +3,7 @@
 //! A headset sees further down than up (a Quest 3 about 55 against 44 degrees), while the title
 //! draws as far up as down. So part of every picture is sky that nobody sees, and the bottom of
 //! the view is missing unless the whole picture is made taller. Pitching both eyes' camera down by
-//! half the difference lets a lower picture cover the view: the run draws the chosen width at 4:3,
+//! half the difference lets a lower picture cover the view: the run draws the chosen width at 5:4,
 //! with the field of view that keeps the pixels as dense as they were. The projection stays
 //! symmetric and the same for both eyes, so nothing that reads it changes. The warp turns the rays
 //! back.
@@ -31,8 +31,9 @@ fn running() -> bool {
 /// The share of the chosen height that this run draws (`f32` bits).
 static KEPT: AtomicU32 = AtomicU32::new(1f32.to_bits());
 
+/// At the usual 108 degrees this leaves 50 to either side of the middle: a Quest 3 shows 49.5.
 fn lower((w, h): (u32, u32)) -> (u32, u32) {
-    (w, h.min((w * 3 / 4).next_multiple_of(8)))
+    (w, h.min((w * 4 / 5).next_multiple_of(8)))
 }
 /// The size to draw for the one that was chosen. Asked while the title starts.
 pub fn view_tilt_size(chosen: (u32, u32)) -> (u32, u32) {
@@ -103,9 +104,9 @@ mod tests {
     #[test]
     fn a_lower_picture_keeps_its_width_and_density() {
         for (chosen, drawn) in [
-            ((2304, 2144), (2304, 1728)),
-            ((2688, 2496), (2688, 2016)),
-            ((4096, 4096), (4096, 3072)),
+            ((2304, 2144), (2304, 1848)),
+            ((2688, 2496), (2688, 2152)),
+            ((4096, 4096), (4096, 3280)),
             ((2560, 1920), (2560, 1920)),
             ((3840, 2160), (3840, 2160)),
         ] {
@@ -117,6 +118,8 @@ mod tests {
                 assert!((is / was - 1.0).abs() < 1e-4, "{chosen:?} at {vfov}: {was} {is}");
             }
         }
+        let covered = 0.5 * narrowed(108.0, 1848.0 / 2144.0);
+        assert!((49.5..50.0).contains(&covered), "{covered}");
         // Even: the title halves its targets. And never so narrow that the camera hook lets go.
         assert_eq!(lower((2856, 2440)).1 % 8, 0);
         assert_eq!((narrowed(60.0, 0.75), narrowed(0.0, 0.75)), (55.0, 0.0));

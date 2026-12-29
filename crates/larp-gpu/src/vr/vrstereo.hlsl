@@ -744,10 +744,10 @@ float4 late_veil(int e, float2 q, float r)
 // Past the drawn picture's edge, where a black bar would show while the head turns: carry the edge
 // on, blurred and dimmed the further it is stretched. No turn uncovers half a picture: that far out
 // it is black. Cutscenes and scopes are windows in the view and keep their soft border instead.
-float4 late_edge(int e, float2 q)
+float4 late_edge(int e, float2 q, float rim)
 {
     float2 size = float2((float)src_w, (float)src_h);
-    float2 inside = clamp(q, 2.0, size - 3.0);
+    float2 inside = clamp(q, rim + 2.0, size - rim - 3.0);
     float over = length(q - inside);
     float r = clamp(over * 0.35, 1.0, size.y * 0.03);
     static const float2 AROUND[8] = {
@@ -1094,15 +1094,19 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
 
     float2 q = q0 + (mm - ex) * dv;
     bool past_edge = false;
+    // The outermost rows of a generated picture hold leftovers, which show as a line once a turn
+    // uncovers what lies beyond. Carry on from a little further in.
+    float rim = fill ? 0.008 * (float)src_h : 0.0;
     int late_eye = e;
     float veil = 0.0;
     [branch] if (late)
     {
         q = f;
-        past_edge = any(q < 0.0) || any(q >= float2((float)src_w, (float)src_h));
+        float2 last = float2((float)src_w, (float)src_h) - rim;
+        past_edge = any(q < rim) || any(q >= last);
         if (!past_edge)
             q = late_sample(e, wr, late_eye, veil);
-        past_edge = any(q < 0.0) || any(q >= float2((float)src_w, (float)src_h));
+        past_edge = any(q < rim) || any(q >= last);
     }
     else
         q = translated_sample(e, q0, q);
@@ -1134,7 +1138,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
 
     float4 c;
     if (past_edge)
-        c = late_edge(e, q);
+        c = late_edge(e, q, rim);
     else if (veil > 0.0)
         c = late_veil(e, q, veil);
     else if (hole != 0.0 && (flags & F_HOLE_MIRROR) != 0u)
