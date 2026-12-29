@@ -40,6 +40,34 @@ option!(AIM_DOT, aim_dot, set_aim_dot, 1, 1);
 option!(BARREL_SHOTS, barrel_shots, set_barrel_shots, 1);
 /// The player's body around the hands: 0 the old arms, 1 new arms, 2 new arms and body.
 option!(BODY_IK, body_ik, set_body_ik, 2);
+/// The player's body turns after the head: 0 not at all, 1 once the head is 45 degrees off,
+/// 2 always.
+option!(BODY_TURN, body_turn, set_body_turn, 2, 1);
+/// How much larger what a hand holds is drawn: 5% each.
+option!(HELD_LARGER, held_larger, set_held_larger, 4);
+pub fn held_size() -> f32 {
+    1.0 + 0.05 * held_larger() as f32
+}
+/// The right grip at the hip or behind the shoulder draws the weapon and puts it away.
+option!(HOLSTERS, holsters, set_holsters, 1);
+/// The right controller points at the settings menu's rows and its trigger chooses them.
+option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
+/// The phone in the hand: 0 as the title has it, 1 with the right stick as its D-pad, 2 also taken
+/// out with B.
+option!(PHONE_CONTROLS, phone_controls, set_phone_controls, 2);
+/// How much larger the phone is drawn, and further from the wrist: 10% each.
+option!(PHONE_LARGER, phone_larger, set_phone_larger, 5);
+pub fn phone_size() -> f32 {
+    1.0 + 0.1 * phone_larger() as f32
+}
+/// How far the head may turn from the drawn body, in radians.
+pub fn body_turn_limit() -> Option<f32> {
+    match body_turn() {
+        0 => None,
+        1 => Some(std::f32::consts::FRAC_PI_4),
+        _ => Some(0.0),
+    }
+}
 option!(PACING_TRACE, pacing_trace, set_pacing_trace, 1);
 // Native Stereo with the title's list calls translated by threads of the layer's, from the next
 // start on (`crate::xr::native_deferred_at_launch`).

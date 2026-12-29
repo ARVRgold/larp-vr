@@ -176,7 +176,9 @@ pub(super) struct Posture {
 /// How far the neck moved, from the eye's move: looking down swings the eyes about the neck
 /// without the body going anywhere. `ahead` and `up` are the view's, all in model space.
 pub(super) fn posture(eye: V, ahead: V, up: V, armed: bool) -> Posture {
-    let level = unit([ahead[0], ahead[1], 0.0]).unwrap_or([0.0, 1.0, 0.0]);
+    // Looking down at the body, the top of the head shows where ahead is.
+    let level = [0, 1].map(|i| ahead[i] - up[i] * ahead[2]);
+    let level = unit([level[0], level[1], 0.0]).unwrap_or([0.0, 1.0, 0.0]);
     let eye_from_neck = |a: V, u: V| add(scale(a, 0.09), scale(u, 0.10));
     let nod = sub(eye_from_neck(ahead, up), eye_from_neck(level, [0.0, 0.0, 1.0]));
     Posture { lean: sub(eye, nod), yaw: (-level[0]).atan2(level[1]), armed }
@@ -843,6 +845,11 @@ mod tests {
         let (ahead, up) = ([0.0, cs, -sn], [0.0, sn, cs]);
         let eye = sub(add(scale(ahead, 0.09), scale(up, 0.10)), [0.0, 0.09, 0.10]);
         near(posture(eye, ahead, up, false).lean, [0.0; 3], 1e-5);
+        // At one's own feet and past them, ahead stays ahead.
+        for down in [1.5f32, 1.7, 2.0] {
+            let (sn, cs) = down.sin_cos();
+            assert!(posture([0.0; 3], [0.0, cs, -sn], [0.0, sn, cs], false).yaw.abs() < 1e-5);
+        }
 
         let (map, rest) = person();
         let mut state = State::default();

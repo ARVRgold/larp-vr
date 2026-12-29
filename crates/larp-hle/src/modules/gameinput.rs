@@ -34,8 +34,11 @@ use crate::{HleExport, HleModule};
 mod fists;
 mod feedback;
 mod haptics;
+mod holster;
+mod idle;
 pub(crate) mod menumouse;
 pub mod mnk;
+mod phone;
 pub mod playstation;
 mod ps5_trigger;
 pub(crate) mod sticks;
@@ -504,6 +507,22 @@ fn alert_key_waits_for_the_settings_menu() {
     assert_eq!(press(&[ALERT_KEY, b'W']), [b'W']);
     assert!(advisor::status().contains("hidden"), "{}", advisor::status());
     std::fs::remove_file(path).unwrap();
+}
+
+/// The title in play, without its menus or map.
+fn in_play() -> bool {
+    crate::mouselook::menu_or_paused().is_none() && !crate::mouselook::map_active() && crate::vehicle::in_world()
+}
+
+/// In play and seen through the headset, also with our own menu open.
+fn seen_in_vr() -> bool {
+    larp_gpu::vr::head_tracking_enabled()
+        && in_play()
+        && crate::native_actions::right_stick_context(crate::vehicle::seat) == crate::native_actions::StickContext::Idle
+}
+
+fn on_foot_in_world() -> bool {
+    !f10_open() && in_play() && crate::vehicle::seat() == crate::vehicle::Seat::None
 }
 
 /// Diagnostics: F6 captures the next frame with its targets
@@ -2072,9 +2091,7 @@ impl Hub {
             controller: larp_gpu::vr::controller_state(),
             physical_pressed: host_pad.pressed(),
         };
-        let mut controller = sample.controller;
-        controller.right_stick_click &= !larp_gpu::vr::look_behind_off();
-        let vr_pad = host::vr_controller_pad(controller);
+        let vr_pad = host::vr_controller_pad(sample.controller);
         if let Some(vp) = vr_pad {
             if vp.pressed() {
                 note_input(LastInput::Pad);
@@ -2202,8 +2219,10 @@ impl State {
             note_input(LastInput::KeyboardMouse);
         }
         let typed = self.taps.poll(typed, retain_taps, now);
-        let combined = with_keys(pad, &typed);
+        let mut combined = with_keys(pad, &typed);
         if larp_gpu::vr::active() {
+            static AWAKE: Mutex<idle::Awake> = Mutex::new(idle::Awake::new());
+            AWAKE.lock().unwrap_or_else(|e| e.into_inner()).step(&mut combined, seen_in_vr(), Instant::now());
             // Above a VR thumbstick's resting wobble, so a thumb on the stick never counts as a turn.
             let rs_active = combined.right_x.abs() > 0.25 || combined.right_y.abs() > 0.25;
             let aiming = combined.left_trigger > 0.15 || combined.right_trigger > 0.15;
@@ -3016,7 +3035,13 @@ mod host {
         if vr.a && !both_grips {
             buttons |= A;
         }
-        if vr.b {
+        static PHONE: std::sync::Mutex<super::phone::PhoneKeys> = std::sync::Mutex::new(super::phone::PhoneKeys::new());
+        let mut phone = PHONE.lock().unwrap_or_else(|e| e.into_inner());
+        let phone_out = crate::arm_ik::phone_out();
+        if larp_gpu::vr::phone_controls() == 2 {
+            let free = vr.b && !phone_out && !both_grips && !thumbrest_mod && larp_gpu::vr::current_weapon() == 0 && super::on_foot_in_world();
+            buttons |= phone.button(vr.b, free, std::time::Instant::now());
+        } else if vr.b {
             buttons |= B;
         }
         let fist_mode = larp_gpu::vr::unarmed_fist_mode();
@@ -3031,16 +3056,19 @@ mod host {
         if vr.y && !thumbrest_mod && !both_grips {
             buttons |= Y;
         }
-        if vr.left_grip || vr.left_bumper {
+        static HOLSTER: std::sync::Mutex<super::holster::Holster> = std::sync::Mutex::new(super::holster::Holster::new());
+        let at_holster = larp_gpu::vr::holsters() != 0 && larp_gpu::vr::holster_reached() && !phone_out && !both_grips && super::on_foot_in_world();
+        let (right_grip, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(vr.right_grip, at_holster, std::time::Instant::now());
+        if vr.left_grip || vr.left_bumper || draw {
             buttons |= LEFT_SHOULDER;
         }
-        if vr.right_grip || vr.right_bumper {
+        if right_grip || vr.right_bumper {
             buttons |= RIGHT_SHOULDER;
         }
         if vr.left_stick_click {
             buttons |= LEFT_STICK;
         }
-        if vr.right_stick_click {
+        if larp_gpu::vr::right_stick_clicked(&vr) {
             buttons |= RIGHT_STICK;
         }
         if vr.dpad_up {
@@ -3074,7 +3102,12 @@ mod host {
         };
         let trig_dz = |v: f32| if v <= 0.05 { 0.0 } else { ((v - 0.05) / 0.95).min(1.0) };
         let (mut left_x, mut left_y) = stick_dz(vr.left_x, vr.left_y);
-        let (right_x, right_y) = stick_dz(vr.right_x, vr.right_y);
+        let (mut right_x, mut right_y) = stick_dz(vr.right_x, vr.right_y);
+        if larp_gpu::vr::phone_controls() != 0 && phone_out && super::in_play() {
+            buttons |= phone.stick(right_x, right_y);
+            (right_x, right_y) = (0.0, 0.0);
+        }
+        drop(phone);
         if thumbrest_mod {
             if left_y > 0.45 {
                 buttons |= UP;

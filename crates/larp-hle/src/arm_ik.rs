@@ -5,9 +5,9 @@
 //! Calculate a complete change set before touching any model-space transforms.
 use larp_gpu::vr::{self, GripSample};
 use std::sync::{
-    Mutex,
+    LazyLock, Mutex,
     atomic::{
-        AtomicUsize,
+        AtomicU64, AtomicUsize,
         Ordering::{Acquire, Relaxed, Release},
     },
     OnceLock,
@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 pub mod gunplay;
 #[path = "body.rs"]
 mod body;
+#[path = "facing.rs"]
+mod facing;
+use facing::{Facing, Follow};
 
 type Matrix = [[f32; 4]; 4];
 type Bone = [f32; 12];
@@ -49,6 +52,7 @@ struct Frame {
     view: Matrix,
     targets: [Option<Target>; 2],
     posture: body::Posture,
+    facing: Facing,
 }
 
 fn xyz(row: [f32; 4]) -> V {
@@ -180,9 +184,17 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     }
     let to_body = |v: V| axes.map(|axes| axes.map(|a| dot(a, v)));
     let posture = body::posture(to_body(moved)?, to_body(xyz(cam[1]))?, to_body(xyz(cam[2]))?, carried.is_some());
+    // The title's own eye is where its body belongs under, also with the head moved from there.
+    let facing = vr::body_turn_limit().zip(head).map_or(Facing::NONE, |(limit, head)| {
+        static FOLLOW: Mutex<Option<Follow>> = Mutex::new(None);
+        let mut follow = FOLLOW.lock().unwrap_or_else(|e| e.into_inner());
+        let by = Follow::step(&mut follow, player, posture.yaw, limit, Instant::now());
+        to_body(moved).map_or(Facing::NONE, |moved| Facing { by, about: sub(head, moved) })
+    });
     targets.iter().any(Option::is_some).then_some(Frame {
         player,
         instance,
+        facing,
         body,
         size: body_size(player),
         view: cam,
@@ -1484,16 +1496,125 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
     }
     // SAFETY: title owns these arrays throughout the callback. Counts, alignment
     // and committed ranges are validated. End all immutable borrows before writes.
-    let mut wrists = [None, None];
-    let mut posed = None;
-    let mut watch;
-    // From here to the poses written: the skeleton's own size.
-    let size = frame.size;
-    let targets = frame.targets.map(|t| t.map(|t| Target { wrist: scale(t.wrist, 1.0 / size), ..t }));
-    let changes = {
+    let plan = {
         let p = unsafe { std::slice::from_raw_parts(parents as *const i16, n) };
         let poses = unsafe { std::slice::from_raw_parts(first as *const Bone, m) };
         let indices = unsafe { std::slice::from_raw_parts(table as *const i16, n) };
+        if s == SKELETON.load(Acquire) {
+            let mut last = POSES.lock().unwrap_or_else(|e| e.into_inner());
+            let last = last.get_or_insert_default();
+            (last.player, last.data, last.when) = (frame.player, data, Some(Instant::now()));
+            for (kept, now) in [(&mut last.parents, p), (&mut last.indices, indices)] {
+                kept.clear();
+                kept.extend_from_slice(now);
+            }
+            last.poses.clear();
+            last.poses.extend_from_slice(poses);
+        }
+        plan_frame(&frame, data, p, poses, indices, true)?
+    };
+    let mut saved = Restore {
+        entries: Vec::with_capacity(plan.changes.len()),
+        _guard: guard,
+    };
+    for &(idx, next) in &plan.changes {
+        let ptr = (first + idx * 48) as *mut Bone;
+        // SAFETY: unique validated model-space indices, complete plan already staged.
+        unsafe {
+            saved.entries.push((ptr, ptr.read_unaligned()));
+            ptr.write_unaligned(next);
+        }
+    }
+    // Publish only from the same player rig used by the main render palette.
+    let actor = ACTOR.lock().unwrap_or_else(|e| e.into_inner());
+    if !actor
+        .as_ref()
+        .is_some_and(|a| a.player == frame.player && a.instance == frame.instance)
+    {
+        return Some(saved);
+    }
+    if bind {
+        SKELETON.store(s, Release);
+        DATA.store(data, Release);
+    }
+    if s == SKELETON.load(Acquire) {
+        plan.publish(&frame);
+    }
+    Some(saved)
+}
+
+/// The title's animation of the player as it was skinned last.
+#[derive(Default)]
+struct Poses {
+    player: usize,
+    data: usize,
+    when: Option<Instant>,
+    parents: Vec<i16>,
+    poses: Vec<Bone>,
+    indices: Vec<i16>,
+}
+static POSES: Mutex<Option<Poses>> = Mutex::new(None);
+
+/// Poses the body for a camera the title has not skinned it for yet, on the animation of the one
+/// before. The title places what hangs on the player first, and a watch's dial placed by the
+/// last pose and the hand's turn since would shake in its case.
+fn pose_ahead(frame: &Frame) -> bool {
+    let poses = POSES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(p) = poses.as_ref().filter(|p| {
+        p.player == frame.player && p.data == DATA.load(Acquire) && p.when.is_some_and(|w| w.elapsed() < Duration::from_millis(300))
+    }) else {
+        return false;
+    };
+    let plan = plan_frame(frame, p.data, &p.parents, &p.poses, &p.indices, false);
+    plan.is_some_and(|plan| {
+        plan.publish(frame);
+        true
+    })
+}
+
+/// The body posed for one camera.
+struct Plan {
+    changes: Vec<(usize, Bone)>,
+    wrists: [Option<Wrist>; 2],
+    watch: Watch,
+    moved: Vec<Option<(V, V, Q)>>,
+}
+impl Plan {
+    /// For what the title attaches to the player, which goes by the size drawn.
+    fn publish(self, frame: &Frame) {
+        let size = frame.size;
+        let moved = self.moved.into_iter().map(|m| m.map(|(from, to, turn)| (scale(from, size), scale(to, size), turn))).collect();
+        *WORN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Worn { player: frame.player, when: frame.when, moved });
+        // Read together with the wrists, in this order.
+        let mut worn = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        *worn = Some(self.watch.drawn(size));
+        *WRISTS.lock().unwrap_or_else(|e| e.into_inner()) = self.wrists.map(|w: Option<Wrist>| {
+            w.map(|motion| Motion {
+                motion: motion.drawn(size),
+                player: frame.player,
+                body: frame.body,
+
+                when: frame.when,
+            })
+        });
+    }
+}
+
+/// `skinned`: for the skin itself, fingers and all.
+fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[i16], skinned: bool) -> Option<Plan> {
+    let (n, m) = (p.len(), poses.len());
+    let mut wrists = [None, None];
+    let posed;
+    let mut watch;
+    // The skeleton's own size, and the body as if the title had turned it where it is drawn.
+    let size = frame.size;
+    let facing = Facing { about: scale(frame.facing.about, 1.0 / size), ..frame.facing };
+    let targets = frame.targets.map(|t| t.map(|t| facing.target(Target { wrist: scale(t.wrist, 1.0 / size), ..t })));
+    let live = |i: usize| {
+        let b = *poses.get(usize::try_from(*indices.get(i)?).ok()?)?;
+        valid(b).then(|| (qnorm(orientation(b)), position(b)))
+    };
+    let mut changes = {
         let mut cache = RIG.lock().unwrap_or_else(|e| e.into_inner());
         if cache
             .as_ref()
@@ -1513,6 +1634,8 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
                 rig.each_ref().map(|a| a.joints)
             ));
             let skeleton = gunplay::read_skeleton(data, p);
+            *BONES.lock().unwrap_or_else(|e| e.into_inner()) =
+                skeleton.as_ref().map(|(names, _)| (names.clone(), p.to_vec())).unwrap_or_default();
             let body = skeleton.as_ref().ok_or("no skeleton".to_string()).and_then(|(names, rest)| body::map(names, p, rest));
             vr::log_msg(&format!("vr: body rig found={} {}", body.is_ok(), body.as_ref().err().map_or("", String::as_str)));
             let body = body.ok();
@@ -1527,25 +1650,21 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
         }
         let cache = cache.as_ref()?;
         let map = cache.body.as_ref().filter(|_| vr::body_ik() != 0);
-        let live = |i: usize| {
-            let b = *poses.get(usize::try_from(*indices.get(i)?).ok()?)?;
-            valid(b).then(|| (qnorm(orientation(b)), position(b)))
-        };
-        let posture = body::Posture { lean: scale(frame.posture.lean, 1.0 / size), ..frame.posture };
+        let posture = facing.posture(body::Posture { lean: scale(frame.posture.lean, 1.0 / size), ..frame.posture });
         let posture = (vr::body_ik() == 2).then_some(&posture);
         posed = map.and_then(|map| {
             let mut state = BODY.lock().unwrap_or_else(|e| e.into_inner());
             body::pose(map, live, targets, posture, frame.when, state.get_or_insert_default())
         });
-        if map.is_some() {
+        if map.is_some() && skinned {
             static POSED: AtomicUsize = AtomicUsize::new(0);
             static FAILED: AtomicUsize = AtomicUsize::new(0);
             let count = if posed.is_some() { &POSED } else { &FAILED };
             let n = count.fetch_add(1, Relaxed);
             if n < 5 || n % 900 == 0 {
                 vr::log_msg(&format!(
-                    "vr: body posed={} ({n}) {:.2?} wrists={:.2?} joints={:.2?}",
-                    posed.is_some(), frame.posture, frame.targets.map(|t| t.map(|t| t.wrist)), posed.as_ref().map(|p| p.joints),
+                    "vr: body posed={} ({n}) {:.2?} turned={:.2} wrists={:.2?} joints={:.2?}",
+                    posed.is_some(), frame.posture, facing.by, frame.targets.map(|t| t.map(|t| t.wrist)), posed.as_ref().map(|p| p.joints),
                 ));
             }
         }
@@ -1569,7 +1688,9 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
                 let shoulders = cache.rig.each_ref().map(|a| live(a.joints[0]).map(|b| b.1));
                 vr::log_msg(&format!("vr: arms left to the title ({n}) body={} shoulders={shoulders:.2?}", posed.is_some()));
             }
-            None
+            // The body stays turned.
+            (wrists, watch) = ([None, None], cache.watch.clone());
+            (!facing.is_none()).then(Vec::new)
         })?;
         // The rig's arms come in the order found; the fingers are left, right.
         let mut hands = [usize::MAX; 2];
@@ -1579,52 +1700,31 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
             hands[side.unwrap_or(usize::from(shoulder.is_some_and(|b| b[4] > 0.0)))] = arm.joints[2];
         }
         let index = |i: usize| indices.get(i).and_then(|&v| usize::try_from(v).ok());
-        gunplay::pose_fingers(&cache.fingers, hands, index, &mut changes);
+        if skinned {
+            gunplay::pose_fingers(&cache.fingers, hands, index, &mut changes);
+        }
         changes
     };
-    let mut saved = Restore {
-        entries: Vec::with_capacity(changes.len()),
-        _guard: guard,
-    };
-    for (idx, next) in changes {
-        let ptr = (first + idx * 48) as *mut Bone;
-        // SAFETY: unique validated model-space indices, complete plan already staged.
-        unsafe {
-            saved.entries.push((ptr, ptr.read_unaligned()));
-            ptr.write_unaligned(next);
+    let mut moved = posed.map_or_else(|| vec![None; n], |p: body::Posed| p.moved);
+    if !facing.is_none() {
+        let mut turned = vec![false; m];
+        for (idx, bone) in &mut changes {
+            *bone = facing.bone(*bone);
+            turned[*idx] = true;
+        }
+        let rest = (0..m).filter(|&idx| !turned[idx] && valid(poses[idx]));
+        changes.extend(rest.map(|idx| (idx, facing.bone(poses[idx]))));
+        for (i, m) in moved.iter_mut().enumerate() {
+            let Some((from, to, turn)) = m.or_else(|| live(i).map(|(_, at)| (at, at, [0.0, 0.0, 0.0, 1.0]))) else { continue };
+            *m = Some((from, facing.out(to), qmul(facing.turn(), turn)));
+        }
+        wrists = wrists.map(|w| w.map(|w| facing.wrist(w)));
+        watch.worn = watch.worn.map(|(side, from, to, turn)| (side, from, facing.out(to), qmul(facing.turn(), turn)));
+        for (_, bone) in &mut watch.posed {
+            *bone = facing.bone(*bone);
         }
     }
-    // Publish only from the same player rig used by the main render palette.
-    let actor = ACTOR.lock().unwrap_or_else(|e| e.into_inner());
-    if !actor
-        .as_ref()
-        .is_some_and(|a| a.player == frame.player && a.instance == frame.instance)
-    {
-        return Some(saved);
-    }
-    if bind {
-        SKELETON.store(s, Release);
-        DATA.store(data, Release);
-    }
-    if s == SKELETON.load(Acquire) {
-        // What the title attaches goes by the size drawn.
-        let moved = |p: body::Posed| p.moved.into_iter().map(|m| m.map(|(from, to, turn)| (scale(from, size), scale(to, size), turn))).collect();
-        *WORN.lock().unwrap_or_else(|e| e.into_inner()) =
-            posed.map(|p| Worn { player: frame.player, when: frame.when, moved: moved(p) });
-        // Read together with the wrists, in this order.
-        let mut worn = WATCH.lock().unwrap_or_else(|e| e.into_inner());
-        *worn = Some(watch.drawn(size));
-        *WRISTS.lock().unwrap_or_else(|e| e.into_inner()) = wrists.map(|w: Option<Wrist>| {
-            w.map(|motion| Motion {
-                motion: motion.drawn(size),
-                player: frame.player,
-                body: frame.body,
-
-                when: frame.when,
-            })
-        });
-    }
-    Some(saved)
+    Some(Plan { changes, wrists, watch, moved })
 }
 
 fn primary(instance: usize, out: usize) -> bool {
@@ -1672,7 +1772,7 @@ pub unsafe fn before(s: usize, out: usize) -> Option<Restore> {
     let frame = (*ACTOR.lock().unwrap_or_else(|e| e.into_inner()))?;
     if frame.instance != instance
         || frame.player != player
-        || frame.when.elapsed() >= Duration::from_millis(100)
+        || frame.when.elapsed() >= Duration::from_millis(300)
     {
         return None;
     }
@@ -2440,6 +2540,7 @@ mod tests {
 
             targets: [Some(target(-1.)), Some(target(1.))],
             posture: body::Posture { lean: [0.; 3], yaw: 0., armed: false },
+            facing: Facing::NONE,
         };
         for size in [1.0, 1.0, 1.027, 0.95] {
             let frame = Frame { size, ..frame };
@@ -2458,6 +2559,19 @@ mod tests {
                 assert_eq!(&wrist[7..], &pose[w][7..]);
             }
             assert_eq!(buffer[N + 1], saved[N + 1]);
+            drop(guard);
+            assert_eq!(buffer, saved);
+        }
+        // Drawn turned, all of the body turns and the hands stay on the controllers.
+        for by in [-2.5, 1.0] {
+            let facing = Facing { by, about: [0.0, 0.1, 0.0] };
+            let guard = unsafe { apply(s, Frame { facing, ..frame }, false) }.unwrap();
+            assert_eq!(guard.entries.len(), N);
+            for (w, sign) in [(3, -1.), (33, 1.)] {
+                close(position(buffer[N + 1 + w]), target(sign).wrist);
+                close(qrot(orientation(buffer[N + 1 + w]), [1., 0., 0.]), [0., 1., 0.]);
+            }
+            close(position(buffer[N + 1]), facing.out(position(saved[N + 1])));
             drop(guard);
             assert_eq!(buffer, saved);
         }
@@ -3235,6 +3349,90 @@ fn known_long_weapon(entity: usize) -> bool {
     stable && size >= LONG_WEAPON && (vr::weapon_grip(model).is_some() || vr::weapon_is_calibrated(model))
 }
 
+/// When the phone was last drawn in the player's hand, in milliseconds.
+static PHONE_SEEN: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_millis() as u64 + 1
+}
+
+/// Whether the player holds the phone, on foot and in first person.
+pub fn phone_out() -> bool {
+    let seen = PHONE_SEEN.load(Relaxed);
+    seen != 0 && now_ms().saturating_sub(seen) < 300
+}
+
+/// The turn that brings a phone's screen to face the eyes, by up to 35 degrees; less the further
+/// it is turned away, and none for its back.
+fn to_the_eyes(phone: &Matrix, eye: V) -> Option<Q> {
+    let screen = unit(xyz(phone[SCREEN.0]))?.map(|v| v * SCREEN.1);
+    let to_eye = unit(sub(eye, world(phone[3])))?;
+    let off = dot(screen, to_eye).clamp(-1.0, 1.0).acos();
+    let by = off.min(35f32.to_radians()) * ((110f32.to_radians() - off) / 40f32.to_radians()).clamp(0.0, 1.0);
+    let axis = unit(cross(screen, to_eye))?;
+    let (s, c) = (0.5 * by).sin_cos();
+    Some([axis[0] * s, axis[1] * s, axis[2] * s, c])
+}
+
+/// The phone's own axis out of its screen, and its sign.
+const SCREEN: (usize, f32) = (1, -1.0);
+
+/// A flat thing of a phone's size: half of it 6 to 10 cm by 3 to 5 cm by less than 1 cm.
+fn is_phone(entity: usize) -> bool {
+    let bounds = read::<usize>(entity + 0x20).filter(|&p| p >= 65536).and_then(model_bounds);
+    bounds.is_some_and(|v| phone_shaped(std::array::from_fn(|i| v[i] - v[4 + i])))
+}
+
+fn phone_shaped(half: V) -> bool {
+    let mut half = half;
+    half.sort_by(f32::total_cmp);
+    half[0] < 0.012 && (0.03..0.05).contains(&half[1]) && (0.06..0.10).contains(&half[2])
+}
+
+#[test]
+fn only_a_flat_thing_of_its_size_is_the_phone() {
+    assert!(phone_shaped([0.039, 0.004, 0.081]) && phone_shaped([0.081, 0.039, 0.005]));
+    // The watch's dial, a pistol, a book.
+    assert!(!phone_shaped([0.017, 0.004, 0.017]) && !phone_shaped([0.10, 0.015, 0.07]) && !phone_shaped([0.10, 0.07, 0.01]));
+}
+
+/// The player's bones by name, each with its parent.
+static BONES: Mutex<(Vec<String>, Vec<i16>)> = Mutex::new((Vec::new(), Vec::new()));
+
+/// A bone's name and those above it.
+fn bone_path(bone: usize) -> String {
+    let bones = BONES.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut at, mut path) = (bone, String::new());
+    for _ in 0..6 {
+        let Some(name) = bones.0.get(at) else { break };
+        path += if path.is_empty() { "" } else { " < " };
+        path += name;
+        match bones.1.get(at).map(|&p| usize::try_from(p)) {
+            Some(Ok(up)) if up != at => at = up,
+            _ => break,
+        }
+    }
+    path
+}
+
+/// Logs what the title hangs on the player, once each: which bone it is on, and how far from the
+/// wrists of the title's own animation.
+fn log_attachment(handle: u32, pair: u32, frame: &Frame, rows: Matrix) {
+    static SEEN: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() >= 200 || seen.contains(&(handle, pair)) {
+        return;
+    }
+    seen.push((handle, pair));
+    drop(seen);
+    let wrists = WRISTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let bone = pair as i16;
+    let far = wrists.map(|w| w.and_then(|w| w.distance_from_animation(rows)).map(|d| (d * 1000.0).round()));
+    let place = basis(frame.body).map(|axes| axes.map(|a| dot(a, sub(world(rows[3]), world(frame.body[3])))));
+    vr::log_msg(&format!("vr: on the player handle={handle:08x} bone={bone} own={} wrists_mm={far:?} at={place:.2?} on={}", (pair >> 16) as i16, bone_path(bone as u16 as usize)));
+}
+
 /// Logs how a weapon reaches the hand, on each change (first 200).
 fn log_weapon_route(handle: u32, bone: usize, source: &'static str, dist: Option<f32>) {
     static LAST: Mutex<Option<(u32, usize)>> = Mutex::new(None);
@@ -3306,6 +3504,16 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
         skipped("no-bone", raw, direct);
         return;
     };
+    {
+        let behind = |w: &Motion| w.player == player && frame.when > w.when && w.when.elapsed() < Duration::from_millis(300);
+        let last = WRISTS.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().any(behind);
+        if vr::weapon_sync() != 0 && last {
+            pose_ahead(&frame);
+        }
+    }
+    if attached_to(record, player) || direct {
+        log_attachment(handle, pair, &frame, rows);
+    }
     // Both of the same pose.
     let (watch, mut wrists) = {
         let watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -3403,7 +3611,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
         let mut source = "player";
         if moved {
             source = "left-hand";
-        } else if ours {
+        } else if ours || attached_to(record, player) {
             source = "own";
         } else if !direct {
             if parent == u32::MAX || parent == handle || owner == u32::MAX {
@@ -3529,6 +3737,41 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 }
                 let sector = sub(world(new[3]), xyz(new[3]));
                 new[3][..3].copy_from_slice(&sub(palm, sector));
+            }
+            let phone = own < 0 && attached_to(record, player) && is_phone(entity);
+            let larger = if own >= 0 {
+                vr::held_size()
+            } else if phone {
+                vr::phone_size()
+            } else {
+                1.0
+            };
+            if phone {
+                PHONE_SEEN.store(now_ms(), Relaxed);
+                // Out of the hand by as much as it grows, about the middle of the palm.
+                if let Some(axes) = basis(body) {
+                    let at = add(wrist.to, qrot(wrist.rotation, palm_socket()));
+                    let palm = add(world(body[3]), std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * at[k]).sum()));
+                    let out_by = scale(sub(world(new[3]), palm), larger - 1.0);
+                    for i in 0..3 {
+                        new[3][i] += out_by[i];
+                    }
+                    if let Some(turn) = to_the_eyes(&new, world(frame.view[3])) {
+                        let at = add(palm, qrot(turn, sub(world(new[3]), palm)));
+                        let sector = sub(world(new[3]), xyz(new[3]));
+                        new[3][..3].copy_from_slice(&sub(at, sector));
+                        for row in &mut new[..3] {
+                            let axis = qrot(turn, xyz(*row));
+                            row[..3].copy_from_slice(&axis);
+                        }
+                    }
+                }
+            }
+            if larger != 1.0 {
+                for row in &mut new[..3] {
+                    let axis = scale(xyz(*row), larger);
+                    row[..3].copy_from_slice(&axis);
+                }
             }
             unsafe {
                 out.write_unaligned(new);

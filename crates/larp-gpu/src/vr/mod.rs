@@ -45,8 +45,12 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
+pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, holsters, set_holsters, laser_menu, set_laser_menu, phone_controls, set_phone_controls, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
 mod pd;
+mod holster;
+pub use holster::holster_reached;
+mod menu_pointer;
+pub use menu_pointer::menu_pointed;
 mod ofxr_osr;
 pub mod framegen;
 pub mod late_tick;
@@ -606,11 +610,55 @@ pub fn dpad_mod_mode() -> u32 {
 }
 
 pub fn set_dpad_mod_mode(v: u32) {
-    VR_DPAD_MOD.store(v.min(4), Ordering::Relaxed);
+    VR_DPAD_MOD.store(v.min(5), Ordering::Relaxed);
 }
 
 pub fn dpad_mod_active(vr: &VrControllerState) -> bool {
     dpad_modifier(dpad_mod_mode(), vr)
+}
+
+/// The right stick's click, for the title. While a held click is the D-pad modifier a short one is
+/// passed on once it is let go.
+pub fn right_stick_clicked(vr: &VrControllerState) -> bool {
+    static CLICK: Mutex<StickClick> = Mutex::new(StickClick { down: None, used: false, until: None });
+    let clicked = if dpad_mod_mode() == 5 {
+        let used = vr.left_x.hypot(vr.left_y) > 0.45 || vr.x || vr.y;
+        CLICK.lock().unwrap_or_else(|e| e.into_inner()).step(vr.right_stick_click, used, std::time::Instant::now())
+    } else {
+        vr.right_stick_click
+    };
+    clicked && !look_behind_off()
+}
+
+struct StickClick {
+    down: Option<std::time::Instant>,
+    used: bool,
+    until: Option<std::time::Instant>,
+}
+impl StickClick {
+    fn step(&mut self, down: bool, used: bool, now: std::time::Instant) -> bool {
+        if down {
+            let since = *self.down.get_or_insert(now);
+            self.used = (self.used && since != now) || used;
+            self.until = None;
+        } else if let Some(since) = self.down.take() {
+            let short = now.saturating_duration_since(since) < Duration::from_millis(300);
+            self.until = (short && !std::mem::take(&mut self.used)).then(|| now + Duration::from_millis(120));
+        }
+        self.until.is_some_and(|until| now < until)
+    }
+}
+
+#[test]
+fn a_short_stick_click_still_reaches_the_title() {
+    let (t0, mut click) = (std::time::Instant::now(), StickClick { down: None, used: false, until: None });
+    let mut at = |ms: u64, down, used| click.step(down, used, t0 + Duration::from_millis(ms));
+    assert!(!at(0, true, false) && !at(100, true, false));
+    assert!(at(150, false, false) && at(250, false, false) && !at(280, false, false));
+    // Held, or with the left stick: only the D-pad.
+    assert!(!at(1000, true, false) && !at(1400, true, false) && !at(1410, false, false));
+    assert!(!at(2000, true, false) && !at(2050, true, true) && !at(2100, true, false) && !at(2110, false, false));
+    assert!(!at(3000, true, false) && at(3100, false, false));
 }
 
 // Resolve menu shortcuts and emulated gamepad input with the same rule.
@@ -625,6 +673,7 @@ fn dpad_modifier(mode: u32, vr: &VrControllerState) -> bool {
         1 => ab,
         2 => vr.right_thumbrest || ab,
         4 => vr.right_thumbrest && vr.right_x.abs() <= 0.12 && vr.right_y.abs() <= 0.12,
+        5 => vr.right_stick_click,
         _ => false,
     }
 }
@@ -648,8 +697,11 @@ fn physical_dpad_and_optional_turn_guard_preserve_touch_modes() {
     vr.a_touch = true;
     vr.b_touch = true;
     assert!(dpad_modifier(1, &vr));
+    assert!(!dpad_modifier(5, &vr));
+    vr.right_stick_click = true;
+    assert!(dpad_modifier(5, &vr));
     vr.dpad_up = true;
-    assert!((0..=4).all(|mode| !dpad_modifier(mode, &vr)));
+    assert!((0..=5).all(|mode| !dpad_modifier(mode, &vr)));
 }
 
 pub fn fps_lock_mode() -> u32 {
@@ -1410,6 +1462,12 @@ pub fn save_settings() {
          aim_dot = {}\n\
          barrel_shots = {}\n\
          body_ik = {}\n\
+         body_turn = {}\n\
+         held_larger = {}\n\
+         holsters = {}\n\
+         laser_menu = {}\n\
+         phone_controls = {}\n\
+         phone_larger = {}\n\
          revolver_reload = {}\n\
          weapon_recoil = {}\n\
          shotgun_pump = {}\n\
@@ -1490,6 +1548,12 @@ pub fn save_settings() {
         aim_dot(),
         barrel_shots(),
         body_ik(),
+        body_turn(),
+        held_larger(),
+        holsters(),
+        laser_menu(),
+        phone_controls(),
+        phone_larger(),
         revolver_reload(),
         weapon_recoil(),
         shotgun_pump(),
@@ -1629,6 +1693,12 @@ fn load_saved_settings() {
             "aim_dot" => if let Ok(n) = val.parse::<u32>() { set_aim_dot(n); loaded += 1; },
             "barrel_shots" => if let Ok(n) = val.parse::<u32>() { set_barrel_shots(n); loaded += 1; },
             "body_ik" => if let Ok(n) = val.parse::<u32>() { set_body_ik(n); loaded += 1; },
+            "held_larger" => if let Ok(n) = val.parse::<u32>() { set_held_larger(n); loaded += 1; },
+            "holsters" => if let Ok(n) = val.parse::<u32>() { set_holsters(n); loaded += 1; },
+            "laser_menu" => if let Ok(n) = val.parse::<u32>() { set_laser_menu(n); loaded += 1; },
+            "phone_controls" => if let Ok(n) = val.parse::<u32>() { set_phone_controls(n); loaded += 1; },
+            "phone_larger" => if let Ok(n) = val.parse::<u32>() { set_phone_larger(n); loaded += 1; },
+            "body_turn" => if let Ok(n) = val.parse::<u32>() { set_body_turn(n); loaded += 1; },
             "revolver_reload" => if let Ok(n) = val.parse::<u32>() { set_revolver_reload(n); loaded += 1; },
             "weapon_recoil" => if let Ok(n) = val.parse::<u32>() { set_weapon_recoil(n); loaded += 1; },
             "shotgun_pump" => if let Ok(n) = val.parse::<u32>() { set_shotgun_pump(n); loaded += 1; },
@@ -3893,6 +3963,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut aim_anchor_head_yp: Option<(f32, f32)> = None;
     let mut was_head_on = false;
     let mut swing_melee = SwingMelee::new();
+    let mut reach = holster::Reach::default();
     // Motion aim: when LT went down (`elapsed_ms`), and the last game aim sample used.
     let mut aim_start_ms: Option<u64> = None;
     let mut last_reticle_seq: u32 = 0;
@@ -4139,6 +4210,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 l_amp = l_amp.max(sl);
                 r_amp = r_amp.max(sr);
             }
+            let hand = (holsters() != 0 && base_armed && cs.right_pos_valid && frame.position_valid)
+                .then(|| [cs.right_pos.x - raw_head_pos[0], cs.right_pos.y - raw_head_pos[1], cs.right_pos.z - raw_head_pos[2]]);
+            r_amp = r_amp.max(reach.step(hand, head_q, now_ms));
             xr.apply_haptics(l_amp, r_amp, now_ms);
         }
         let recentered = if level {
@@ -5745,6 +5819,22 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     flags |= F_HANDS;
                 }
             }
+            // The settings menu's pointer: the same markers, a beam from the controller to the screen
+            // and a spot where it ends.
+            let pointed = (overlay_open && laser_menu() != 0 && cs.active && cs.right_aim_valid && cs.right_pos_valid
+                && frame.orientation_valid)
+                .then(|| {
+                    let [a, b] = [0, 1].map(|i| frame.views[i].pose.position);
+                    let hand = [cs.right_pos.x - (a.x + b.x) * 0.5, cs.right_pos.y - (a.y + b.y) * 0.5, cs.right_pos.z - (a.z + b.z) * 0.5];
+                    menu_pointer::hit(hand, cs.right_aim_quat, head_q, active_ref, [tw, th])
+                })
+                .flatten();
+            menu_pointer::publish(pointed.map(|p| (p.uv, (src_w, src_h))));
+            if let Some(menu_pointer::Hit { hand, spot, .. }) = pointed {
+                hand_r = [pack_f16x2(hand[0], hand[1]), pack_f16x2(hand[2], spot[0]), pack_f16x2(spot[1], spot[2])];
+                hand_l = [pack_f16x2(spot[0], spot[1]), pack_f16x2(spot[2], 0.0)];
+                flags |= F_HANDS;
+            }
             // Suppress sub-0.17 deg IMU roll jitter on repeated game frames so `StereoResources`
             // hits its cached eye textures and skips redundant 72/90Hz `CS_Splat` + `CS_Warp`!
             // Geometric eyes are rendered in headset axes. This also covers
@@ -5813,7 +5903,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 aim_shift: afw.map_or(aim_shift_cur, |(_, d)| d.motion_scale[1]),
                 hand_r,
                 hand_l,
-                eye_half,
+                // The menu's screen has no depth, so neither has the pointer on it.
+                eye_half: if overlay_open { 0.0 } else { eye_half },
                 afw_baseline: baseline,
             };
 

@@ -471,6 +471,59 @@ fn slider_column(panel: &Panel, (width, height): (u32, u32), [x, y]: [f32; 2], d
     None
 }
 
+/// What a point of the picture is on in the menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuHit {
+    /// Lines across the panel above it, and rows since the last of them.
+    pub part: usize,
+    pub row: usize,
+    pub column: f32,
+    pub slider: bool,
+    /// On a value being chosen (`< value >`): whether on its right half.
+    pub next: Option<bool>,
+}
+
+/// What `point` (0 to 1 from the top left of the `output`) is on in the menu.
+pub fn menu_hit(output: (u32, u32), point: [f32; 2]) -> Option<MenuHit> {
+    let slot = &SLOTS[Place::Middle as usize];
+    if !slot.shown.load(Ordering::Acquire) {
+        return None;
+    }
+    let guard = slot.panel.lock().unwrap_or_else(|e| e.into_inner());
+    match &guard.as_ref()?.1 {
+        Content::Panel(panel) => hit(panel, output, point),
+        Content::Painted(_) => None,
+    }
+}
+
+fn hit(panel: &Panel, (width, height): (u32, u32), [x, y]: [f32; 2]) -> Option<MenuHit> {
+    let s = scale(panel, width, height);
+    if s == 0 {
+        return None;
+    }
+    let look = Look::menu(s);
+    let (w, h) = size(panel, &look);
+    let local = |v: f32, output, extent| (v * output as f32 - ((output - extent * s) / 2) as f32) / s as f32;
+    let (x, y) = (local(x, width, w), local(y, height, h));
+    let column = (x - look.margin as f32) / CELL_W as f32;
+    let (mut bottom, mut part, mut row) = (top(panel, &look) as f32, 0, 0);
+    if y < bottom || !(0.0..w as f32).contains(&x) {
+        return None;
+    }
+    for r in &panel.rows {
+        bottom += row_height(&r.band, &look) as f32;
+        if y < bottom {
+            let next = r.spans.iter().find(|s| s.text.starts_with("< ") && s.text.ends_with(" >")).and_then(|s| {
+                let (from, long) = (f32::from(s.column), s.text.chars().count() as f32);
+                (from - 1.0..from + long + 1.0).contains(&column).then_some(column > from + 0.5 * long)
+            });
+            return (r.band != Band::Rule).then_some(MenuHit { part, row, column, slider: matches!(r.band, Band::Slider { .. }), next });
+        }
+        (part, row) = if r.band == Band::Rule { (part + 1, 0) } else { (part, row + 1) };
+    }
+    None
+}
+
 /// A panel drawn: `width` x `height` pixels, RGB, rows top to bottom.
 pub(crate) struct Picture {
     pub(crate) width: u32,
@@ -1423,6 +1476,44 @@ mod tests {
 
     fn columns(row: &Row) -> Vec<u16> {
         row.spans.iter().map(|s| s.column).collect()
+    }
+
+    #[test]
+    fn a_point_of_the_picture_finds_its_menu_row() {
+        let band = |band, text: &str| Row { band, ..row(&[(2, "Name"), (34, text)]) };
+        let rows = vec![
+            band(Band::Title, ""),
+            band(Band::Plain, ""),
+            Row { band: Band::Rule, spans: Vec::new() },
+            band(Band::Plain, "On"),
+            band(Band::Selected, "< 110% >"),
+            Row { band: Band::Rule, spans: Vec::new() },
+            band(Band::Plain, ""),
+        ];
+        let panel = Panel { columns: 76, rows };
+        let (w, h) = size(&panel, &Look::menu(1));
+        for (width, height) in [(1000, 700), (3264, 3024)] {
+            let s = super::scale(&panel, width, height);
+            // `x`, `y` of the panel before scaling.
+            let at = |x: f32, y: f32| {
+                let to = |v: f32, output: u32, extent: u32| (v * s as f32 + ((output - extent * s) / 2) as f32) / output as f32;
+                super::hit(&panel, (width, height), [to(x, width, w), to(y, height, h)])
+            };
+            let column = |c: f32| 20.0 + 12.0 * c;
+            let found = |x, y| at(x, y).map(|h| (h.part, h.row, h.next));
+            assert_eq!(found(column(5.0), 20.0), Some((0, 0, None)));
+            // Title, a row, the line; then the list.
+            let list = 1.0 + 34.0 + 26.0 + 12.0;
+            assert_eq!(found(column(5.0), list - 6.0), None);
+            assert_eq!(found(column(5.0), list + 13.0), Some((1, 0, None)));
+            assert_eq!(found(column(5.0), list + 39.0), Some((1, 1, None)));
+            assert_eq!(found(column(34.5), list + 39.0), Some((1, 1, Some(false))));
+            assert_eq!(found(column(41.5), list + 39.0), Some((1, 1, Some(true))));
+            assert_eq!(found(column(5.0), list + 52.0 + 12.0 + 13.0), Some((2, 0, None)));
+            assert!((at(column(34.5), list + 13.0).unwrap().column - 34.5).abs() < 0.01);
+            assert_eq!(found(-3.0, 20.0), None);
+            assert_eq!(found(column(5.0), h as f32 + 5.0), None);
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! can delay handoff only briefly. Drawn by `larp_gpu::overlay`.
 
 mod fov;
+mod pointer;
 
 use std::time::{Duration, Instant};
 
@@ -259,6 +260,12 @@ enum VrRow {
     BarrelShots,
     AimDot,
     BodyModel,
+    BodyTurn,
+    HeldSize,
+    PhoneControls,
+    PhoneSize,
+    Holsters,
+    LaserMenu,
     WeaponForward,
     WeaponUp,
     WeaponRight,
@@ -321,6 +328,12 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::BarrelShots,
     VrRow::AimDot,
     VrRow::BodyModel,
+    VrRow::BodyTurn,
+    VrRow::HeldSize,
+    VrRow::PhoneControls,
+    VrRow::PhoneSize,
+    VrRow::Holsters,
+    VrRow::LaserMenu,
     VrRow::VirtualStock,
     VrRow::Recenter,
     VrRow::AfwNear,
@@ -712,8 +725,8 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::MotionControls => vec!["Off".into(), "On (Gun Aim with LT)".into()],
         VrRow::VehicleHeadAim | VrRow::AimHud3d => vec!["Off".into(), "On".into()],
         VrRow::AimEye => vec!["Off (Both Eyes)".into(), "Right Eye".into(), "Left Eye".into()],
-        VrRow::HandMarkers => vec!["Off".into(), "On".into()],
-        VrRow::DpadMod => vec!["Thumbrest".into(), "A + B Touch".into(), "Both (Thumbrest or A+B)".into(), "Off (Physical D-Pad)".into(), "Thumbrest (Idle Right Stick)".into()],
+        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::Holsters => vec!["Off".into(), "On".into()],
+        VrRow::DpadMod => vec!["Thumbrest".into(), "A + B Touch".into(), "Both (Thumbrest or A+B)".into(), "Off (Physical D-Pad)".into(), "Thumbrest (Idle Right Stick)".into(), "Right Stick Click (Hold)".into()],
         VrRow::Recenter => vec!["Recenter Now".into()],
         VrRow::WeaponCalibration => vec!["Open >".into()],
         VrRow::ManualReload | VrRow::WeaponFingers | VrRow::BarrelShots | VrRow::AimDot => vec!["Off".into(), "On".into()],
@@ -722,6 +735,10 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::ShotgunPump => vec!["Automatic".into(), "By Hand".into()],
         VrRow::WeaponSync => vec!["Last Hand Pose".into(), "Newest".into()],
         VrRow::BodyModel => vec!["Old Arms".into(), "New Arms".into(), "New Arms + Body".into()],
+        VrRow::HeldSize => (0..=4).map(|n| format!("{}%", 100 + 5 * n)).collect(),
+        VrRow::PhoneControls => vec!["D-Pad Modifier".into(), "Right Stick".into(), "Right Stick, B Opens".into()],
+        VrRow::PhoneSize => (0..=5).map(|n| format!("{}%", 100 + 10 * n)).collect(),
+        VrRow::BodyTurn => vec!["Off".into(), "Past 45 Degrees".into(), "Always".into()],
         VrRow::TwoHandGrab => vec!["Left Trigger".into(), "Automatic".into()],
         VrRow::VirtualStock => vec!["Off".into(), "Low".into(), "Medium".into(), "High".into()],
         VrRow::WeaponReset => vec!["Reset This Weapon".into()],
@@ -852,7 +869,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::AimHud3d => usize::from(vr::aim_hud::enabled()),
         VrRow::AimEye => (vr::aim_eye() as usize).min(2),
         VrRow::HandMarkers => usize::from(vr::hand_markers()),
-        VrRow::DpadMod => (vr::dpad_mod_mode() as usize).min(4),
+        VrRow::DpadMod => (vr::dpad_mod_mode() as usize).min(5),
         VrRow::Recenter => 0,
         VrRow::VirtualStock => vr::virtual_stock() as usize,
         VrRow::TwoHandGrab => vr::two_hand_grab() as usize,
@@ -861,6 +878,12 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::BarrelShots => vr::barrel_shots() as usize,
         VrRow::AimDot => vr::aim_dot() as usize,
         VrRow::BodyModel => vr::body_ik() as usize,
+        VrRow::BodyTurn => vr::body_turn() as usize,
+        VrRow::HeldSize => vr::held_larger() as usize,
+        VrRow::PhoneControls => vr::phone_controls() as usize,
+        VrRow::PhoneSize => vr::phone_larger() as usize,
+        VrRow::Holsters => vr::holsters() as usize,
+        VrRow::LaserMenu => vr::laser_menu() as usize,
         VrRow::ShotgunPump => vr::shotgun_pump() as usize,
         VrRow::WeaponSync => vr::weapon_sync() as usize,
         VrRow::WeaponRecoil => vr::weapon_recoil() as usize,
@@ -1253,6 +1276,12 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::BarrelShots => vr::set_barrel_shots(idx as u32),
         VrRow::AimDot => vr::set_aim_dot(idx as u32),
         VrRow::BodyModel => vr::set_body_ik(idx as u32),
+        VrRow::BodyTurn => vr::set_body_turn(idx as u32),
+        VrRow::HeldSize => vr::set_held_larger(idx as u32),
+        VrRow::PhoneControls => vr::set_phone_controls(idx as u32),
+        VrRow::PhoneSize => vr::set_phone_larger(idx as u32),
+        VrRow::Holsters => vr::set_holsters(idx as u32),
+        VrRow::LaserMenu => vr::set_laser_menu(idx as u32),
         VrRow::ShotgunPump => vr::set_shotgun_pump(idx as u32),
         VrRow::WeaponSync => vr::set_weapon_sync(idx as u32),
         VrRow::WeaponRecoil => vr::set_weapon_recoil(idx as u32),
@@ -1347,6 +1376,12 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::WeaponFingers => ("Weapon Hand Poses", "Fingers close around each weapon, its foregrip, magazine and slide."),
         VrRow::BarrelShots => ("Shots From Barrel", "Bullets leave the muzzle along the barrel, so you can aim with the weapon's own sights. Off: the title aims from its camera."),
         VrRow::AimDot => ("Aim Dot", "The red dot where the weapon points. Turn it off to aim with the sights alone."),
+        VrRow::PhoneControls => ("Phone Controls", "Right Stick: the phone's D-Pad while you hold it. B Opens: on foot with empty hands, tap B for the phone, twice for the map, hold it for B."),
+        VrRow::PhoneSize => ("Phone Size", "How large the phone in your hand is drawn. A larger one also sits further from the hand."),
+        VrRow::Holsters => ("Holsters", "Close the right grip at your right hip or behind the shoulder to draw your weapon or put it away. The controller buzzes when you reach it."),
+        VrRow::LaserMenu => ("Menu Laser Pointer", "Point at this menu with the right controller: the trigger chooses, the right stick scrolls."),
+        VrRow::HeldSize => ("Held Item Size", "How large weapons, binoculars and other things in your hands are drawn."),
+        VrRow::BodyTurn => ("Body Follows Head", "Turns your body after your head, so that your shoulders stay behind your hands: past 45 degrees to a side, or always."),
         VrRow::RevolverReload => ("Revolver Reload", "Round by round, each into its own chamber, or all of them in one go as with a speedloader."),
         VrRow::WeaponRecoil => ("Weapon Recoil", "Each shot throws the weapon up and back in your hands. Held with both it stays steadier."),
         VrRow::ShotgunPump => ("Shotgun Pump", "By hand: after each shot pull the fore-end back and push it ahead with the left hand, or click the right stick."),
@@ -1397,7 +1432,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::AimEye => ("Aiming Eye", "Depth 3D, first person: while you hold LT to aim, this eye sees the game's own camera so iron sights and red dots line up with the target (like aiming with your dominant eye)."),
         VrRow::HandMarkers => ("VR Hand Markers", "Shows a small sphere at each tracked controller and a short pointer on the right hand, so you can see where your hands are."),
         VrRow::MotionControls => ("Controller Aim (LT)", "Hold LT and point your right VR controller to aim: about 0.1 s after LT the gun turns to where the controller points and keeps following it."),
-        VrRow::DpadMod => ("D-Pad Modifier", "Use Off for a physical D-Pad. Idle Right Stick prevents accidental D-Pad input while turning on Touch controllers."),
+        VrRow::DpadMod => ("D-Pad Modifier", "Hold it and move the left stick. Off: physical D-Pad. Idle Right Stick: never while turning. Right Stick Click: a short click stays the title's."),
         VrRow::Recenter if larp_gpu::vr::level_recenter() => ("Recenter VR View", "Set position and forward direction while keeping the horizon level. F8, LB+RB+Y or both grips + Y."),
         VrRow::Recenter => ("Recenter VR View", "Resets forward orientation (also D-Pad Modifier + Y or LB+RB+Y)."),
         VrRow::WorldScale => ("World Scale", "Scales stereo IPD separation (1.00x = real-world scale)."),
@@ -1519,6 +1554,7 @@ pub(super) struct Menu {
     limiter_seen: u64,
     /// While Weapon Calibration is open: the VR page's cursor and top to return to.
     weapon_menu: Option<(usize, usize)>,
+    pointer: pointer::Pointer,
     /// The weapon in hand when the submenu was last drawn.
     weapon_seen: u32,
     /// The weapon being adjusted live and its calibration before, restored on BACK.
@@ -1662,6 +1698,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             if larp_gpu::vr::active() { s.menu.page = VR_PAGE; }
             s.menu.open = true;
             s.menu.swallow = None;
+            s.menu.pointer = pointer::Pointer::opened();
             show(s);
         }
         return true;
@@ -1761,6 +1798,8 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             show(s);
         }
+    } else if pointer::poll(s, now) {
+        show(s);
     } else if s.menu.weapon_menu.is_some() && s.menu.weapon_seen != larp_gpu::vr::current_weapon() {
         show(s);
     } else if fov::mouse(s) || s.menu.limiter_seen != advisor::generation() {
@@ -2284,10 +2323,15 @@ fn when_text(when: When) -> (&'static str, Tone) {
     }
 }
 
+/// Two bracket columns and one space after each tab's name.
+fn tab_columns(tab: usize) -> std::ops::Range<f32> {
+    let long = |names: &[&str]| names.iter().map(|name| name.len() + 3).sum::<usize>();
+    let start = usize::from(COLUMNS) - long(&PAGE_NAMES[tab..]);
+    start as f32..(start + long(&PAGE_NAMES[tab..=tab])) as f32
+}
+
 fn title_bar(page: usize) -> Row {
     let mut title = vec![span(1, "Settings", Tone::Heading)];
-    // Reserve two bracket columns per tab and one space after each.
-    let mut column = COLUMNS - PAGE_NAMES.iter().map(|name| name.len() as u16 + 3).sum::<u16>();
     for (i, name) in PAGE_NAMES.iter().enumerate() {
         let tone = if i == page { Tone::Value } else { Tone::Dim };
         let text = if i == page {
@@ -2295,9 +2339,7 @@ fn title_bar(page: usize) -> Row {
         } else {
             format!(" {name} ")
         };
-        let width = text.len() as u16 + 1;
-        title.push(span(column, text, tone));
-        column += width;
+        title.push(span(tab_columns(i).start as u16, text, tone));
     }
     row(Band::Title, title)
 }
@@ -2506,7 +2548,7 @@ fn show_controls(s: &State) {
     } else {
         "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    rows.push(row(Band::Plain, vec![span(1, if s.menu.rebind.is_some() { hints } else { pointer::hints(hints, s.menu.edit.is_some()) }, Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
@@ -2587,6 +2629,7 @@ fn show_vr(s: &State, page: usize) {
     } else {
         "Up/Down move  Left/Right tab  A/Enter edit  B/Esc close  F10 hide"
     };
+    let hints = if submenu { hints } else { pointer::hints(hints, s.menu.edit.is_some()) };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     let panel = Panel { columns: COLUMNS, rows };
     if submenu && larp_gpu::vr::active() {
@@ -2740,7 +2783,7 @@ fn show(s: &mut State) {
     } else {
         "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    rows.push(row(Band::Plain, vec![span(1, pointer::hints(hints, s.menu.edit.is_some()), Tone::Dim)]));
     overlay::show(Panel {
         columns: COLUMNS,
         rows,
@@ -2763,7 +2806,7 @@ mod tests {
         }
     }
 
-    fn menu_with_options() -> State {
+    pub(super) fn menu_with_options() -> State {
         let mut s = open_menu();
         s.opts = crate::settings::options(&s.path, &s.file);
         s

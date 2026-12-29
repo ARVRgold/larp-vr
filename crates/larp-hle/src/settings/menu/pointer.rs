@@ -1,0 +1,249 @@
+//! The right controller on the menu in the headset: the row it points at is chosen, the trigger
+//! presses it, the right stick scrolls.
+
+use std::time::Instant;
+
+use larp_gpu::overlay::MenuHit;
+
+use super::{
+    CONFIRM, CONTROLS_PAGE, DOWN, LEFT, PAGE_NAMES, REPEAT_AFTER, REPEAT_EVERY, RIGHT, State, VISIBLE, VR_ADV_PAGE, VR_PAGE,
+    act_on, control_rows, fov, leave_weapon_menu, on_page, tab_columns, vr_choices, vr_rows_shown,
+};
+
+const PULL: f32 = 0.6;
+const LET_GO: f32 = 0.35;
+const PUSH: f32 = 0.5;
+
+#[derive(Default)]
+pub(super) struct Pointer {
+    /// The row last pointed at: the stick can move on from it.
+    on: Option<usize>,
+    down: bool,
+    /// The trigger drags the slider.
+    drag: bool,
+    /// What the trigger or stick holds, and when it does it again.
+    again: Option<(u32, Instant)>,
+}
+
+impl Pointer {
+    /// A trigger held while the menu opens has not pressed anything in it.
+    pub(super) fn opened() -> Self {
+        Self { down: true, ..Self::default() }
+    }
+
+    /// Whether what is held does something now.
+    fn repeats(&mut self, act: Option<u32>, now: Instant) -> bool {
+        let due = match (act, self.again) {
+            (None, _) => {
+                self.again = None;
+                return false;
+            }
+            (Some(act), Some((was, at))) if was == act => {
+                if now < at {
+                    return false;
+                }
+                REPEAT_EVERY
+            }
+            _ => REPEAT_AFTER,
+        };
+        self.again = act.map(|act| (act, now + due));
+        true
+    }
+}
+
+/// Keys the menu names at its foot.
+pub(super) fn hints(keys: &'static str, edit: bool) -> &'static str {
+    let vr = larp_gpu::vr::active() && larp_gpu::vr::laser_menu() != 0 && larp_gpu::vr::controller_state().active;
+    match (vr, edit) {
+        (false, _) => keys,
+        (true, false) => "Point and pull the trigger   Right stick scrolls   B closes",
+        (true, true) => "Trigger on < or > chooses, on the name sets   B cancels",
+    }
+}
+
+/// Whether the panel changed.
+pub(super) fn poll(s: &mut State, now: Instant) -> bool {
+    if larp_gpu::vr::laser_menu() == 0 || s.menu.weapon_menu.is_some() {
+        return false;
+    }
+    let vr = larp_gpu::vr::controller_state();
+    if !vr.active {
+        return false;
+    }
+    let hit = larp_gpu::vr::menu_pointed().and_then(|(at, output)| larp_gpu::overlay::menu_hit(output, at));
+    step(s, hit, vr.right_trigger, [vr.right_x, vr.right_y], now)
+}
+
+fn rows(s: &State) -> usize {
+    match s.menu.page {
+        CONTROLS_PAGE => control_rows(s).len(),
+        page @ (VR_PAGE | VR_ADV_PAGE) => vr_rows_shown(s, page).len(),
+        page => on_page(s, page).len(),
+    }
+}
+
+/// Off, On and the like: one press changes it.
+fn switches(s: &State) -> bool {
+    let page = s.menu.page;
+    matches!(page, VR_PAGE | VR_ADV_PAGE)
+        && vr_rows_shown(s, page).get(s.menu.cursor[page]).is_some_and(|&row| vr_choices(s, row).len() == 2)
+}
+
+fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now: Instant) -> bool {
+    let down = trigger > if s.menu.pointer.down { LET_GO } else { PULL };
+    let was = std::mem::replace(&mut s.menu.pointer.down, down);
+    let pulled = down && !was;
+    let page = s.menu.page;
+
+    if s.menu.pointer.drag {
+        s.menu.pointer.drag = down;
+        // Off the panel it stays where it was.
+        return match hit {
+            Some(hit) => fov::drag(s, hit.column, down),
+            None => {
+                if !down {
+                    act_on(s, CONFIRM);
+                }
+                !down
+            }
+        };
+    }
+
+    // Choosing a value.
+    if s.menu.edit.is_some() {
+        let arrow = hit.filter(|_| down).and_then(|h| h.next).map(|next| if next { RIGHT } else { LEFT });
+        let push = (stick[0].abs() > PUSH && stick[0].abs() > stick[1].abs()).then_some(if stick[0] > 0.0 { RIGHT } else { LEFT });
+        if let Some(act) = arrow.or(push) {
+            // Slid onto an arrow with the trigger held is no press.
+            if (arrow.is_none() || pulled || s.menu.pointer.again.is_some()) && s.menu.pointer.repeats(Some(act), now) {
+                act_on(s, act);
+                return true;
+            }
+            return false;
+        }
+        s.menu.pointer.again = None;
+        if pulled && hit.is_some() {
+            act_on(s, CONFIRM);
+            return true;
+        }
+        return false;
+    }
+
+    let count = rows(s);
+    let push = (stick[1].abs() > PUSH && stick[1].abs() >= stick[0].abs()).then_some(if stick[1] > 0.0 { super::UP } else { DOWN });
+    if s.menu.pointer.repeats(push, now) {
+        // The list moves under the pointer; at its end the choice moves on.
+        let (top, at) = (&mut s.menu.top[page], &mut s.menu.cursor[page]);
+        if push == Some(super::UP) {
+            (*top, *at) = (top.saturating_sub(1), at.saturating_sub(1));
+        } else {
+            (*top, *at) = ((*top + 1).min(count.saturating_sub(VISIBLE)), (*at + 1).min(count.saturating_sub(1)));
+        }
+        return true;
+    }
+
+    let Some(hit) = hit else {
+        s.menu.pointer.on = None;
+        return false;
+    };
+    if hit.part == 0 && hit.row == 0 {
+        s.menu.pointer.on = None;
+        let tab = (0..PAGE_NAMES.len()).find(|&i| tab_columns(i).contains(&hit.column));
+        return match tab {
+            Some(tab) if pulled && tab != page => {
+                leave_weapon_menu(s);
+                (s.menu.page, s.menu.note) = (tab, None);
+                true
+            }
+            _ => false,
+        };
+    }
+    let row = (hit.part == 1 && hit.row < VISIBLE).then(|| s.menu.top[page] + hit.row).filter(|&row| row < count);
+    let moved = row.is_some() && s.menu.pointer.on != Some(hit.row) && s.menu.cursor[page] != row.unwrap();
+    s.menu.pointer.on = row.map(|_| hit.row);
+    if let Some(row) = row.filter(|_| moved || pulled) {
+        s.menu.cursor[page] = row;
+    }
+    if row.is_none() || !pulled {
+        return moved;
+    }
+    if hit.slider && fov::drag(s, hit.column, true) {
+        s.menu.pointer.drag = true;
+        return true;
+    }
+    let switch = switches(s);
+    act_on(s, CONFIRM);
+    if switch && s.menu.edit.is_some() {
+        act_on(s, DOWN);
+        act_on(s, CONFIRM);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::menu::{Menu, VrRow, tests::menu_with_options, vr_current_idx};
+    use std::time::Duration;
+
+    fn on(part: usize, row: usize, column: f32) -> Option<MenuHit> {
+        Some(MenuHit { part, row, column, slider: false, next: None })
+    }
+
+    #[test]
+    fn the_pointer_chooses_and_the_trigger_presses() {
+        let mut s = menu_with_options();
+        s.menu = Menu { open: true, page: VR_PAGE, pointer: Pointer::opened(), ..Menu::default() };
+        let t0 = Instant::now();
+        let mut at = |s: &mut State, ms, hit, trigger, stick| step(s, hit, trigger, stick, t0 + Duration::from_millis(ms));
+        let still = [0.0; 2];
+        // The trigger was held as the menu opened: no press.
+        assert!(at(&mut s, 0, on(1, 3, 5.0), 1.0, still) && s.menu.cursor[VR_PAGE] == 3 && s.menu.edit.is_none());
+        assert!(!at(&mut s, 10, on(1, 3, 5.0), 0.0, still));
+        // The left stick may choose another row while the pointer rests.
+        act_on(&mut s, DOWN);
+        assert!(!at(&mut s, 20, on(1, 3, 5.0), 0.0, still) && s.menu.cursor[VR_PAGE] == 4);
+        // The right one moves the list under it.
+        s.menu.cursor[VR_PAGE] = 3;
+        assert!(at(&mut s, 30, on(1, 3, 5.0), 0.0, [0.0, -1.0]) && (s.menu.top[VR_PAGE], s.menu.cursor[VR_PAGE]) == (1, 4));
+        assert!(!at(&mut s, 40, on(1, 3, 5.0), 0.0, [0.0, -1.0]));
+        assert!(at(&mut s, 400, on(1, 3, 5.0), 0.0, [0.0, 1.0]) && (s.menu.top[VR_PAGE], s.menu.cursor[VR_PAGE]) == (0, 3));
+        assert!(!at(&mut s, 410, None, 0.0, still));
+        for _ in 0..200 {
+            at(&mut s, 420, None, 0.0, [0.0, -1.0]);
+            at(&mut s, 420, None, 0.0, still);
+        }
+        let count = rows(&s);
+        assert_eq!((s.menu.top[VR_PAGE], s.menu.cursor[VR_PAGE]), (count - VISIBLE, count - 1));
+        // Another tab, and nothing below the list.
+        let tab = tab_columns(VR_ADV_PAGE);
+        assert!(at(&mut s, 500, on(0, 0, tab.start + 1.0), 1.0, still) && s.menu.page == VR_ADV_PAGE);
+        assert!(!at(&mut s, 510, on(2, 1, 5.0), 0.0, still) && !at(&mut s, 520, on(2, 1, 5.0), 1.0, still));
+    }
+
+    #[test]
+    fn a_list_opens_and_its_arrows_choose() {
+        let mut s = menu_with_options();
+        s.menu = Menu { open: true, page: VR_PAGE, ..Menu::default() };
+        let t0 = Instant::now();
+        let row_of = |s: &mut State, want: fn(&VrRow) -> bool| {
+            let row = vr_rows_shown(s, VR_PAGE).iter().position(want).unwrap();
+            (s.menu.top[VR_PAGE], s.menu.cursor[VR_PAGE]) = (row, row);
+            vr_current_idx(s, vr_rows_shown(s, VR_PAGE)[row])
+        };
+        row_of(&mut s, |r| matches!(r, VrRow::AimDot));
+        assert!(switches(&s));
+        let was = row_of(&mut s, |r| matches!(r, VrRow::PhoneSize));
+        assert!(!switches(&s));
+        assert!(step(&mut s, on(1, 0, 5.0), 1.0, [0.0; 2], t0) && s.menu.edit == Some(was));
+        let arrow = |next| Some(MenuHit { next: Some(next), ..on(1, 0, 40.0).unwrap() });
+        // Slid there with the trigger still down: nothing.
+        assert!(!step(&mut s, arrow(true), 1.0, [0.0; 2], t0) && s.menu.edit == Some(was));
+        step(&mut s, arrow(true), 0.0, [0.0; 2], t0);
+        assert!(step(&mut s, arrow(true), 1.0, [0.0; 2], t0) && s.menu.edit == Some(was + 1));
+        assert!(!step(&mut s, arrow(true), 1.0, [0.0; 2], t0 + Duration::from_millis(100)));
+        assert!(step(&mut s, arrow(true), 1.0, [0.0; 2], t0 + Duration::from_millis(400)) && s.menu.edit == Some(was + 2));
+        step(&mut s, None, 0.0, [0.0; 2], t0);
+        assert!(step(&mut s, arrow(false), 1.0, [0.0; 2], t0) && s.menu.edit == Some(was + 1));
+    }
+}
