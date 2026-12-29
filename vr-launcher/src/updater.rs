@@ -7,8 +7,9 @@ use ring::digest;
 use serde::Deserialize;
 use ureq::http::Response;
 
+/// This fork's own releases: one of the project it comes from would replace what is different here.
 const LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/egaliTechnology/larp-vr/releases/latest";
+    "https://api.github.com/repos/ARVRgold/larp-vr/releases/latest";
 const KEROSENE_RELEASE_API: &str =
     "https://api.github.com/repos/ACDevkit/Kerosene/releases/latest";
 
@@ -57,19 +58,30 @@ pub fn is_update_available(installed: &str, latest: &str) -> bool {
     installed.split('+').next() != latest.split('+').next()
 }
 
-pub fn fetch_latest_release() -> Result<ReleaseInfo> {
-    let mut resp = ureq::get(LATEST_RELEASE_API)
+/// `None` when there is no release yet.
+pub fn fetch_latest_release() -> Result<Option<ReleaseInfo>> {
+    let response = ureq::get(LATEST_RELEASE_API)
         .header("User-Agent", "larp-vr-launcher/0.1")
         .header("Accept", "application/vnd.github+json")
-        .call()
-        .context("Failed to reach GitHub Releases API")?;
+        .call();
+    let Some(mut resp) = released(response).context("Failed to reach GitHub Releases API")? else {
+        return Ok(None);
+    };
 
     let gh: GhRelease = resp
         .body_mut()
         .read_json()
         .context("Failed to parse GitHub release JSON")?;
 
-    standalone_release(gh)
+    standalone_release(gh).map(Some)
+}
+
+/// GitHub answers 404 for the latest release of a project that has none.
+fn released<T>(response: Result<T, ureq::Error>) -> Result<Option<T>, ureq::Error> {
+    match response {
+        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        response => response.map(Some),
+    }
 }
 
 fn standalone_release(gh: GhRelease) -> Result<ReleaseInfo> {
@@ -563,6 +575,18 @@ mod tests {
         assert!(is_update_available("v0.9.33-beta", "v0.9.33"));
     }
 
+    #[test]
+    fn no_release_yet_is_no_error() {
+        assert_eq!(released(Ok(1)).unwrap(), Some(1));
+        assert_eq!(released::<i32>(Err(ureq::Error::StatusCode(404))).unwrap(), None);
+        assert!(released::<i32>(Err(ureq::Error::StatusCode(500))).is_err());
+    }
+    #[test]
+    fn a_release_of_this_fork_is_an_update() {
+        assert!(is_update_available("v0.9.44", "v0.9.44-gold.1"));
+        assert!(is_update_available("v0.9.44-gold.1", "v0.9.44-gold.2"));
+        assert!(!is_update_available("v0.9.44-gold.1", "v0.9.44-gold.1"));
+    }
     #[test]
     fn require_valid_digest_for_selected_zip() {
         for hash in [None, Some("sha256:ab"), Some("md5:abc"), Some(&SHA[7..])] {

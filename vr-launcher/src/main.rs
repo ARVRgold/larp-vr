@@ -493,7 +493,15 @@ fn trigger_update_check(
             }
             ui.set_kerosene_update_available(k_avail);
             match res {
-                Ok(info) => {
+                Ok(None) => {
+                    *latest_store.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    ui.set_latest_version("None yet".into());
+                    ui.set_release_notes("This version of LARP-VR has no release on GitHub yet. Your files stay as they are.".into());
+                    ui.set_update_available(false);
+                    ui.set_status_error(false);
+                    ui.set_status_text("No release yet. Your files stay as they are.".into());
+                }
+                Ok(Some(info)) => {
                     let avail = is_update_available(&installed_ver, &info.tag);
                     let size_mb = info.size_bytes as f64 / (1024.0 * 1024.0);
                     let header = format!(

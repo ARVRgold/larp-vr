@@ -451,12 +451,13 @@ export component MainWindow inherits Window {
                                     width: 134px;
                                     label: !root.has-larp-exe ? "Install Latest"
                                         : root.update-available ? ("Update to " + root.latest-version)
+                                        : root.latest-version == "None yet" ? "No release yet"
                                         : "Reinstall " + root.latest-version;
                                     fill: root.update-available || !root.has-larp-exe ? Theme.amber : Theme.accent-fill;
                                     hover-fill: root.update-available || !root.has-larp-exe ? Theme.amber-hover : Theme.accent-border;
                                     label-color: root.update-available || !root.has-larp-exe ? Theme.text-on-fill : Theme.accent;
                                     border: root.update-available || !root.has-larp-exe ? Theme.amber : Theme.accent-border;
-                                    enabled: !root.busy-updating && root.latest-version != "Checking..." && root.latest-version != "Offline";
+                                    enabled: !root.busy-updating && root.latest-version != "Checking..." && root.latest-version != "Offline" && root.latest-version != "None yet";
                                     clicked => { root.install-update(); }
                                 }
                             }

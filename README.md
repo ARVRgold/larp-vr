@@ -1,3 +1,59 @@
+# LARP-VR, ARVRgold's version
+
+A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu you can read in the headset, a tutorial for the controls, and hands, guns and watch that sit where they belong. Everything else is the work of the original project and the people in the [credits](#credits). The original is the one to use if you want releases and support.
+
+![The menu's Start and Learn pages](https://raw.githubusercontent.com/ARVRgold/larp-vr/pr-images/fork-menu.jpg)
+
+> **There is no release here yet, only the source.** It is based on LARP-VR v0.9.44, for Native Stereo and tested with a Quest 3 and an RTX 5070 Ti. The new menu, the tutorial and the gun grip have been tested with a simulated headset only.
+
+## What is different
+
+**Menu and controls**
+- **Start page:** the eight things you need most are large buttons at the top, all other settings follow below. Nothing is removed. Point at any setting to read what it does. An X closes the menu.
+- **Learn page:** what every button does, and a practice that shows one thing at a time while you play and goes on when you have done it.
+- **Laser pointer** on the menu, and both grips together stay out of the game while you open it.
+- **Quest button names** in the game's hints: LG and RG for the grips (*Buttons in the Game's Hints*).
+- *Phone:* **B Opens** takes the phone out with B, and the right stick moves on it. Off at first.
+- *D-pad button:* hold the right stick click and use the left stick. The thumbrest stays the default.
+- *Holsters:* draw the weapon at the hip or behind the shoulder with the right grip. Off at first.
+
+**Hands and body**
+- **Guns lie in the hand** the way the game's own animation holds them. *Gun Grip* brings back the earlier hold.
+- **Binoculars, knives and other tools** also sit as the game holds them.
+- **The wrist watch stays on the wrist**, with its dial and strap.
+- Hands meet the controllers for tall and short characters, the shirt stays in place when a hand comes near, elbows stay on their own side, clothes follow the body, and the player shows again after a scope or binoculars.
+
+**Picture and delay**, all off at first, Native Stereo only
+- *Parallel Drawing* uses more CPU cores for both eyes.
+- *Low Input Delay* reads head, hands and sticks later.
+- *Head Latency Compensation* draws for where your head will be.
+- *Late Head Warp* moves the finished picture to your newest head position, using its depth.
+- *View Tilt* leaves out sky you cannot see in the headset.
+
+**Start**
+- The stereo shader is compiled once, not at every start, and the headset shows how far the shaders are.
+
+The small fixes among these are also offered to the original project as pull requests.
+
+## Build it
+
+You need Rust, the Visual Studio Build Tools and the Windows SDK, and your own copy of the game.
+
+```powershell
+cargo build --release -p larp
+cargo build --release --manifest-path vr-launcher\Cargo.toml
+```
+
+Put both programs over an installed LARP-VR v0.9.44, and keep a copy of the files you replace. The launcher built from here looks for updates in this fork only, so it does not put the original back.
+
+## How it is made
+
+ARVRgold decides what changes and plays it in the headset. The code of the changes above is written by an AI, Claude in Claude Code. Licence: GPL-3.0-or-later, as the original.
+
+---
+
+*The original README follows.*
+
 # Six VR 0.9.8 — Standalone PCVR Mod
 
 A standalone PCVR (**OpenXR 1.0 + DirectX 12**) stereoscopic VR mod built on **[larp-vr (`egaliTechnology/larp-vr`)](https://github.com/egaliTechnology/larp-vr) v0.9.5**, which runs on **[VODKA (`skuza-oss/vodka` v0.7.3)](https://github.com/skuza-oss/vodka/releases/tag/v0.7.3)** / **[LC (`larp`)](https://github.com/LC/larp)** and was inspired by **[VIVR (`thenayr/vivr`)](https://github.com/thenayr/vivr)**.
