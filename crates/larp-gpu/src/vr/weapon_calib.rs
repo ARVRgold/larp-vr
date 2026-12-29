@@ -50,9 +50,23 @@ struct Table {
     saved_grips: HashMap<u32, Grip>,
     /// Models adjusted this session: their grip stays, the player set the values on it.
     edited: HashSet<u32>,
+    /// Things that are no guns: they sit where the title holds them, without the usual pitch.
+    tools: HashSet<u32>,
+    /// The file is from before that: its corrections of tools start from the pistol's place.
+    old_tools: bool,
 }
 
 impl Table {
+    /// What this model uses without a correction of its own.
+    fn usual(&self, id: u32) -> Calib {
+        if self.tools.contains(&id) { [0; FIELDS] } else { DEFAULT }
+    }
+    fn note_tool(&mut self, id: u32) {
+        if self.tools.insert(id) && self.old_tools && !self.edited.contains(&id) {
+            self.live.remove(&id);
+            self.saved.remove(&id);
+        }
+    }
     /// Calibrated models whose grip is known but not in the file yet.
     fn grips_unsaved(&self) -> bool {
         self.live.keys().any(|id| !self.session.contains(id) && self.grips.get(id) != self.saved_grips.get(id))
@@ -138,8 +152,15 @@ fn parse(text: &str) -> HashMap<u32, Calib> {
 /// ones started from the line between the controllers and would put the hand elsewhere.
 const SUPPORT_KEY: &str = "support_from_model";
 
+/// Marks a file whose corrections of things that are no guns start from where the title holds them.
+const TOOL_KEY: &str = "tools_from_title";
+
+fn marked(text: &str, key: &str) -> bool {
+    text.lines().any(|l| l.split_once('=').is_some_and(|(k, v)| k.trim() == key && v.trim() == "1"))
+}
+
 fn support_from_model(text: &str) -> bool {
-    text.lines().any(|l| l.split_once('=').is_some_and(|(k, v)| k.trim() == SUPPORT_KEY && v.trim() == "1"))
+    marked(text, SUPPORT_KEY)
 }
 
 /// Drops the support hand values of an older file.
@@ -159,7 +180,7 @@ fn format(map: &HashMap<u32, Calib>, grips: &HashMap<u32, Grip>) -> String {
          # model = weapon: forward up right (mm) pitch yaw roll (deg), support hand: the same six\n\
          # After @: the grip these values were set on. Leave it as it is.\n",
     );
-    text.push_str(&format!("{SUPPORT_KEY} = 1\n"));
+    text.push_str(&format!("{SUPPORT_KEY} = 1\n{TOOL_KEY} = 1\n"));
     for k in keys {
         let v = map[&k];
         let v: Vec<String> = v.iter().map(i16::to_string).collect();
@@ -184,6 +205,8 @@ fn with_table<R>(f: impl FnOnce(&mut Table) -> R) -> R {
             saved_grips: grips.clone(),
             grips,
             edited: HashSet::new(),
+            tools: HashSet::new(),
+            old_tools: !marked(&text, TOOL_KEY),
         }
     }))
 }
@@ -226,7 +249,12 @@ pub fn weapon_calib(id: u32) -> [i16; FIELDS] {
     if id == 0 {
         return [0; FIELDS];
     }
-    with_table(|t| t.live.get(&id).copied().unwrap_or(DEFAULT))
+    with_table(|t| t.live.get(&id).copied().unwrap_or_else(|| t.usual(id)))
+}
+
+/// Marks a model as no gun: binoculars, a knife, a bottle.
+pub fn note_tool(id: u32) {
+    with_table(|t| t.note_tool(id));
 }
 
 /// Whether the player calibrated this weapon model.
@@ -241,7 +269,7 @@ pub fn set_weapon_calib(id: u32, calib: [i16; FIELDS]) {
     }
     with_table(|t| {
         t.edited.insert(id);
-        if calib == DEFAULT {
+        if calib == t.usual(id) {
             t.live.remove(&id);
         } else {
             t.live.insert(id, calib);
@@ -327,6 +355,24 @@ mod tests {
         let text = format(&m, &grips);
         assert_eq!((parse(&text), parse_grips(&text)), (m, grips));
         assert!(parse_grips("1b06d571 = 1 2 3 4 5 6 @ 9 9 9 9\n0a0b0c0d = 1 2 3 4 5 6 @ 1 0\n").is_empty());
+    }
+
+    #[test]
+    fn a_tool_starts_from_the_titles_hold_and_loses_an_older_files_correction() {
+        let table = |text: &str| Table {
+            live: parse(text), saved: parse(text), session: HashSet::new(), grips: HashMap::new(), saved_grips: HashMap::new(),
+            edited: HashSet::new(), tools: HashSet::new(), old_tools: !marked(text, TOOL_KEY),
+        };
+        let old = "support_from_model = 1\n1b06d571 = 1 2 3 4 5 6\nfd95dbd2 = 0 0 -62 -11 0 0\n";
+        let mut t = table(old);
+        t.note_tool(0xfd95dbd2);
+        assert_eq!((t.usual(0xfd95dbd2), t.usual(0x1b06d571)), ([0; FIELDS], DEFAULT));
+        assert_eq!(t.live.keys().collect::<Vec<_>>(), [&0x1b06d571]);
+        assert_eq!(t.live, t.saved);
+        // Written by this version: the correction is the player's own.
+        let mut t = table(&format(&parse(old), &HashMap::new()));
+        t.note_tool(0xfd95dbd2);
+        assert_eq!(t.live.len(), 2);
     }
 
     #[test]
