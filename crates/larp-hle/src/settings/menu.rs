@@ -8,6 +8,7 @@
 mod fov;
 mod learn;
 pub(crate) use learn::practising;
+pub(crate) use pointer::trigger_spent;
 mod pointer;
 mod start;
 
@@ -1830,7 +1831,10 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             show(s);
         }
     } else if pointer::poll(s, now) {
-        show(s);
+        // What was pressed may have closed the menu.
+        if s.menu.open {
+            show(s);
+        }
     } else if s.menu.weapon_menu.is_some() && s.menu.weapon_seen != larp_gpu::vr::current_weapon() {
         show(s);
     } else if fov::mouse(s) || s.menu.limiter_seen != advisor::generation() {

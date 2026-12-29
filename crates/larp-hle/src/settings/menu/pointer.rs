@@ -1,6 +1,7 @@
 //! The right controller on the menu in the headset: the row it points at is chosen, the trigger
 //! presses it, the right stick scrolls.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use larp_gpu::overlay::MenuHit;
@@ -13,6 +14,18 @@ use super::{
 const PULL: f32 = 0.6;
 const LET_GO: f32 = 0.35;
 const PUSH: f32 = 0.5;
+
+/// The trigger was pulled in the menu and is not let go of yet.
+static SPENT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the right trigger still belongs to the menu, also when its press closed that: the
+/// weapon in the hand is not to go off.
+pub(crate) fn trigger_spent(trigger: f32) -> bool {
+    if trigger < 0.1 {
+        SPENT.store(false, Ordering::Relaxed);
+    }
+    SPENT.load(Ordering::Relaxed)
+}
 
 #[derive(Default)]
 pub(super) struct Pointer {
@@ -110,6 +123,9 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
     let down = trigger > if s.menu.pointer.down { LET_GO } else { PULL };
     let was = std::mem::replace(&mut s.menu.pointer.down, down);
     let pulled = down && !was;
+    if pulled {
+        SPENT.store(true, Ordering::Relaxed);
+    }
     let page = s.menu.page;
 
     if s.menu.pointer.drag {
@@ -270,6 +286,8 @@ mod tests {
         assert!(at(&mut s, 540, on(0, 0, f32::from(CLOSE_AT) + 1.0), 0.0, still) && s.menu.open);
         at(&mut s, 550, on(0, 0, f32::from(CLOSE_AT) + 1.0), 1.0, still);
         assert!(!s.menu.open && s.menu.edit.is_none());
+        // Until the trigger is let go of it does not shoot.
+        assert!(trigger_spent(1.0) && trigger_spent(0.4) && !trigger_spent(0.0) && !trigger_spent(1.0));
     }
 
     #[test]

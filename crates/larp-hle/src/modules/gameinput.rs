@@ -34,6 +34,7 @@ use crate::{HleExport, HleModule};
 mod fists;
 mod feedback;
 mod haptics;
+mod grips;
 mod holster;
 mod idle;
 pub(crate) mod menumouse;
@@ -3023,7 +3024,10 @@ mod host {
     }
 
     /// Converts OpenXR VR controller sticks, triggers, grips, and buttons into a `PadState`.
-    pub(super) fn vr_controller_pad(vr: larp_gpu::vr::VrControllerState) -> Option<PadState> {
+    pub(super) fn vr_controller_pad(mut vr: larp_gpu::vr::VrControllerState) -> Option<PadState> {
+        if crate::settings::trigger_spent(vr.right_trigger) {
+            vr.right_trigger = 0.0;
+        }
         static MENU_X: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !vr.active {
             MENU_X.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -3064,8 +3068,11 @@ mod host {
         }
         static HOLSTER: std::sync::Mutex<super::holster::Holster> = std::sync::Mutex::new(super::holster::Holster::new());
         let at_holster = larp_gpu::vr::holsters() != 0 && larp_gpu::vr::holster_reached() && !phone_out && !both_grips && super::on_foot_in_world();
-        let (right_grip, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(vr.right_grip, at_holster, std::time::Instant::now());
-        if vr.left_grip || vr.left_bumper || draw {
+        static GRIPS: std::sync::Mutex<super::grips::Grips> = std::sync::Mutex::new(super::grips::Grips::new());
+        let now = std::time::Instant::now();
+        let [left_grip, right_grip] = GRIPS.lock().unwrap_or_else(|e| e.into_inner()).step([vr.left_grip, vr.right_grip], vr.a || vr.x || vr.y || (vr.b && crate::settings::practising()), now);
+        let (right_grip, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(right_grip, at_holster, now);
+        if left_grip || vr.left_bumper || draw {
             buttons |= LEFT_SHOULDER;
         }
         if right_grip || vr.right_bumper {
