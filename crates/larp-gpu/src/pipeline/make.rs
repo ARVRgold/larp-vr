@@ -2457,8 +2457,10 @@ fn progress(baseline: ProgressCounts) {
         let mut shown = None;
         let mut window = ProgressWindow::new(baseline);
         let mut stall = StallWatch::default();
+        let mut in_world = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
+            in_world |= crate::draw::world_drawn_for().is_some();
             let waiting = WAITING.load(Ordering::Relaxed);
             let finished = FINISHED.load(Ordering::Relaxed);
             let made = finished.saturating_sub(batch_from);
@@ -2505,10 +2507,13 @@ fn progress(baseline: ProgressCounts) {
             } else {
                 None
             };
-            let state = (text, made, of, pressure);
+            // The headset's is large: not for the odd batch in play, nor over a pause menu or a
+            // cutscene while the startup's last pipelines are made.
+            let headset = crate::vr::active() && (hold && !in_world || at_phases);
+            let state = (text, made, of, pressure, headset);
             if visible && shown != Some(state) {
                 shown = Some(state);
-                crate::overlay::show_at_top(progress_panel(text, made, of, pressure));
+                crate::overlay::show_at_top(progress_panel(text, made, of, pressure), headset);
             } else if !visible && shown.take().is_some() {
                 crate::overlay::hide_top();
             }
