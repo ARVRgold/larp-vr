@@ -618,7 +618,7 @@ fn regular_preferences(app: &Path) -> HashMap<String, String> {
     }
     if env.get("regular_preferences_parked").is_some_and(|s| s == "1") {
         // Only the regular renderer understands Off and Idle Right Stick.
-        if let Some(value) = env.get("dpad_mod").filter(|v| matches!(v.as_str(), "3" | "4")) {
+        if let Some(value) = env.get("dpad_mod").filter(|v| matches!(v.as_str(), "3" | "4" | "5")) {
             vr.insert("dpad_mod".into(), value.clone());
         }
         for key in ["rt_per_eye", "reconstruction_framework", "framegen_backend",
@@ -1086,7 +1086,7 @@ impl LauncherConfig {
         for ((key, _, max), value) in HANDLING.into_iter().zip(self.handling) {
             vr_updates.push((key, value.clamp(0, max).to_string()));
         }
-        if restore_alternate && matches!(dpad.as_str(), "3" | "4") { vr_updates.push(("dpad_mod", dpad.clone())); }
+        if restore_alternate && matches!(dpad.as_str(), "3" | "4" | "5") { vr_updates.push(("dpad_mod", dpad.clone())); }
         if restore_alternate {
             vr_updates.extend([
                 ("aer_motion_recovery", saved_flag("aer_motion_recovery")),

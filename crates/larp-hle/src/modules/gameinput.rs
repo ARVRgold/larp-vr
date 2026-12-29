@@ -510,7 +510,7 @@ fn alert_key_waits_for_the_settings_menu() {
 }
 
 /// The title in play, without its menus or map.
-fn in_play() -> bool {
+pub(crate) fn in_play() -> bool {
     crate::mouselook::menu_or_paused().is_none() && !crate::mouselook::map_active() && crate::vehicle::in_world()
 }
 
@@ -3038,10 +3038,16 @@ mod host {
         static PHONE: std::sync::Mutex<super::phone::PhoneKeys> = std::sync::Mutex::new(super::phone::PhoneKeys::new());
         let mut phone = PHONE.lock().unwrap_or_else(|e| e.into_inner());
         let phone_out = crate::arm_ik::phone_out();
+        // Both grips and B leave out a step of the controls practice.
+        static PRACTICE_B: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let skips = super::menu_x_consumed(vr.b, both_grips && crate::settings::practising(),
+            PRACTICE_B.load(std::sync::atomic::Ordering::Relaxed));
+        PRACTICE_B.store(skips, std::sync::atomic::Ordering::Relaxed);
+        let b = vr.b && !skips;
         if larp_gpu::vr::phone_controls() == 2 {
-            let free = vr.b && !phone_out && !both_grips && !thumbrest_mod && larp_gpu::vr::current_weapon() == 0 && super::on_foot_in_world();
-            buttons |= phone.button(vr.b, free, std::time::Instant::now());
-        } else if vr.b {
+            let free = b && !phone_out && !both_grips && !thumbrest_mod && larp_gpu::vr::current_weapon() == 0 && super::on_foot_in_world();
+            buttons |= phone.button(b, free, std::time::Instant::now());
+        } else if b {
             buttons |= B;
         }
         let fist_mode = larp_gpu::vr::unarmed_fist_mode();

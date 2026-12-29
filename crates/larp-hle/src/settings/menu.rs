@@ -6,7 +6,10 @@
 //! can delay handoff only briefly. Drawn by `larp_gpu::overlay`.
 
 mod fov;
+mod learn;
+pub(crate) use learn::practising;
 mod pointer;
+mod start;
 
 use std::time::{Duration, Instant};
 
@@ -58,7 +61,7 @@ const LABEL_AT: u16 = 2;
 const VALUE_AT: u16 = 34;
 const WHEN_AT: u16 = 60;
 /// Rows of the selected option's description.
-const ABOUT_ROWS: usize = 2;
+const ABOUT_ROWS: usize = 3;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
@@ -68,8 +71,27 @@ const UNTESTED_PAGE: usize = 2;
 const CONTROLS_PAGE: usize = 3;
 const VR_PAGE: usize = 4;
 const VR_ADV_PAGE: usize = 5;
-const PAGE_COUNT: usize = 6;
-const PAGE_NAMES: [&str; PAGE_COUNT] = ["Picture", "HDR & FX", "Untested", "Controls", "VR", "VR Adv"];
+/// The headset's own pages: the first one shown there, and what every button does.
+const START_PAGE: usize = 6;
+const LEARN_PAGE: usize = 7;
+const PAGE_COUNT: usize = 8;
+const PAGE_NAMES: [&str; PAGE_COUNT] = ["Picture", "HDR & FX", "Untested", "Controls", "VR", "VR Adv", "Start", "Learn"];
+
+/// The pages in the order of their tabs.
+fn tabs() -> &'static [usize] {
+    if larp_gpu::vr::active() {
+        &[START_PAGE, LEARN_PAGE, VR_PAGE, VR_ADV_PAGE, PICTURE_PAGE, HDR_FX_PAGE, CONTROLS_PAGE, UNTESTED_PAGE]
+    } else {
+        &[PICTURE_PAGE, HDR_FX_PAGE, UNTESTED_PAGE, CONTROLS_PAGE, VR_PAGE, VR_ADV_PAGE]
+    }
+}
+
+/// The page `step` tabs further (from the last to the first).
+fn turn_page(s: &mut State, step: isize) {
+    let tabs = tabs();
+    let at = tabs.iter().position(|&page| page == s.menu.page).unwrap_or(0) as isize;
+    s.menu.page = tabs[(at + step).rem_euclid(tabs.len() as isize) as usize];
+}
 
 const VR_VFOV_CLAMP_STEPS: &[u32] = &[105, 100, 95, 90, 85, 80, 75, 70, 65, 0];
 const VR_SCALE_STEPS: &[f32] = &[0.50, 0.75, 0.85, 1.00, 1.15, 1.25, 1.50, 2.00];
@@ -437,6 +459,7 @@ fn open_weapon_menu(s: &mut State) {
     s.menu.weapon_menu = Some((s.menu.cursor[VR_PAGE], s.menu.top[VR_PAGE]));
     s.menu.cursor[VR_PAGE] = 0;
     s.menu.top[VR_PAGE] = 0;
+    s.menu.weapon_from_start = false;
 }
 
 /// Leaves the submenu, back on the VR page's row that opened it. A value still being
@@ -1340,46 +1363,39 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
 
 fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
     match r {
-        VrRow::FirstPerson if larp_gpu::vr::vivr::launched() => ("Camera Perspective", "First Person switches to standard arms. VIVR First Person restores VIVR camera and arms. Allow a few seconds."),
-        VrRow::FirstPerson => ("Camera Perspective", "Toggle First Person and Third Person live (or press F7)."),
-        VrRow::DisplayMode => ("VR Display Mode", "VR (Head Tracked) is default, or choose a room-fixed 3D Screen (Small/Med/Large/IMAX)."),
-        VrRow::ConsoleProfile => ("Console Profile", "Switch between Xbox Series X, Xbox Series S (lighter LODs for higher FPS), and PS5 Pro (VR-Tuned: higher textures/water/hair/shadows without heavy RR/RT/BVH)."),
-        VrRow::Resolution => ("Resolution", "How sharp the picture is, per eye. Larger is sharper and costs some frame rate and video memory. Takes effect the next time you launch the game."),
-        VrRow::StereoMode if larp_gpu::vr::stereo_mode() == DUAL_PASS_MODE =>
-            ("Stereo Projection", "Dual Pass renders both eyes from one game update. Hybrid inserts intermediate pairs between complete stereo frames."),
-        VrRow::NativeOutput => ("Native Output", "Hybrid or DLSS FG with per-eye motion. DLSS FG 3x and 4x require MFG support."),
-        VrRow::StereoMode if larp_gpu::vr::alternate_selected() => ("Stereo Projection", if larp_gpu::vr::framegen::alternate_hybrid() {
-            "Hybrid combines same-eye motion, depth and optical flow."
-        } else {
-            "DLSS Frame Generation uses separate motion, depth and history for each eye."
-        }),
-        VrRow::StereoModeAdv => ("Legacy / Advanced Stereo", "Older or experimental projection modes (Depth 3D, Synced, AER + Reconstruction, Kestrel, Nonlinear). Select None to return to the main VR mode."),
-        VrRow::StereoMode => ("Stereo Projection", "Primary VR projection modes (Alternate AER, Native Stereo, Darner Native, Mono). Legacy/experimental modes are in VR Adv."),
-        VrRow::AlternateOutput => ("AER Output", "Per eye, 2x fills the missing view and 4x adds an intermediate stereo pair. DLSS FG 4x requires MFG support."),
-        VrRow::AerCabinSr => ("DLSS cabin motion", "Correct nearby cockpit motion in DLSS Super Resolution for AFW and OSR. Independent of OSR cabin correction."),
-        VrRow::AerMotionRecovery => ("AER motion recovery", "Recover rejected DLSS motion when nearby pixels agree across both frames. The cabin correction stays independent."),
-        VrRow::ReconstructionFramework => ("Reconstruction Framework", "Switch between AFW and OSR during play. Reconstruction history warms up again. FrameGen settings stay the same."),
-        VrRow::NonlinearOuter => ("Nonlinear Outer Density", "Restart from launcher. Lower resolution outside the fovea box. Mild (3/4) uses the custom lighting shader; Strong (1/2) & Extreme (1/4) save more pixels."),
-        VrRow::NonlinearGrid => ("Nonlinear Grid Layout", "Restart from launcher. Columns warps X only (faster). 2D Grid warps X and Y (9-tile broadcast)."),
-        VrRow::NonlinearGaze => ("Nonlinear Gaze Tracking", "Restart from launcher. Shifts the high-res fovea band toward OpenXR eye gaze (up to +/-1/8 screen)."),
-        VrRow::OfxrMode => ("Frame Gen / OFXR", "Select frame generation or reprojection for Depth 3D, Synced Stereo and Mono. With a DLSS-FG choice, Depth 3D and Mono generate 2x at FPS Lock 1/2 and 3x at 1/3."),
-        VrRow::HairSync => ("Hair Synchronization", "Capture hair color data earlier to reduce color flashes. Applies to new uploads immediately. Does not change hair position."),
-        VrRow::AdaptiveCrowd => ("Adaptive Crowd & Traffic", "When Adaptive LOD is not enough, thin out new pedestrians and vehicles in small steps, and bring them back slowly once the real frame rate holds."),
-        VrRow::AdaptiveLod => ("Adaptive LOD", "Adjust grass and small objects to sustain the real frame rate. Uses the headset refresh and FPS divider. Manual graphics overrides win."),
-        VrRow::NativeDeferLists => ("Parallel Drawing", "Native Stereo only. Spreads the work of preparing both eyes over more CPU threads. Best with all CPU cores chosen in the launcher. Does not change the picture. Restart to apply."),
-        VrRow::PacingTrace => ("Pacing diagnostics", "Log OpenXR timing, VR CPU work and OFA submission times."),
-        VrRow::LateTick => ("Low Input Delay", "Native Stereo only. Reads your head, hands and sticks just before each picture needs them instead of a frame early. Does not change the picture."),
-        VrRow::HudFollow => ("HUD follow", "Move the separate gameplay UI as you turn. Lazy follows large turns smoothly. Room uses the recentered direction."),
-        VrRow::CameraPrediction => ("Camera Motion Prediction", "Experimental. Predict game camera movement for Hybrid and PureDark AFW with or without DLSS FG. Disable if you notice edge shimmer."),
-        VrRow::HeadLead => ("Head Latency Compensation", "Experimental. Native Stereo only. Draws each picture for where your head will be when the headset shows it, so its edge keeps up with fast turns. Try Half if the view overshoots when you stop."),
-        VrRow::LateWarp => ("Late Head Warp", "Native Stereo with DLSS only. Moves each picture to where your head is just before the headset shows it, so leaning and walking around keep up with you. Fills the edge that a fast turn uncovers."),
-        VrRow::ViewTilt => ("View Tilt", "Native Stereo only. Headsets show more ground than sky, but the title draws as much of both. This leaves out the sky that you cannot see: faster at the same sharpness, or room for a higher resolution. Restart to apply."),
-        VrRow::AfwNear => ("Disable AFW up close", "PureDark AFW and Kestrel Hybrid. Inside this distance each eye shows its own last real image, turned with the head, instead of a reconstruction. Removes halos and trails around hands and close objects but may add judder to them."),
-        VrRow::AfwNearVeh => ("Disable AFW in Vehicle", "PureDark AFW cockpit-only bypass (1.35 m) while driving. Keeps car interior and mirrors on the real eye without affecting on-foot."),
-        VrRow::HybridFill => ("Hybrid edge fill (experimental)", "Native AFW fallback only. Look for background at stereo edges using both eyes. PureDark output is unchanged."),
-        VrRow::HybridReflect => ("Mirror & reflection fix", "PureDark AFW and Kestrel Hybrid. Keeps mirrors, windshields, reflections, and highlights from jumping sideways in the reconstructed eye by matching them to that eye's own last view. Debug tints fixed pixels magenta and unmatched pixels cyan."),
-        VrRow::HybridDebug => ("Kestrel debug view", "Diagnosis of halos in Kestrel Hybrid. No reconstruction: both eyes show the newest real view (flat, no 3D); a halo that stays comes from the upscaler or the game, not Kestrel. Color paths: red/blue = fringe/hole stretched from the side, magenta/cyan = fringe/hole from this eye's own last frame, green = far smooth shift, yellow = close-range own-eye bypass; untinted = direct projection."),
-        VrRow::WeaponCalibration => ("Weapon Calibration", "Adjust how each weapon sits in your right hand. Hold the weapon, then open this menu. Every weapon model keeps its own values."),
+        VrRow::FirstPerson if larp_gpu::vr::vivr::launched() => ("Camera Perspective", "First Person uses this mod's camera and arms, VIVR First Person those of VIVR. Allow a few seconds for the change."),
+        VrRow::FirstPerson => ("Camera Perspective", "First person shows the world through the character's eyes, with your own hands. Third person shows the character from behind. F7 on the keyboard does the same."),
+        VrRow::DisplayMode => ("VR Display Mode", "VR puts you inside the world. The 3D Screen choices show the game on a screen in front of you instead, from small to cinema size, which is calmer if VR makes you feel unwell."),
+        VrRow::ConsoleProfile => ("Console Profile", "Which console the game thinks it runs on. Series X is the usual look. Series S draws simpler things in the distance and is faster. PS5 Pro is tuned for VR: finer textures, water, hair and shadows without the heavy ray tracing."),
+        VrRow::Resolution => ("Resolution", "How sharp the picture is, per eye. Larger is sharper and costs some frame rate and video memory."),
+        VrRow::NativeOutput => ("Native Output", "Adds pictures in between for smoother motion: 1x adds none, 2x to 4x show that many for each one drawn. Hybrid makes them from both eyes' movement and depth. DLSS FG uses NVIDIA's frame generation; 3x and 4x need a card with Multi Frame Generation."),
+        VrRow::StereoModeAdv => ("Legacy / Advanced Stereo", "Older and experimental ways of making the 3D picture, such as Depth 3D, Synced and Kestrel. Choose None to go back to the main modes."),
+        VrRow::StereoMode => ("Stereo Projection", "How the 3D picture is made. Native Stereo draws both eyes for every picture. Alternate AER draws the eyes in turn, which asks less of the PC. Mono shows both eyes the same flat picture. Older modes are in VR Adv, under Legacy / Advanced Stereo."),
+        VrRow::AlternateOutput => ("AER Output", "Smoother motion for each eye: 2x fills in the eye that was not drawn, 4x also adds a picture for both eyes in between. DLSS FG 4x needs a card with Multi Frame Generation."),
+        VrRow::AerCabinSr => ("DLSS cabin motion", "Keeps the inside of the car steady while you drive, in the AFW and OSR modes with DLSS. Works apart from OSR's own cabin correction."),
+        VrRow::AerMotionRecovery => ("AER motion recovery", "Keeps patches sharp that DLSS would otherwise start anew, where the pixels around them agree about how they moved."),
+        VrRow::ReconstructionFramework => ("Reconstruction Framework", "Two ways of making the picture for the eye that was not drawn. If you see halos or wobbling, try the other one: you can switch while you play. The first moments after it look rougher."),
+        VrRow::NonlinearOuter => ("Nonlinear Outer Density", "How coarse the picture gets away from the middle of the view. Mild keeps the most detail, Strong and Extreme save more work. Applies when you start from the launcher."),
+        VrRow::NonlinearGrid => ("Nonlinear Grid Layout", "Where the picture gets coarser: Columns only to the left and right (faster), 2D Grid also above and below. Applies when you start from the launcher."),
+        VrRow::NonlinearGaze => ("Nonlinear Gaze Tracking", "Moves the sharp area to where you look. Needs a headset with eye tracking. Applies when you start from the launcher."),
+        VrRow::OfxrMode => ("Frame Gen / OFXR", "What fills the time between two pictures in Depth 3D, Synced Stereo and Mono. The DLSS-FG choices make new pictures: 2x at FPS Lock 1/2, 3x at 1/3. ATW Only just turns the last picture with your head."),
+        VrRow::HairSync => ("Hair Synchronization", "Reads the colour of hair earlier, so that it flashes less. It does not move the hair."),
+        VrRow::AdaptiveCrowd => ("Adaptive Crowd & Traffic", "While the frame rate is too low and Adaptive LOD is not enough, fewer new people and cars appear. They come back slowly once the frame rate holds."),
+        VrRow::AdaptiveLod => ("Adaptive LOD", "Draws less grass and fewer small objects while the frame rate is too low for your headset, and brings them back when it holds. Graphics settings you fixed yourself stay as they are."),
+        VrRow::NativeDeferLists => ("Parallel Drawing", "Native Stereo only. Spreads the work of preparing both eyes over more of the processor. Best with all CPU cores chosen in the launcher. Does not change the picture."),
+        VrRow::PacingTrace => ("Pacing diagnostics", "Writes timing details to the log, for finding out why something stutters. Leave it off for playing."),
+        VrRow::LateTick => ("Low Input Delay", "Native Stereo only. Reads your head, hands and sticks just before each picture needs them instead of a frame early, so the game answers sooner. Does not change the picture."),
+        VrRow::HudFollow => ("HUD follow", "How the map and messages move when you turn your head. Head: they stay in front of you. Lazy: they follow large turns smoothly. Room: they stay where you recentered."),
+        VrRow::CameraPrediction => ("Camera Motion Prediction", "Experimental. Guesses how the game's camera moves next, for Hybrid and PureDark AFW. Turn it off if you notice edges shimmer."),
+        VrRow::HeadLead => ("Head Latency Compensation", "Experimental, Native Stereo only. Draws each picture for where your head will be when you see it, so that the edge of the view keeps up with fast turns. Try Half if the view overshoots when you stop."),
+        VrRow::LateWarp => ("Late Head Warp", "Native Stereo with DLSS only. Moves each picture to where your head is just before you see it, so that leaning and walking around keep up with you. Fills the edge that a fast turn uncovers."),
+        VrRow::ViewTilt => ("View Tilt", "Native Stereo only. Headsets show more ground than sky, but the game draws as much of both. This leaves out the sky that you cannot see, which saves some work and video memory at the same sharpness."),
+        VrRow::AfwNear => ("Disable AFW up close", "PureDark AFW and Kestrel Hybrid. Things nearer than this come from each eye's own last picture. Removes halos and trails around hands and close objects, but may make them judder."),
+        VrRow::AfwNearVeh => ("Disable AFW in Vehicle", "PureDark AFW. The same inside vehicles only, up to 1.35 m: the cabin and mirrors come from each eye's own picture. On foot nothing changes."),
+        VrRow::HybridFill => ("Hybrid edge fill (experimental)", "Experimental. Looks in both eyes for the background that appears at the edges of near things. PureDark's own AFW is not changed."),
+        VrRow::HybridReflect => ("Mirror & reflection fix", "PureDark AFW and Kestrel Hybrid. Keeps mirrors, windshields and reflections from jumping sideways in the eye that was not drawn. Debug tints what was fixed magenta and what was not cyan."),
+        VrRow::HybridDebug => ("Kestrel debug view", "For finding halos in Kestrel Hybrid. No reconstruction: both eyes show the same flat picture; a halo that stays is not Kestrel's. Color paths: red/blue filled from the side, magenta/cyan from this eye's last picture, green far, yellow near."),
+        VrRow::WeaponCalibration => ("Weapon Calibration", "Moves and turns a weapon in your right hand until it sits right. Hold the weapon, then open this. Every weapon keeps its own values."),
         VrRow::VirtualStock => ("Virtual Stock", "Steadies the aim while you hold a weapon with both hands. Higher is steadier; fast turns stay direct."),
         VrRow::ManualReload => ("Manual Reload", "The right stick's click drops the magazine or opens the cylinder. Take a new load at your belt with the left trigger and push it in. With an empty chamber draw the slide, or click again; a click closes a revolver's cylinder. Shotguns take shells one by one; from empty, work the pump or click."),
         VrRow::WeaponFingers => ("Weapon Hand Poses", "Fingers close around each weapon, its foregrip, magazine and slide."),
@@ -1395,7 +1411,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::WeaponRecoil => ("Weapon Recoil", "Each shot throws the weapon up and back in your hands. Held with both it stays steadier."),
         VrRow::ShotgunPump => ("Shotgun Pump", "By hand: after each shot pull the fore-end back and push it ahead with the left hand, or click the right stick."),
         VrRow::WeaponSync => ("Weapon Sync", "Newest keeps the weapon still in your hand while you walk. If it shakes, try the other."),
-        VrRow::BodyModel => ("Body Model", "Shoulders, elbows and forearms that hang on your chest, and a torso that leans and squats under the headset with the feet on the ground."),
+        VrRow::BodyModel => ("Body Model", "New Arms: shoulders, elbows and forearms that move like your own. New Arms + Body: also a body that leans and squats with you, with its feet on the ground. Old Arms are the earlier ones."),
         VrRow::TwoHandGrab => ("Two-Hand Grip", "Left Trigger: bring the left hand to the weapon and hold its trigger; the hand locks to the weapon until you let go. Automatic: being near is enough."),
         VrRow::WeaponForward => ("Forward / Back", "Moves the weapon along your forearm (+ = away from the wrist). It moves live while you choose."),
         VrRow::WeaponUp => ("Up / Down", "Moves the weapon up or down relative to your hand (+ = up)."),
@@ -1411,46 +1427,46 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::SupportRoll => ("Left Hand: Roll", "Rolls the left hand around the barrel, to bring the palm under the weapon (+ = clockwise seen from behind)."),
         VrRow::WeaponReset => ("Reset", "Returns this weapon and the left hand on it to the default grip. Use Save to keep it that way."),
         VrRow::WeaponSave => ("Save", "Writes weapon_calibration.ini beside larp.exe; it loads when the game starts. To share it, others copy the file into their own mod folder."),
-        VrRow::WristPitch => ("Wrist Pitch", "Adjust both hands relative to the OpenXR pointing pose. Negative tilts down, positive tilts up. Only affects skeletal IK and its visible attachments."),
-        VrRow::TrackedHands => ("6DoF Motion Controls", "On: larp-vr's arms (First Person, both arms on foot; Third Person pauses tracking). External mod: a body mod in mods moves the body, arms, guns in the hands and hand aim (larp-vr's arm IK and Motion Controls off)."),
-        VrRow::FgBackend => ("Frame Generation", "Generates intermediate frames after stereo reconstruction."),
-        VrRow::OfaResolution if larp_gpu::vr::stereo_mode() == ALTERNATE_AER_INDEX as u32 => ("Hybrid Resolution", "Sets optical flow resolution. Both eyes keep their full output size."),
-        VrRow::OfaResolution => ("OFA Resolution", "Optical flow uses the Medium preset."),
+        VrRow::WristPitch => ("Wrist Pitch", "Tilts both hands up or down until they match how you hold the controllers. Negative is down, positive is up. Aiming does not change."),
+        VrRow::TrackedHands => ("6DoF Motion Controls", "On: your arms follow the controllers in first person on foot. External mod: a body mod in the mods folder moves body, arms and guns instead."),
+        VrRow::FgBackend => ("Frame Generation", "What makes the pictures in between: OFA measures how the picture moves, DLSS FrameGen is NVIDIA's frame generation."),
+        VrRow::OfaResolution if larp_gpu::vr::stereo_mode() == ALTERNATE_AER_INDEX as u32 => ("Hybrid Resolution", "How finely movement is measured for the pictures in between. 50% is more exact, 25% asks less of the card. Both eyes keep their full size."),
+        VrRow::OfaResolution => ("OFA Resolution", "How finely movement is measured for the pictures in between. 50% is more exact, 25% asks less of the card."),
         VrRow::FgHalfLock if larp_gpu::vr::stereo_mode() == 5 => ("Multiplier", if larp_gpu::vr::framegen::backend() == 0 {
             "DLSS supports 2x. The 3x option requires an RTX 50 series GPU."
         } else {
             "2x, 3x and 4x add one, two or three frames per rendered frame."
         }),
-        VrRow::FgHalfLock => ("DLSS Framegen", "Sets the DLSS Frame Generation multiplier and locks real game pacing to the headset's live refresh: 2x (1/2 refresh) or 3x (1/3 refresh, e.g. 24 fps @ 72 Hz, 30 @ 90, 40 @ 120; requires RTX 50 for 3x)."),
-        VrRow::FoveatedDlss => ("CheekyFoveated DLSS", "Runs NGX DLSS/DLAA only on the eye-tracked/center fovea subrect for large GPU savings."),
-        VrRow::CheekyPeriphDlaa => ("Cheeky Peripheral DLAA", "Runs a 1/2-scale DLAA pass outside the Cheeky fovea box (uses ~400-600 MB extra VRAM). Off uses zero-VRAM Karis AA."),
-        VrRow::DlssNr => ("Cheeky DLSS-NR", "Optional NGX Neural Rendering sharpening/denoising pass inside the fovea."),
-        VrRow::DlssNrStyle => ("DLSS-NR Style", "Selects DLSS 5 Neural Rendering style profile (Style A = 0, Style B = 1, Style C = 2). Applies live."),
-        VrRow::Vrs => ("VR Variable Rate Shading", "D3D12 Tier 2 radial eye-tracked foveated shading rate on color passes."),
-        VrRow::RayTracing => ("VR Ray Tracing", "Live RT toggle (Off uses an empty TLAS and skips BVH builds for max FPS with zero stale textures)."),
-        VrRow::RtPerEye => ("FIX RT GI and Reflection flickering", "Pros: Eliminates RT GI and reflection flickering in VR via separate per-eye histories (default ON). Cons: Uses ~0.4-1.5 GB extra VRAM + slight GPU cost; turn off on 8-12 GB GPUs. Restart to apply."),
-        VrRow::AsymAer => ("Asymmetric AER", "Cants each eye to match your headset's asymmetric FOV (~15% less wasted pixels = sharper image, zero extra VRAM, compatible with RT fix). Applies live."),
-        VrRow::RtHistoryFix => ("RT Stereo History Fix", "Restart to apply. True Stereo (AER / Synced) only. Shortens RT denoiser history to cut cross-eye ghosting while keeping GI shadows stable."),
-        VrRow::RtReflHistory => ("RT Reflection History", "Restart to apply. Frames the RT reflection denoiser accumulates (4 frames = clean water + reduced ghosting; 1 = no accumulation)."),
-        VrRow::TimeOfDay => ("Time of Day", "Instantly jumps the title's world clock to Morning, Afternoon, Evening (sunset), or Night."),
-        VrRow::PerfOverlay => ("Performance Overlay (F9)", "Shows FPS, post-FG FPS, ET-FOV status, and frame times directly inside VR."),
-        VrRow::MenuScreen => ("Menu & Cutscene Screen", "Height of the floating screen for the title's menus and cutscenes. Smaller = farther and smaller; 'Follow Game FOV' is the old behaviour, which first shows the menu at the 95 deg gameplay FOV."),
-        VrRow::Fov => ("FOV", "Controls VR camera FOV (horizontal FOV auto-matches 1:1; 95 deg fills headset, lower = sharper)."),
-        VrRow::AimHud3d => ("3D Aim HUD", "Place the HUD at target depth while aiming with LT on foot or using Vehicle Head Aim. AFW / OSR only."),
-        VrRow::VehicleHeadAim => ("Vehicle Head Aim", "Gamepad only. Aim with your head when the three-bar vehicle reticle is visible. Hide the weapon to return to free look."),
-        VrRow::AimEye => ("Aiming Eye", "Depth 3D, first person: while you hold LT to aim, this eye sees the game's own camera so iron sights and red dots line up with the target (like aiming with your dominant eye)."),
-        VrRow::HandMarkers => ("VR Hand Markers", "Shows a small sphere at each tracked controller and a short pointer on the right hand, so you can see where your hands are."),
-        VrRow::MotionControls => ("Controller Aim (LT)", "Hold LT and point your right VR controller to aim: about 0.1 s after LT the gun turns to where the controller points and keeps following it."),
-        VrRow::DpadMod => ("D-Pad Modifier", "Hold it and move the left stick. Off: physical D-Pad. Idle Right Stick: never while turning. Right Stick Click: a short click stays the title's."),
-        VrRow::Recenter if larp_gpu::vr::level_recenter() => ("Recenter VR View", "Set position and forward direction while keeping the horizon level. F8, LB+RB+Y or both grips + Y."),
-        VrRow::Recenter => ("Recenter VR View", "Resets forward orientation (also D-Pad Modifier + Y or LB+RB+Y)."),
-        VrRow::WorldScale => ("World Scale", "Scales stereo IPD separation (1.00x = real-world scale)."),
-        VrRow::HudScale => ("VR HUD Scale", "Pulls the title's HUD and F9 overlay inward into the headset sweet spot."),
-        VrRow::Sharpening => ("VR Sharpening", "Post-warp contrast-adaptive sharpening strength inside the headset."),
-        VrRow::EdgeFade => ("VR Edge Vignette", "Softens outer FOV edges (in degrees) during rapid head movement."),
-        VrRow::ThrottleMirror => ("Desktop Mirror", "Throttles the desktop mirror window to ~2 Hz for higher VR FPS."),
-        VrRow::ContentFilter => ("Profanity Filter", "Mutes profane dialogue audio lines in real time."),
-        VrRow::NoNudity => ("No Nudity (CERO)", "Enables the title's built-in CERO modesty filter while keeping English."),
+        VrRow::FgHalfLock => ("DLSS Framegen", "Shows 2 or 3 pictures for each one drawn, in step with the headset: at 90 Hz, 2x draws 45 a second and 3x draws 30. 3x needs an RTX 50 card."),
+        VrRow::FoveatedDlss => ("CheekyFoveated DLSS", "Runs DLSS only in the middle of the view, or where you look with eye tracking, which saves a lot of work. The smaller the middle, the faster, and the more of the edge gets softer."),
+        VrRow::CheekyPeriphDlaa => ("Cheeky Peripheral DLAA", "Smooths the picture outside the Cheeky middle at half its size. Takes about 400 to 600 MB more video memory; Off takes none."),
+        VrRow::DlssNr => ("Cheeky DLSS-NR", "An extra NVIDIA pass that sharpens and cleans the middle of the view. Costs some speed."),
+        VrRow::DlssNrStyle => ("DLSS-NR Style", "Which look the DLSS-NR pass above gives the picture: Standard, Natural or Cinematic."),
+        VrRow::Vrs => ("VR Variable Rate Shading", "Draws the edges of the view more coarsely, where you see less detail. Follows your eyes on a headset with eye tracking. Performance saves the most."),
+        VrRow::RayTracing => ("VR Ray Tracing", "Real reflections, shadows and bounced light. Full is the console's own. The next two leave parts of it out, Off leaves out all of it: the fastest and plainest."),
+        VrRow::RtPerEye => ("FIX RT GI and Reflection flickering", "Stops ray-traced light and reflections from flickering by keeping a history for each eye. Takes about 0.4 to 1.5 GB more video memory and a little speed: turn it off on a card with 8 to 12 GB."),
+        VrRow::AsymAer => ("Asymmetric AER", "Alternate AER only. Points each eye's camera the way the headset's lens sits: about 15% fewer wasted pixels and a sharper picture, for no extra video memory."),
+        VrRow::RtHistoryFix => ("RT Stereo History Fix", "AER and Synced Stereo only. Shortens the history of ray-traced light, so that one eye's picture does not ghost into the other. With GI as well, shadows get grainier."),
+        VrRow::RtReflHistory => ("RT Reflection History", "How many pictures ray-traced reflections are smoothed over. 4 gives clean water with little ghosting, 1 does not smooth at all."),
+        VrRow::TimeOfDay => ("Time of Day", "Sets the game's clock to morning, afternoon, evening or night at once."),
+        VrRow::PerfOverlay => ("Performance Overlay (F9)", "Shows the frame rate inside the headset. Small is one line, Medium shows everything. F9 on the keyboard does the same."),
+        VrRow::MenuScreen => ("Menu & Cutscene Screen", "How large the floating screen for the game's own menus and cutscenes is. Smaller is easier to take in at once. Follow Game FOV is the old behaviour."),
+        VrRow::Fov => ("FOV", "How wide the view is. Raise it if you see black edges, lower it for a sharper picture. 95 degrees fills most headsets."),
+        VrRow::AimHud3d => ("3D Aim HUD", "AFW and OSR only. While you aim on foot or with Vehicle Head Aim, the crosshair sits as far away as the target, so that you do not see it double."),
+        VrRow::VehicleHeadAim => ("Vehicle Head Aim", "For a gamepad. While the vehicle's crosshair with three bars shows, you aim with your head. Put the weapon away to look around freely."),
+        VrRow::AimEye => ("Aiming Eye", "Depth 3D in first person. While you hold LT, this eye sees exactly what the game's camera sees, so that sights and red dots line up. Choose your dominant eye."),
+        VrRow::HandMarkers => ("VR Hand Markers", "Shows a small ball at each controller and a short pointer on the right one, so that you can see where your hands are."),
+        VrRow::MotionControls => ("Controller Aim (LT)", "Hold the left trigger and point the right controller: the gun turns to where it points and keeps following it."),
+        VrRow::DpadMod => ("D-Pad Modifier", "Turns the left stick into the game's D-pad while you hold it. Idle Right Stick: never while turning. Right Stick Click: a short click still reaches the game. Off: only a gamepad's own D-pad."),
+        VrRow::Recenter if larp_gpu::vr::level_recenter() => ("Recenter VR View", "Makes the way you look now straight ahead and your place now the middle, and keeps the horizon level. Also: both grips + Y, LB + RB + Y on a gamepad, or F8."),
+        VrRow::Recenter => ("Recenter VR View", "Makes the way you look now straight ahead. Also: both grips + Y, or LB + RB + Y on a gamepad."),
+        VrRow::WorldScale => ("World Scale", "How far apart your eyes are in the game. 1.00x is life size. More makes the world look smaller and its depth stronger, less does the opposite."),
+        VrRow::HudScale => ("VR HUD Scale", "Moves the map, messages and the F9 overlay from the edges towards the middle of the view, where you can read them. Lower is closer to the middle."),
+        VrRow::Sharpening => ("VR Sharpening", "Makes edges in the picture crisper. Too much gives them bright rims."),
+        VrRow::EdgeFade => ("VR Edge Vignette", "Softens the outer edge of the view, by this many degrees, while you move your head fast."),
+        VrRow::ThrottleMirror => ("Desktop Mirror", "Updates the game's window on the monitor only about twice a second, which leaves more speed for the headset."),
+        VrRow::ContentFilter => ("Profanity Filter", "Mutes swear words in the dialogue."),
+        VrRow::NoNudity => ("No Nudity (CERO)", "Turns on the game's own filter for nudity and keeps the English language."),
     }
 }
 
@@ -1461,7 +1477,7 @@ const AIM_SENS_STEPS: &[f32] = &[
 
 const STICK_SENS_STEPS: &[f32] = &[0.045, 0.075, 0.100, 0.135, 0.175, 0.220, 0.280, 0.350];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum ControlRow {
     PadSetting(usize),
     AimSensitivity,
@@ -1563,11 +1579,15 @@ pub(super) struct Menu {
     limiter_seen: u64,
     /// While Weapon Calibration is open: the VR page's cursor and top to return to.
     weapon_menu: Option<(usize, usize)>,
+    /// It was opened from the first page and goes back there.
+    weapon_from_start: bool,
     pointer: pointer::Pointer,
     /// The weapon in hand when the submenu was last drawn.
     weapon_seen: u32,
     /// The weapon being adjusted live and its calibration before, restored on BACK.
     weapon_edit: Option<(u32, [i16; larp_gpu::vr::WEAPON_CALIB_FIELDS])>,
+    /// Practising the controls, and what a new player is told first.
+    lesson: learn::Lesson,
 }
 
 /// Split `[picture]` only in F10. New settings stay on Picture unless routed here.
@@ -1685,7 +1705,9 @@ fn poll_with_pad_ids(s: &mut State, held: u32, anything: bool, raw_vks: &[u8], i
         }
     }
     s.menu.back_ids = ids;
-    poll(s, held, anything, raw_vks)
+    let taken = poll(s, held, anything, raw_vks);
+    learn::poll(s, Instant::now());
+    taken
 }
 
 fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
@@ -1704,7 +1726,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             close_with(s, TOGGLE);
         } else {
-            if larp_gpu::vr::active() { s.menu.page = VR_PAGE; }
+            if larp_gpu::vr::active() { s.menu.page = START_PAGE; }
             s.menu.open = true;
             s.menu.swallow = None;
             s.menu.pointer = pointer::Pointer::opened();
@@ -2048,9 +2070,9 @@ fn act_on_controls(s: &mut State, act: u32) {
     } else if act & DOWN != 0 {
         s.menu.cursor[CONTROLS_PAGE] = (at + 1) % list.len();
     } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (s.menu.page + PAGE_COUNT - 1) % PAGE_COUNT;
+        turn_page(s, -1);
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
+        turn_page(s, 1);
     } else if act & CONFIRM != 0 {
         if let ControlRow::PadSetting(o) = row {
             s.menu.edit = Some(index(s.opts[o].wanted));
@@ -2131,10 +2153,10 @@ fn act_on_vr(s: &mut State, page: usize, act: u32) {
         // Left and Right adjust a value here once it is opened; the shoulders change tab.
     } else if act & (LEFT | PREV_PAGE) != 0 {
         leave_weapon_menu(s);
-        s.menu.page = (s.menu.page + PAGE_COUNT - 1) % PAGE_COUNT;
+        turn_page(s, -1);
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         leave_weapon_menu(s);
-        s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
+        turn_page(s, 1);
     } else if act & CONFIRM != 0 {
         if matches!(row, VrRow::WeaponCalibration | VrRow::WeaponReset | VrRow::WeaponSave) {
             vr_apply(s, row, 0);
@@ -2162,6 +2184,9 @@ fn act_on_vr(s: &mut State, page: usize, act: u32) {
             return;
         }
         leave_weapon_menu(s);
+        if std::mem::take(&mut s.menu.weapon_from_start) {
+            s.menu.page = START_PAGE;
+        }
         if larp_gpu::vr::weapon_calib_unsaved() {
             s.menu.note = Some("Weapon changes are not saved yet: they last until you quit.".to_owned());
         }
@@ -2179,6 +2204,10 @@ fn act_on_vr(s: &mut State, page: usize, act: u32) {
 
 fn act_on(s: &mut State, act: u32) {
     let page = s.menu.page;
+    if matches!(page, START_PAGE | LEARN_PAGE) {
+        start::act(s, act);
+        return;
+    }
     if page == CONTROLS_PAGE {
         act_on_controls(s, act);
         return;
@@ -2200,9 +2229,9 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & DOWN != 0 {
         s.menu.cursor[page] = (at + 1) % list.len();
     } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
+        turn_page(s, -1);
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (page + 1) % PAGE_COUNT;
+        turn_page(s, 1);
     } else if act & CONFIRM != 0 {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
@@ -2334,23 +2363,34 @@ fn when_text(when: When) -> (&'static str, Tone) {
 
 /// Two bracket columns and one space after each tab's name.
 fn tab_columns(tab: usize) -> std::ops::Range<f32> {
-    let long = |names: &[&str]| names.iter().map(|name| name.len() + 3).sum::<usize>();
-    let start = usize::from(COLUMNS) - long(&PAGE_NAMES[tab..]);
-    start as f32..(start + long(&PAGE_NAMES[tab..=tab])) as f32
+    let long = |pages: &[usize]| pages.iter().map(|&page| PAGE_NAMES[page].len() + 3).sum::<usize>();
+    let Some(at) = tabs().iter().position(|&page| page == tab) else { return 0.0..0.0 };
+    let start = 1 + long(&tabs()[..at]);
+    start as f32..(start + long(&[tab])) as f32
 }
 
-fn title_bar(page: usize) -> Row {
+/// Where the title's button for closing starts; only the pointer in the headset can press it.
+const CLOSE_AT: u16 = 73;
+
+/// The title and the tabs under it.
+fn header(s: &State, page: usize) -> [Row; 2] {
     let mut title = vec![span(1, "Settings", Tone::Heading)];
-    for (i, name) in PAGE_NAMES.iter().enumerate() {
-        let tone = if i == page { Tone::Value } else { Tone::Dim };
-        let text = if i == page {
-            format!("[{name}]")
-        } else {
-            format!(" {name} ")
-        };
-        title.push(span(tab_columns(i).start as u16, text, tone));
+    if pointer::there() {
+        title.push(span(38, "Both grips + X opens and closes this", Tone::Dim));
+        title.push(span(CLOSE_AT, "X", if s.menu.pointer.on_close() { Tone::Value } else { Tone::Heading }));
     }
-    row(Band::Title, title)
+    let tabs = tabs().iter().map(|&i| {
+        let (name, at) = (PAGE_NAMES[i], tab_columns(i).start as u16);
+        if i == page { span(at, format!("[{name}]"), Tone::Value) } else { span(at, format!(" {name} "), Tone::Dim) }
+    });
+    [row(Band::Title, title), row(Band::Tabs, tabs.collect())]
+}
+
+/// `text` in the rows that explain the setting the cursor is on.
+fn about_rows(text: &str) -> impl Iterator<Item = Row> {
+    let mut lines = wrap(text, overlay::menu_text_columns(COLUMNS - 2));
+    lines.resize(ABOUT_ROWS, String::new());
+    lines.into_iter().map(|line| row(Band::Plain, vec![span(1, line, Tone::Text)]))
 }
 
 /// Where the `Limiter:` row's text starts: after its label, the text has
@@ -2453,7 +2493,7 @@ fn show_controls(s: &State) {
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let top = s.menu.top[CONTROLS_PAGE];
     let mut rows = Vec::new();
-    rows.push(title_bar(CONTROLS_PAGE));
+    rows.extend(header(s, CONTROLS_PAGE));
     rows.push(limiter_row());
     rows.push(row(
         Band::Plain,
@@ -2497,11 +2537,7 @@ fn show_controls(s: &State) {
 
     rows.push(rule());
     let about_text = list.get(at).map_or("", |&item| control_row_view(s, item).3);
-    let mut about = wrap(about_text, (COLUMNS - 2) as usize);
-    about.resize(ABOUT_ROWS, String::new());
-    for line in about.into_iter().take(ABOUT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
-    }
+    rows.extend(about_rows(about_text));
 
     let pad = match list.get(at) {
         Some(&ControlRow::PadSetting(o)) => Some(&s.opts[o]),
@@ -2561,6 +2597,15 @@ fn show_controls(s: &State) {
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
+/// The longest projection label, with edit arrows, needs 35 columns.
+fn vr_value_at(item: VrRow) -> u16 {
+    match item {
+        VrRow::StereoMode => 22,
+        VrRow::RtPerEye => 39,
+        _ => VALUE_AT,
+    }
+}
+
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
         VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists | VrRow::ViewTilt => ("restart", Tone::Dim),
@@ -2574,7 +2619,7 @@ fn show_vr(s: &State, page: usize) {
     let at = s.menu.cursor[page].min(vr_rows.len().saturating_sub(1));
     let top = s.menu.top[page];
     let mut rows = Vec::new();
-    rows.push(title_bar(page));
+    rows.extend(header(s, page));
     let subtitle = if submenu {
         match larp_gpu::vr::current_weapon() {
             0 => "Weapon Calibration: no weapon in your right hand".to_owned(),
@@ -2604,8 +2649,7 @@ fn show_vr(s: &State, page: usize) {
         let cur = vr_current_idx(s, item).min(choices.len().saturating_sub(1));
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let mut spans = vec![span(LABEL_AT, label, label_tone)];
-        // The longest projection label, with edit arrows, needs 35 columns.
-        let value_at = if matches!(item, VrRow::StereoMode) { 22 } else if matches!(item, VrRow::RtPerEye) { 39 } else { VALUE_AT };
+        let value_at = vr_value_at(item);
         if let Some(e) = s.menu.edit.filter(|_| selected) {
             let txt = choices.get(e).map(String::as_str).unwrap_or("");
             spans.push(span(value_at, format!("< {txt} >"), Tone::Value));
@@ -2619,11 +2663,7 @@ fn show_vr(s: &State, page: usize) {
     }
     rows.push(rule());
     let about_text = vr_rows.get(at).map_or("", |&item| vr_row_meta(item).1);
-    let mut about = wrap(about_text, (COLUMNS - 2) as usize);
-    about.resize(ABOUT_ROWS, String::new());
-    for line in about.into_iter().take(ABOUT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
-    }
+    rows.extend(about_rows(about_text));
     let note = s.menu.note.as_deref().unwrap_or(if submenu {
         "Each weapon keeps its own values. Use Save to keep them for next time."
     } else {
@@ -2657,6 +2697,10 @@ fn show(s: &mut State) {
     s.menu.limiter_seen = advisor::generation();
     s.menu.weapon_seen = larp_gpu::vr::current_weapon();
     let mut previous = s.menu.slider.take();
+    if matches!(page, START_PAGE | LEARN_PAGE) {
+        start::show(s);
+        return;
+    }
     if page == CONTROLS_PAGE {
         show_controls(s);
         return;
@@ -2669,7 +2713,7 @@ fn show(s: &mut State) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
     let mut rows = Vec::new();
-    rows.push(title_bar(page));
+    rows.extend(header(s, page));
     rows.push(limiter_row());
     let about_page = match page {
         PICTURE_PAGE => "Display, performance, upscaling, and world density.",
@@ -2733,11 +2777,7 @@ fn show(s: &mut State) {
     }
     rows.push(rule());
     let selected = list.get(at).map(|&o| &s.opts[o]);
-    let mut about = selected.map_or_else(Vec::new, |o| wrap(o.def.about, (COLUMNS - 2) as usize));
-    about.resize(ABOUT_ROWS, String::new());
-    for line in about.into_iter().take(ABOUT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
-    }
+    rows.extend(about_rows(selected.map_or("", |o| o.def.about)));
     let (effect, effect_tone, state_line) = match selected {
         Some(o) => match (&o.env, o.def.env) {
             (Some((text, _)), Some(var)) => (
@@ -2871,26 +2911,19 @@ mod tests {
 
     #[test]
     fn title_tabs_fit_with_room_between_spans_on_every_page() {
-        let names = PAGE_NAMES;
-        for page in 0..names.len() {
-            let title = title_bar(page);
-            assert_eq!(title.spans.len(), names.len() + 1);
-            assert_eq!(title.spans[0].text, "Settings");
+        let s = open_menu();
+        for &page in tabs() {
+            let [title, names] = header(&s, page);
+            assert_eq!((title.band, title.spans[0].text.as_str()), (Band::Title, "Settings"));
+            assert_eq!((names.band, names.spans.len()), (Band::Tabs, tabs().len()));
             let mut end = 0;
-            for span in &title.spans {
-                assert!(span.column > end, "{span:?}");
-                end = span.column + span.text.chars().count() as u16;
-                assert!(end < COLUMNS, "{span:?}");
-            }
-            for (i, name) in names.iter().enumerate() {
-                let tab = &title.spans[i + 1];
-                if i == page {
-                    assert_eq!(tab.text, format!("[{name}]"));
-                    assert_eq!(tab.tone, Tone::Value);
-                } else {
-                    assert_eq!(tab.text.trim(), *name);
-                    assert_eq!(tab.tone, Tone::Dim);
-                }
+            for (tab, &of) in names.spans.iter().zip(tabs()) {
+                assert!(tab.column > end, "{tab:?}");
+                end = tab.column + tab.text.chars().count() as u16;
+                assert!(end < COLUMNS, "{tab:?}");
+                assert!(tab_columns(of).contains(&f32::from(tab.column + 1)));
+                assert_eq!(tab.text.trim_matches([' ', '[', ']']), PAGE_NAMES[of]);
+                assert_eq!(tab.tone, if of == page { Tone::Value } else { Tone::Dim });
             }
         }
     }
@@ -2899,7 +2932,7 @@ mod tests {
     fn page_keys_and_arrows_wrap_and_preserve_scroll_positions() {
         let mut s = menu_with_options();
         assert_eq!(s.menu.page, 0);
-        for page in 0..PAGE_COUNT {
+        for page in 0..tabs().len() {
             assert_eq!(s.menu.page, page);
             assert_eq!((s.menu.cursor[page], s.menu.top[page]), (0, 0));
             act_on(&mut s, UP);

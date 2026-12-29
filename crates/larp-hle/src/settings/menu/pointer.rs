@@ -6,8 +6,8 @@ use std::time::Instant;
 use larp_gpu::overlay::MenuHit;
 
 use super::{
-    CONFIRM, CONTROLS_PAGE, DOWN, LEFT, PAGE_NAMES, REPEAT_AFTER, REPEAT_EVERY, RIGHT, State, VISIBLE, VR_ADV_PAGE, VR_PAGE,
-    act_on, control_rows, fov, leave_weapon_menu, on_page, tab_columns, vr_choices, vr_rows_shown,
+    BACK, CLOSE_AT, CONFIRM, CONTROLS_PAGE, DOWN, LEARN_PAGE, LEFT, REPEAT_AFTER, REPEAT_EVERY, RIGHT, START_PAGE, State, VISIBLE,
+    VR_ADV_PAGE, VR_PAGE, act_on, control_rows, fov, leave_weapon_menu, on_page, start, tab_columns, tabs, vr_choices, vr_rows_shown,
 };
 
 const PULL: f32 = 0.6;
@@ -17,7 +17,9 @@ const PUSH: f32 = 0.5;
 #[derive(Default)]
 pub(super) struct Pointer {
     /// The row last pointed at: the stick can move on from it.
-    on: Option<usize>,
+    pub(super) on: Option<usize>,
+    /// It is on the title's button for closing.
+    close: bool,
     down: bool,
     /// The trigger drags the slider.
     drag: bool,
@@ -31,8 +33,12 @@ impl Pointer {
         Self { down: true, ..Self::default() }
     }
 
+    pub(super) fn on_close(&self) -> bool {
+        self.close
+    }
+
     /// Whether what is held does something now.
-    fn repeats(&mut self, act: Option<u32>, now: Instant) -> bool {
+    pub(super) fn repeats(&mut self, act: Option<u32>, now: Instant) -> bool {
         let due = match (act, self.again) {
             (None, _) => {
                 self.again = None;
@@ -51,12 +57,20 @@ impl Pointer {
     }
 }
 
+/// Whether the menu has a pointer now.
+pub(super) fn there() -> bool {
+    #[cfg(test)]
+    if std::env::var_os("LARP_TEST_MENU").is_some() {
+        return true;
+    }
+    larp_gpu::vr::active() && larp_gpu::vr::laser_menu() != 0 && larp_gpu::vr::controller_state().active
+}
+
 /// Keys the menu names at its foot.
 pub(super) fn hints(keys: &'static str, edit: bool) -> &'static str {
-    let vr = larp_gpu::vr::active() && larp_gpu::vr::laser_menu() != 0 && larp_gpu::vr::controller_state().active;
-    match (vr, edit) {
+    match (there(), edit) {
         (false, _) => keys,
-        (true, false) => "Point and pull the trigger   Right stick scrolls   B closes",
+        (true, false) => "Point and pull the trigger   Right stick scrolls   B or X at the top closes",
         (true, true) => "Trigger on < or > chooses, on the name sets   B cancels",
     }
 }
@@ -85,6 +99,9 @@ fn rows(s: &State) -> usize {
 /// Off, On and the like: one press changes it.
 fn switches(s: &State) -> bool {
     let page = s.menu.page;
+    if matches!(page, START_PAGE | LEARN_PAGE) {
+        return start::switches(s);
+    }
     matches!(page, VR_PAGE | VR_ADV_PAGE)
         && vr_rows_shown(s, page).get(s.menu.cursor[page]).is_some_and(|&row| vr_choices(s, row).len() == 2)
 }
@@ -109,6 +126,18 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
         };
     }
 
+    let close = hit.is_some_and(|hit| hit.part == 0 && hit.row == 0 && hit.column >= f32::from(CLOSE_AT));
+    let lit = std::mem::replace(&mut s.menu.pointer.close, close) != close;
+    if close && pulled {
+        // The first Back only leaves a value being chosen.
+        for _ in 0..2 {
+            if s.menu.open {
+                act_on(s, BACK);
+            }
+        }
+        return s.menu.open;
+    }
+
     // Choosing a value.
     if s.menu.edit.is_some() {
         let arrow = hit.filter(|_| down).and_then(|h| h.next).map(|next| if next { RIGHT } else { LEFT });
@@ -119,19 +148,24 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
                 act_on(s, act);
                 return true;
             }
-            return false;
+            return lit;
         }
         s.menu.pointer.again = None;
         if pulled && hit.is_some() {
             act_on(s, CONFIRM);
             return true;
         }
-        return false;
+        return lit;
     }
 
-    let count = rows(s);
+    let front = matches!(page, START_PAGE | LEARN_PAGE);
     let push = (stick[1].abs() > PUSH && stick[1].abs() >= stick[0].abs()).then_some(if stick[1] > 0.0 { super::UP } else { DOWN });
     if s.menu.pointer.repeats(push, now) {
+        if front {
+            start::scroll(s, push == Some(DOWN));
+            return true;
+        }
+        let count = rows(s);
         // The list moves under the pointer; at its end the choice moves on.
         let (top, at) = (&mut s.menu.top[page], &mut s.menu.cursor[page]);
         if push == Some(super::UP) {
@@ -144,32 +178,42 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
 
     let Some(hit) = hit else {
         s.menu.pointer.on = None;
-        return false;
+        return lit;
     };
-    if hit.part == 0 && hit.row == 0 {
+    if hit.part == 0 {
         s.menu.pointer.on = None;
-        let tab = (0..PAGE_NAMES.len()).find(|&i| tab_columns(i).contains(&hit.column));
+        let tab = tabs().iter().copied().find(|&i| hit.row == 1 && tab_columns(i).contains(&hit.column));
         return match tab {
             Some(tab) if pulled && tab != page => {
                 leave_weapon_menu(s);
                 (s.menu.page, s.menu.note) = (tab, None);
                 true
             }
-            _ => false,
+            _ => lit,
         };
     }
+    if front {
+        let moved = start::pointed(s, hit, pulled);
+        return press(s, moved.1, pulled) || moved.0 || lit;
+    }
+    let count = rows(s);
     let row = (hit.part == 1 && hit.row < VISIBLE).then(|| s.menu.top[page] + hit.row).filter(|&row| row < count);
     let moved = row.is_some() && s.menu.pointer.on != Some(hit.row) && s.menu.cursor[page] != row.unwrap();
     s.menu.pointer.on = row.map(|_| hit.row);
     if let Some(row) = row.filter(|_| moved || pulled) {
         s.menu.cursor[page] = row;
     }
-    if row.is_none() || !pulled {
-        return moved;
-    }
-    if hit.slider && fov::drag(s, hit.column, true) {
+    if row.is_some() && pulled && hit.slider && fov::drag(s, hit.column, true) {
         s.menu.pointer.drag = true;
         return true;
+    }
+    press(s, row.is_some(), pulled) || moved || lit
+}
+
+/// The trigger on the row the cursor is on.
+fn press(s: &mut State, on: bool, pulled: bool) -> bool {
+    if !on || !pulled {
+        return false;
     }
     let switch = switches(s);
     act_on(s, CONFIRM);
@@ -195,7 +239,7 @@ mod tests {
         let mut s = menu_with_options();
         s.menu = Menu { open: true, page: VR_PAGE, pointer: Pointer::opened(), ..Menu::default() };
         let t0 = Instant::now();
-        let mut at = |s: &mut State, ms, hit, trigger, stick| step(s, hit, trigger, stick, t0 + Duration::from_millis(ms));
+        let at = |s: &mut State, ms, hit, trigger, stick| step(s, hit, trigger, stick, t0 + Duration::from_millis(ms));
         let still = [0.0; 2];
         // The trigger was held as the menu opened: no press.
         assert!(at(&mut s, 0, on(1, 3, 5.0), 1.0, still) && s.menu.cursor[VR_PAGE] == 3 && s.menu.edit.is_none());

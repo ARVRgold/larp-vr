@@ -1,7 +1,10 @@
 //! F10 only. The panel grid remains the authority for slider input and text bounds.
 use super::{
-    Band, CELL_W, Look, Panel, Picture, Tone, painted::canvas::menu_mask, row_height, size, top,
+    Band, CELL_W, Look, Panel, Picture, Row, Span, Tone, pad, painted::canvas::menu_mask, row_height, size, top,
 };
+
+/// The title's span that is drawn as the button closing the menu.
+pub(super) const CLOSE: &str = "X";
 
 type Color = [u8; 3];
 const AQUA: Color = [89, 229, 214];
@@ -67,6 +70,130 @@ impl Surface {
         }
         Some(())
     }
+
+    fn disc(&mut self, x: u32, y: u32, r: u32, color: Color) {
+        self.rect(x - r, y - r, x + r, y + r, r, color);
+    }
+
+    /// [`Self::label`] with its middle at `x`.
+    fn centred(&mut self, text: &str, x: u32, middle: u32, space: u32, em: u32, bold: bool, color: Color) -> Option<()> {
+        let wide = long(self.k, text, em, bold)?.min(space);
+        self.label(text, x.saturating_sub(wide / 2), middle, space, em, bold, color)
+    }
+
+    /// A cross for closing, `r` from its middle to its ends.
+    fn cross(&mut self, x: u32, y: u32, r: u32, color: Color) {
+        let (k, w) = (self.k, self.image.width);
+        let (x, y, r, thick) = ((x * k) as i32, (y * k) as i32, (r * k) as i32, k as i32);
+        for j in -r..=r {
+            for i in -r..=r {
+                if (i - j).abs() <= thick || (i + j).abs() <= thick {
+                    self.image.pixels[((y + j) as u32 * w + (x + i) as u32) as usize] = color;
+                }
+            }
+        }
+    }
+}
+
+/// How wide `text` is drawn, before scaling.
+fn long(k: u32, text: &str, em: u32, bold: bool) -> Option<u32> {
+    if text.is_empty() {
+        return Some(0);
+    }
+    menu_mask((em * k) as f32, if bold { 600 } else { 400 }, text).map(|mask| mask.0.div_ceil(k))
+}
+
+const DARK: Color = [12, 19, 32];
+const TILE: Color = [27, 42, 64];
+const CHOSEN: Color = [26, 74, 88];
+
+/// The value being chosen in `< value >`.
+fn choosing(text: &str) -> Option<&str> {
+    text.strip_prefix("< ")?.strip_suffix(" >")
+}
+
+fn tiles(s: &mut Surface, columns: u16, row: &Row, (y, rh, w): (u32, u32, u32), count: u8, on: Option<u8>) -> Option<()> {
+    const SIDE: u32 = 14;
+    const GAP: u32 = 10;
+    let n = u32::from(count.max(1));
+    let each = (w - 2 * SIDE - (n - 1) * GAP) / n;
+    for tile in 0..n {
+        let spans: Vec<&Span> = row.spans.iter().filter(|v| u32::from(v.column) * n / u32::from(columns) == tile).collect();
+        let Some((name, rest)) = spans.split_first() else { continue };
+        let (x, right) = (SIDE + tile * (each + GAP), SIDE + tile * (each + GAP) + each);
+        let (y0, y1) = (y + 4, y + rh - 4);
+        let chosen = on.map(u32::from) == Some(tile);
+        if chosen {
+            s.rect(x - 2, y0 - 2, right + 2, y1 + 2, 11, AQUA);
+        }
+        s.rect(x, y0, right, y1, 9, if chosen { CHOSEN } else { TILE });
+        let value = rest.first().map_or("", |v| v.text.as_str());
+        let wide = long(s.k, &name.text, 20, true)?;
+        s.label(&name.text, x + 16, y0 + 19, each - 32, 20, true, if name.tone == Tone::Later { GOLD } else { WHITE })?;
+        if let Some(value) = choosing(value) {
+            for (at, next) in [(x + 12, false), (right - 72, true)] {
+                s.rect(at, y0 + 36, at + 60, y1 - 6, 7, AQUA);
+                s.centred(if next { ">" } else { "<" }, at + 30, y0 + 48, 60, 20, true, DARK)?;
+            }
+            s.centred(value, (x + right) / 2, y0 + 48, each - 160, 19, true, AQUA)?;
+            continue;
+        }
+        let space = (each - 32).saturating_sub(wide + 14);
+        let at = right - 16 - long(s.k, value, 17, true)?.min(space);
+        s.label(value, at, y0 + 19, space, 17, true, AQUA)?;
+        for (i, about) in rest.iter().skip(1).take(2).enumerate() {
+            s.label(&about.text, x + 16, y0 + 40 + 17 * i as u32, each - 32, 15, false, if chosen { WHITE } else { MUTED })?;
+        }
+    }
+    Some(())
+}
+
+/// Both controllers from the front, `lit` parts in gold, and the row's lines between them.
+fn pads(s: &mut Surface, row: &Row, (y, w): (u32, u32), lit: u32) -> Option<()> {
+    const WIDE: u32 = 150;
+    const SIDE: u32 = 26;
+    let shade = |part: u32| if lit & part != 0 { (GOLD, DARK) } else { ([74, 93, 120], WHITE) };
+    for right in [false, true] {
+        let x = |v: u32| if right { w - SIDE - v } else { SIDE + v };
+        let part = |left: u32, other: u32| shade(if right { other } else { left });
+        let block = |s: &mut Surface, a: u32, b: u32, top: u32, bottom: u32, r: u32, c: Color| {
+            s.rect(x(a).min(x(b)), y + top, x(a).max(x(b)), y + bottom, r, c);
+        };
+        block(s, 40, 86, 74, 126, 16, [40, 56, 80]);
+        s.disc(x(64), y + 62, 42, [40, 56, 80]);
+        let (fill, ink) = part(pad::LEFT_TRIGGER, pad::RIGHT_TRIGGER);
+        block(s, 38, 90, 3, 23, 7, fill);
+        s.centred(if right { "RT" } else { "LT" }, x(64), y + 13, 50, 13, true, ink)?;
+        let (fill, ink) = part(pad::LEFT_GRIP, pad::RIGHT_GRIP);
+        block(s, 90, WIDE, 92, 114, 7, fill);
+        s.centred("Grip", x(120), y + 103, 56, 13, true, ink)?;
+        let (move_, click) = (part(pad::LEFT_STICK, pad::RIGHT_STICK), part(pad::LEFT_CLICK, pad::RIGHT_CLICK));
+        let pressed = click.0 == GOLD;
+        s.disc(x(48), y + 58, 17, [24, 36, 54]);
+        s.disc(x(48), y + 58, 14, if pressed { GOLD } else { move_.0 });
+        if pressed {
+            s.disc(x(48), y + 58, 5, DARK);
+        }
+        for (name, at, part) in if right { [("B", (84, 46), pad::B), ("A", (77, 72), pad::A)] } else { [("Y", (84, 46), pad::Y), ("X", (77, 72), pad::X)] } {
+            let (fill, ink) = shade(part);
+            s.disc(x(at.0), y + at.1, 11, fill);
+            s.centred(name, x(at.0), y + at.1, 20, 13, true, ink)?;
+        }
+        if right {
+            block(s, 50, 72, 84, 94, 5, shade(pad::THUMBREST).0);
+        } else {
+            s.disc(x(58), y + 88, 5, shade(pad::MENU).0);
+        }
+    }
+    let (left, space) = (SIDE + WIDE + 16, w - 2 * (SIDE + WIDE + 16));
+    let tall = 26 + 21 * (row.spans.len() as u32).saturating_sub(1);
+    let mut at = y + 65 - (tall / 2).min(60) + 13;
+    for (i, line) in row.spans.iter().enumerate() {
+        let (em, ink) = if i == 0 { (20, WHITE) } else { (16, if line.tone == Tone::Now { GREEN } else if line.tone == Tone::Later { GOLD } else { [221, 231, 245] }) };
+        s.centred(&line.text, left + space / 2, at, space, em, i == 0, ink)?;
+        at += if i == 0 { 25 } else { 21 };
+    }
+    Some(())
 }
 
 pub(super) fn draw(panel: &Panel, look: &Look) -> Option<Picture> {
@@ -107,9 +234,21 @@ pub(super) fn draw(panel: &Panel, look: &Look) -> Option<Picture> {
                 if selected {
                     s.rect(12, y, w - 12, y + rh, 5, [26, 74, 88]);
                     s.rect(15, y + 3, 19, y + rh - 3, 2, AQUA);
-                } else if section == 1 && index % 2 == 0 {
+                } else if section == 1 && index % 2 == 0 && !row.spans.is_empty() {
                     s.rect(12, y, w - 12, y + rh, 4, [18, 29, 46]);
                 }
+            }
+            Band::Tabs => s.rect(0, y, w, y + rh, 0, [18, 29, 46]),
+            Band::Section => s.rect(20, y + rh - 3, w - 20, y + rh - 2, 0, [64, 100, 118]),
+            Band::Tiles { count, on } => {
+                tiles(&mut s, panel.columns, row, (y, rh, w), count, on)?;
+                y += rh;
+                continue;
+            }
+            Band::Pads { lit } => {
+                pads(&mut s, row, (y, w), lit)?;
+                y += rh;
+                continue;
             }
             _ => return None,
         }
@@ -148,12 +287,27 @@ pub(super) fn draw(panel: &Panel, look: &Look) -> Option<Picture> {
                 Tone::Rgb(c) => c,
             };
             let mut em = if section >= 2 || index == 1 { 16 } else { 17 };
+            if title && text == CLOSE {
+                // The way out, where every window has it.
+                let (left, middle) = (w - 48, y + rh / 2);
+                let on = span.tone == Tone::Value;
+                s.rect(left, y + 4, w - 14, y + rh - 3, 6, if on { AQUA } else { [52, 72, 100] });
+                s.cross(left + 17, middle, 6, if on { DARK } else { WHITE });
+                continue;
+            }
             if title && i == 0 {
                 if text == "Settings" {
                     text = "LARP VR   /   Settings";
                 }
                 em = 18;
-            } else if title {
+            } else if row.band == Band::Section {
+                (ink, em) = (AQUA, 18);
+            } else if section == 1 && !selected && span.tone == Tone::Value && matches!(text, "On" | "Off" | "on" | "off") {
+                let on = text.eq_ignore_ascii_case("on");
+                s.rect(x, mid - 8, x + 32, mid + 8, 8, if on { [38, 140, 128] } else { [58, 74, 98] });
+                s.disc(if on { x + 24 } else { x + 8 }, mid, 6, WHITE);
+                x += 40;
+            } else if row.band == Band::Tabs {
                 text = text.trim_matches([' ', '[', ']']);
                 if span.tone == Tone::Value {
                     s.rect(x - 4, y + rh - 3, end.saturating_sub(8), y + rh, 1, AQUA);
@@ -178,7 +332,7 @@ pub(super) fn draw(panel: &Panel, look: &Look) -> Option<Picture> {
                 mid,
                 end.saturating_sub(x + 5),
                 em,
-                title || selected || span.tone == Tone::Value,
+                title || selected || row.band == Band::Section || span.tone == Tone::Value,
                 ink,
             )?;
         }

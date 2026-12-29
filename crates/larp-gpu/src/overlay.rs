@@ -70,7 +70,39 @@ pub enum Band {
     /// scale). The row is three pixels higher than the bar. Its spans are
     /// not drawn.
     Meter { parts: Vec<(u16, [u8; 3])>, mark: Option<u16>, thick: u8 },
+    /// The menu's pages under its title, the one shown with [`Tone::Value`].
+    Tabs,
+    /// `count` large buttons side by side, each with an equal share of the columns, the cursor on
+    /// one of them. The spans in a button's share are its name, its value and lines about it.
+    Tiles { count: u8, on: Option<u8> },
+    /// A heading over the rows below it.
+    Section,
+    /// Both controllers with the parts in `lit` ([`pad`]) marked, and the spans as lines between
+    /// them, the first larger.
+    Pads { lit: u32 },
 }
+
+/// The parts of the controllers a [`Band::Pads`] can mark.
+pub mod pad {
+    pub const LEFT_STICK: u32 = 1;
+    pub const RIGHT_STICK: u32 = 1 << 1;
+    pub const LEFT_CLICK: u32 = 1 << 2;
+    pub const RIGHT_CLICK: u32 = 1 << 3;
+    pub const LEFT_TRIGGER: u32 = 1 << 4;
+    pub const RIGHT_TRIGGER: u32 = 1 << 5;
+    pub const LEFT_GRIP: u32 = 1 << 6;
+    pub const RIGHT_GRIP: u32 = 1 << 7;
+    pub const A: u32 = 1 << 8;
+    pub const B: u32 = 1 << 9;
+    pub const X: u32 = 1 << 10;
+    pub const Y: u32 = 1 << 11;
+    pub const MENU: u32 = 1 << 12;
+    pub const THUMBREST: u32 = 1 << 13;
+}
+
+/// Plain rows' heights that a row of large buttons and one of controllers take.
+pub const TILES_ROWS: u32 = 3;
+pub const PADS_ROWS: u32 = 5;
 
 /// Text at a column of the panel's grid.
 #[derive(Debug, Clone, PartialEq)]
@@ -403,7 +435,10 @@ fn row_height(band: &Band, look: &Look) -> u32 {
         Band::Rule => RULE_H,
         Band::Bars(_) | Band::Head => 2 * look.row,
         Band::Meter { thick, .. } => u32::from(*thick) + 3,
-        Band::Plain | Band::Selected | Band::Slider { .. } => look.row,
+        Band::Tiles { .. } => TILES_ROWS * look.row,
+        Band::Pads { .. } => PADS_ROWS * look.row,
+        Band::Tabs => look.row + 4,
+        Band::Plain | Band::Selected | Band::Slider { .. } | Band::Section => look.row,
     }
 }
 
@@ -514,6 +549,12 @@ fn hit(panel: &Panel, (width, height): (u32, u32), [x, y]: [f32; 2]) -> Option<M
         bottom += row_height(&r.band, &look) as f32;
         if y < bottom {
             let next = r.spans.iter().find(|s| s.text.starts_with("< ") && s.text.ends_with(" >")).and_then(|s| {
+                if let Band::Tiles { count, .. } = r.band {
+                    // A large button's arrows are its outer quarters.
+                    let each = f32::from(panel.columns) / f32::from(count.max(1));
+                    let across = column / each - (f32::from(s.column) / each).floor();
+                    return (0.0..1.0).contains(&across).then_some(across > 0.5).filter(|_| (across - 0.5).abs() > 0.25);
+                }
                 let (from, long) = (f32::from(s.column), s.text.chars().count() as f32);
                 (from - 1.0..from + long + 1.0).contains(&column).then_some(column > from + 0.5 * long)
             });
@@ -532,6 +573,19 @@ pub(crate) struct Picture {
     /// A painted picture's own pixels with their alpha: blended over the
     /// frame where the pass for it can be made (`blend`).
     pub(crate) rgba: Option<Vec<[u8; 4]>>,
+}
+
+/// The menu's `panel` as it is drawn at an `output`: its size and pixels. For tests of what is on it.
+#[doc(hidden)]
+pub fn menu_picture(panel: &Panel, (width, height): (u32, u32)) -> Option<(u32, u32, Vec<[u8; 3]>)> {
+    let s = scale(panel, width, height);
+    (s > 0).then(|| raster(panel, Look::menu(s))).map(|p| (p.width, p.height, p.pixels))
+}
+
+/// The columns a line of small text may take on the menu: its own font is narrower than the grid's.
+pub fn menu_text_columns(columns: u16) -> usize {
+    let own = painted::canvas::menu_mask(16.0, 400, "x").is_some();
+    usize::from(columns) * if own { 7 } else { 5 } / 5
 }
 
 /// Draws `panel` as `look` has it. An edge is its place before scaling
@@ -616,7 +670,14 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 y += rh;
                 continue;
             }
-            Band::Plain | Band::Head | Band::Slider { selected: false, .. } => {}
+            Band::Tiles { count, on } => {
+                if let Some(on) = on {
+                    let each = (width - 2 * one) / u32::from((*count).max(1));
+                    let left = one + u32::from(*on) * each;
+                    fill(left, y0, left + each, y1, SELECTED_BAND);
+                }
+            }
+            Band::Plain | Band::Head | Band::Tabs | Band::Section | Band::Pads { .. } | Band::Slider { selected: false, .. } => {}
         }
         if let Band::Slider { start, end, mark, .. } = row.band {
             let edge = |col| px(look.margin + u32::from(col) * CELL_W);
@@ -632,10 +693,15 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         // glyph's is 14 of its 18 rows down).
         let head = row.band == Band::Head;
         let first = y + rh.saturating_sub(GLYPH_H * if head { 2 } else { 1 }) / 2;
+        let mut line = 0;
         for (n, span) in row.spans.iter().enumerate() {
+            if matches!(row.band, Band::Tiles { .. } | Band::Pads { .. }) && n > 0 {
+                line = if row.spans[n - 1].column == span.column { line + 1 } else { 0 };
+            }
             let (big, at) = match (head, n) {
                 (true, 0) => (2, first),
                 (true, _) => (1, first + 14),
+                (false, _) if matches!(row.band, Band::Tiles { .. } | Band::Pads { .. }) => (1, y + 4 + line * GLYPH_H),
                 (false, _) => (1, first),
             };
             texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone)));

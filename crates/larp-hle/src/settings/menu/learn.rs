@@ -1,0 +1,590 @@
+//! What every button does, to look up in the menu and to practise while playing.
+//!
+//! The practice shows one thing at a time over the view, both controllers with the button marked,
+//! and goes on once the player has done it. The buttons are those of the title's Default control
+//! scheme, as its Settings show them for each situation. The phone, the holsters, reloading and the
+//! D-pad follow the settings of this mod.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use larp_gpu::overlay::{self, Band, Panel, Row, Tone, pad};
+use larp_gpu::vr;
+
+use super::start::{Big, Item, Line};
+use super::{LEARN_PAGE, State, VrRow, close, row, rule, span, wrap};
+
+pub(super) const DOES_AT: u16 = 34;
+
+/// A button or two and what they do.
+pub(super) struct Key {
+    on: &'static str,
+    does: &'static str,
+    about: &'static str,
+    lit: u32,
+}
+
+const fn key(on: &'static str, does: &'static str, lit: u32, about: &'static str) -> Key {
+    Key { on, does, about, lit }
+}
+
+/// What turns the left stick into the D-pad.
+fn dpad() -> (&'static str, u32) {
+    match vr::dpad_mod_mode() {
+        1 => ("Touch A and B + left stick", pad::A | pad::B | pad::LEFT_STICK),
+        5 => ("Right stick click + left stick", pad::RIGHT_CLICK | pad::LEFT_STICK),
+        _ => ("Right thumbrest + left stick", pad::THUMBREST | pad::LEFT_STICK),
+    }
+}
+
+/// The D-pad's own buttons are only on a gamepad.
+fn no_dpad() -> bool {
+    vr::dpad_mod_mode() == 3
+}
+
+/// B takes the phone out and opens the map.
+fn phone_on_b() -> bool {
+    vr::phone_controls() == 2
+}
+
+const BOTH: u32 = pad::LEFT_GRIP | pad::RIGHT_GRIP;
+
+/// The groups of what the buttons do in the title's Default control scheme, as the settings of
+/// this mod have them now.
+fn keys() -> Vec<(&'static str, Vec<Key>)> {
+    let (dpad, dpad_lit) = dpad();
+    let foot = vec![
+        key("Left stick", "Walk", pad::LEFT_STICK, "Walks the way you push it, seen from where you look."),
+        key("Right stick", "Turn", pad::RIGHT_STICK, "Turns you to the left and right. You can also just turn yourself."),
+        key("Left stick click", "Run", pad::LEFT_CLICK, "Press the left stick in while you walk to run. In the water it swims faster."),
+        key("A", "Jump, climb", pad::A, "Jumps, and climbs over what is in front of you. In the water it brings you up."),
+        key("X", "Hit", pad::X, "Hits and kicks, and breaks the window of a locked car."),
+        key("Y", "Get in, use", pad::Y, "Gets into the vehicle next to you, and uses what the game offers you."),
+        key("Left trigger", "Talk to people", pad::LEFT_TRIGGER, "With empty hands: look at somebody and hold it to see what you can do."),
+        if phone_on_b() {
+            key("Hold B", "Crouch", pad::B, "Hold it for a moment to crouch, and again to stand up. With a weapon in your hand a tap is enough.")
+        } else {
+            key("B", "Crouch", pad::B, "Crouches, and stands up again.")
+        },
+        key("Right grip", "Take cover", pad::RIGHT_GRIP, "Next to a wall or a car it hides behind it, and leaves it again. In the water it dives."),
+    ];
+    let mut phone = Vec::new();
+    if phone_on_b() {
+        phone.push(key("B", "Phone", pad::B, "On foot with empty hands: tap B to take the phone out, and B again to put it away."));
+        phone.push(key("B twice", "Map", pad::B, "On foot with empty hands: tap B twice quickly. B closes the map."));
+    } else if !no_dpad() {
+        phone.push(key(dpad, "Phone: push up", dpad_lit, "Push the left stick up while you hold this to take the phone out. B puts it away."));
+    }
+    if vr::phone_controls() != 0 {
+        phone.push(key("Right stick", "Move on the phone", pad::RIGHT_STICK, "While the phone is out: each push goes to the next app. A opens it, B goes back."));
+    } else if !no_dpad() {
+        phone.push(key(dpad, "Move on the phone", dpad_lit, "While the phone is out: each push goes to the next app. A opens it, B goes back."));
+    }
+    phone.push(key("Right trigger", "On the map: set a destination", pad::RIGHT_TRIGGER, "Point at the place and pull. Hold it and move your hand to drag the map; the right stick zooms."));
+    if !no_dpad() {
+        phone.extend([
+            key(dpad, "Down: what to do next", dpad_lit, "Push the left stick down while you hold this to see your task and the small map. Keep it down for quick navigation."),
+            key(dpad, "Right: partner", dpad_lit, "Keep the left stick pushed to the right while you hold this, for what your partner can do."),
+            key(dpad, "Left: radio, vehicle", dpad_lit, "On foot the radio. In a vehicle a tap is the turn signal; keep it pushed for the vehicle's menu."),
+        ]);
+    }
+    let mut weapons = Vec::new();
+    if vr::holsters() != 0 {
+        weapons.push(key("Right grip at your hip", "Draw, put away", pad::RIGHT_GRIP, "Reach to your right hip or behind your right shoulder. When the controller buzzes, squeeze the grip: it draws your weapon, and there again it puts it away."));
+    }
+    weapons.extend([
+        key("Left grip", "Draw, put away", pad::LEFT_GRIP, "A short squeeze draws your weapon or puts it away."),
+        key("Hold left grip + right stick", "Weapon wheel", pad::LEFT_GRIP | pad::RIGHT_STICK, "Hold the left grip, choose with the right stick and let go. The right grip changes between weapons and items. B drops what you chose!"),
+        key("Hold left trigger", "Aim", pad::LEFT_TRIGGER, "Hold it and point your right hand. With binoculars it looks through them."),
+        key("Right trigger", "Shoot", pad::RIGHT_TRIGGER, "Shoots at where the weapon points."),
+    ]);
+    weapons.push(if vr::manual_reload() != 0 {
+        key("Right stick click", "Reload by hand", pad::RIGHT_CLICK | pad::LEFT_TRIGGER, "Drops the magazine. Reach to your belt with the left hand, hold its trigger to take a new one, and push it into the weapon. If the weapon was empty, draw the slide.")
+    } else {
+        key("X", "Reload", pad::X, "Reloads the weapon in your hand.")
+    });
+    weapons.extend([
+        if vr::two_hand_grab() != 0 {
+            key("Left trigger at the weapon", "Hold with both hands", pad::LEFT_TRIGGER, "Bring the left hand to the front of the weapon and hold its trigger. That steadies the aim.")
+        } else {
+            key("Left hand at the weapon", "Hold with both hands", 0, "Bring the left hand to the front of the weapon: it takes hold by itself and steadies the aim.")
+        },
+        key("Hold right trigger and swing", "Hit with your hand", pad::RIGHT_TRIGGER, "With empty hands or a knife: hold the trigger and swing your hand."),
+        key("Y while you aim", "Last weapon", pad::Y | pad::LEFT_TRIGGER, "Changes to the weapon you had before."),
+    ]);
+    vec![
+        ("Menus and view", vec![
+            key("Both grips + X", "This menu", BOTH | pad::X, "Opens and closes this menu anywhere in the game."),
+            key("Both grips + Y", "Recenter the view", BOTH | pad::Y, "Sit or stand the way you play and look ahead. The view then faces that way."),
+            key("Both grips + A", "Pause menu", BOTH | pad::A | pad::MENU, "The game's own menu, with the map, saving and settings. The menu button on the left controller does the same, unless SteamVR takes it."),
+        ]),
+        ("On foot", foot),
+        ("Phone, map and D-pad", phone),
+        ("Weapons", weapons),
+        ("Driving", vec![
+            key("Right trigger", "Drive", pad::RIGHT_TRIGGER, "The further you pull it, the faster you go."),
+            key("Left trigger", "Brake, reverse", pad::LEFT_TRIGGER, "Brakes, and drives backwards once you stand still."),
+            key("Left stick", "Steer", pad::LEFT_STICK, "Steers to the left and right."),
+            key("A", "Handbrake", pad::A, "For tight turns."),
+            key("Left stick click", "Horn", pad::LEFT_CLICK, "Sounds the horn. Cars with nitrous use it here too."),
+            key("B", "Headlights", pad::B, "Tap it for the lights, hold it to duck."),
+            key("Right grip", "Shoot", pad::RIGHT_GRIP, "Shoots with the weapon in your hand."),
+            key("Right stick click", "Look behind", pad::RIGHT_CLICK, "Shows what is behind the vehicle."),
+            key("Y", "Get out", pad::Y, "Stops and gets out."),
+        ]),
+        ("Flying", vec![
+            key("Left stick", "Climb, dive, roll", pad::LEFT_STICK, "Pull it back to climb, push it to dive, and roll to the sides."),
+            key("Right and left trigger", "More and less power", pad::RIGHT_TRIGGER | pad::LEFT_TRIGGER, "Right for more, left for less."),
+            key("X and B", "Turn left, turn right", pad::X | pad::B, "Turns the nose to the left with X and to the right with B."),
+            key("Left stick click", "Landing gear", pad::LEFT_CLICK, "Takes the wheels in and lets them out."),
+        ]),
+    ]
+}
+
+fn all_keys() -> Vec<Key> {
+    keys().into_iter().flat_map(|group| group.1).collect()
+}
+
+pub(super) fn lines(s: &State) -> Vec<Line> {
+    let (name, about) = match &s.menu.lesson.practice {
+        Some(_) => ("Stop practising", ["You can start again at any time.", ""]),
+        None => ("Practise now", ["Shows one thing at a time while you play", "and goes on when you have done it."]),
+    };
+    let second = if s.menu.lesson.practice.is_some() {
+        Big { item: Item::Skip, name: "Next step", about: ["Leaves out the step it shows now.", ""] }
+    } else {
+        Big { item: Item::Vr(VrRow::DpadMod), name: "D-pad button", about: ["What you hold to use the left stick", "as the game's D-pad."] }
+    };
+    let mut lines = vec![Line::Big(vec![Big { item: Item::Practice, name, about }, second])];
+    let mut at = 0;
+    for (name, keys) in keys() {
+        lines.push(Line::Head(name));
+        lines.extend((at..at + keys.len()).map(|i| Line::One(Item::Key(i))));
+        at += keys.len();
+    }
+    lines
+}
+
+/// A setting's name, value and explanation, for what is not one.
+pub(super) fn view(s: &State, item: Item) -> (&'static str, String, String) {
+    match item {
+        Item::Key(i) => all_keys().into_iter().nth(i).map_or(("", String::new(), String::new()), |k| (k.on, k.does.to_owned(), k.about.to_owned())),
+        Item::Practice => ("", s.menu.lesson.practice.as_ref().map_or(String::new(), Practice::place), "The menu closes and a small board shows both controllers with the button to press. Do what it says, and it goes on by itself. Both grips + B leaves a step out.".into()),
+        Item::Learn => ("", String::new(), "Opens the page with every button. Start there if you are new to this mod.".into()),
+        _ => ("", String::new(), String::new()),
+    }
+}
+
+/// Both controllers with the buttons of the line the cursor is on.
+pub(super) fn controllers(on: Option<Item>) -> Row {
+    let key = on.and_then(|item| if let Item::Key(i) = item { all_keys().into_iter().nth(i) } else { None });
+    match key {
+        Some(key) => row(Band::Pads { lit: key.lit }, vec![span(1, key.on, Tone::Heading), span(1, key.does, Tone::Text)]),
+        None => row(Band::Pads { lit: 0 }, vec![span(1, "Your controllers", Tone::Heading), span(1, "Left hand and right hand", Tone::Text)]),
+    }
+}
+
+pub(super) fn press(s: &mut State, item: Item) {
+    match item {
+        Item::Practice if s.menu.lesson.practice.is_some() => {
+            s.menu.lesson.practice = None;
+            s.menu.note = Some("Practice stopped.".to_owned());
+        }
+        Item::Practice => {
+            s.menu.lesson.practice = Some(Practice::new());
+            close(s);
+        }
+        Item::Skip => {
+            let over = s.menu.lesson.practice.as_mut().is_some_and(|p| !p.next());
+            if over {
+                s.menu.lesson.practice = None;
+            }
+            close(s);
+        }
+        _ => {}
+    }
+}
+
+/// What the practice looks at.
+#[derive(Clone, Copy, Default)]
+struct Now {
+    pad: vr::VrControllerState,
+    /// In play, without the title's menus and map.
+    play: bool,
+    foot: bool,
+    phone: bool,
+    map: bool,
+    armed: bool,
+    wheel: bool,
+    menu: bool,
+}
+
+impl Now {
+    fn read(menu: bool) -> Self {
+        let play = crate::modules::gameinput::in_play();
+        Self {
+            pad: vr::controller_state(),
+            play,
+            foot: play && crate::vehicle::seat() == crate::vehicle::Seat::None,
+            phone: crate::arm_ik::phone_out(),
+            map: crate::mouselook::map_active(),
+            armed: vr::current_weapon() != 0,
+            wheel: vr::radial_wheel_open(),
+            menu,
+        }
+    }
+
+    fn both(&self) -> bool {
+        self.pad.left_grip && self.pad.right_grip
+    }
+
+    fn walks(&self) -> bool {
+        self.pad.left_x.hypot(self.pad.left_y) > 0.5
+    }
+
+    /// The right stick is pushed to a side.
+    fn stick(&self) -> bool {
+        self.pad.right_x.hypot(self.pad.right_y) > 0.6
+    }
+}
+
+struct Step {
+    on: &'static str,
+    /// Two lines at most.
+    does: &'static str,
+    lit: u32,
+    done: fn(&Now) -> bool,
+    /// How long it has to be so.
+    hold_ms: u64,
+    /// What has to be so before, and what to do about it.
+    first: Option<(fn(&Now) -> bool, &'static str)>,
+}
+
+const fn step(on: &'static str, does: &'static str, lit: u32, hold_ms: u64, done: fn(&Now) -> bool) -> Step {
+    Step { on, does, lit, done, hold_ms, first: None }
+}
+
+const FOOT: (fn(&Now) -> bool, &str) = (|n| n.foot, "Get out of the vehicle first: Y");
+const EMPTY: (fn(&Now) -> bool, &str) = (|n| n.foot && !n.armed, "Put your weapon away first");
+const ARMED: (fn(&Now) -> bool, &str) = (|n| n.foot && n.armed, "Take a weapon first. Near your home you cannot.");
+const SEATED: (fn(&Now) -> bool, &str) = (|n| n.play && !n.foot, "Get into a car first: stand next to it, press Y");
+
+fn after(first: (fn(&Now) -> bool, &'static str), mut step: Step) -> Step {
+    step.first = Some(first);
+    step
+}
+
+fn steps() -> Vec<Step> {
+    let mut all = vec![
+        after(FOOT, step("Left stick", "Push it to walk.", pad::LEFT_STICK, 900, |n| n.walks())),
+        after(FOOT, step("Right stick", "Push it left or right to turn.", pad::RIGHT_STICK, 500, |n| n.pad.right_x.abs() > 0.5)),
+        after(FOOT, step("Left stick click", "Press it in while you walk, to run.", pad::LEFT_CLICK, 0, |n| n.pad.left_stick_click && n.walks())),
+        after(FOOT, step("A", "Jumps, or climbs over what is in front of you.", pad::A, 0, |n| n.pad.a && !n.both())),
+    ];
+    if phone_on_b() {
+        all.push(after(EMPTY, step("B", "Tap it to take out the phone.", pad::B, 0, |n| n.phone)));
+        all.push(after((|n| n.phone, "Take out the phone first: B"), step("Right stick", "Moves on the phone. A opens an app.", pad::RIGHT_STICK, 0, |n| n.stick())));
+        all.push(step("B", "Puts the phone away.", pad::B, 400, |n| n.play && !n.phone));
+        all.push(after(EMPTY, step("B twice, quickly", "Opens the map. B closes it again.", pad::B, 0, |n| n.map)));
+    }
+    if !no_dpad() {
+        let (how, lit) = dpad();
+        all.push(after(FOOT, step(how, "The D-pad. Down shows your task and the small map, right is for your partner.", lit, 0, |n| {
+            vr::dpad_mod_active(&n.pad) && n.pad.left_x.hypot(n.pad.left_y) > 0.45
+        })));
+    }
+    all.extend([
+        after(FOOT, step("Hold left grip + right stick", "The weapon wheel: push the stick to a weapon and let go of the grip.", pad::LEFT_GRIP | pad::RIGHT_STICK, 0, |n| n.wheel && n.stick())),
+        after(ARMED, step("Hold left trigger", "Aims: point your right hand at something.", pad::LEFT_TRIGGER, 900, |n| n.armed && n.pad.left_trigger > 0.6)),
+        after(ARMED, step("Right trigger", "Shoots. Point at the ground: people call the police.", pad::RIGHT_TRIGGER, 0, |n| n.armed && n.pad.right_trigger > 0.6)),
+    ]);
+    all.push(if vr::manual_reload() != 0 {
+        after(ARMED, step("Right stick click", "Drops the magazine. Take a new one at your belt with the left trigger and push it in.", pad::RIGHT_CLICK | pad::LEFT_TRIGGER, 0, |n| n.pad.right_stick_click))
+    } else {
+        after(ARMED, step("X", "Reloads.", pad::X, 0, |n| n.armed && n.pad.x && !n.both()))
+    });
+    let (how, away) = if vr::holsters() != 0 {
+        (("Right grip at your hip", pad::RIGHT_GRIP), "Reach to your right hip. When it buzzes, squeeze: this puts the weapon away.")
+    } else {
+        (("Left grip", pad::LEFT_GRIP), "A short squeeze puts the weapon away.")
+    };
+    all.extend([
+        after(ARMED, step(how.0, away, how.1, 300, |n| n.foot && !n.armed)),
+        after(FOOT, step(how.0, "The same again takes it out.", how.1, 300, |n| n.armed)),
+        after(FOOT, step("Y", "Stand next to a car and press it to get in.", pad::Y, 0, |n| n.play && !n.foot)),
+        after(SEATED, step("Right trigger", "Drives. The left stick steers.", pad::RIGHT_TRIGGER | pad::LEFT_STICK, 1200, |n| n.pad.right_trigger > 0.3)),
+        after(SEATED, step("Left trigger", "Brakes, and drives backwards.", pad::LEFT_TRIGGER, 300, |n| n.pad.left_trigger > 0.5)),
+        after(SEATED, step("Y", "Gets out again.", pad::Y, 0, |n| n.foot)),
+        step("Both grips + Y", "Look ahead first: this makes it the middle of your view.", BOTH | pad::Y, 0, |n| n.both() && n.pad.y),
+        step("Both grips + X", "Opens the menu of this mod. Every button is listed there, under Learn.", BOTH | pad::X, 0, |n| n.menu),
+    ]);
+    all
+}
+
+const PRAISE: Duration = Duration::from_millis(1100);
+
+pub(super) struct Practice {
+    steps: Vec<Step>,
+    at: usize,
+    /// What has to be so before was so: what it asks for may end that.
+    ready: bool,
+    /// Since when what it asks for is so.
+    since: Option<Instant>,
+    /// When the step was done.
+    done: Option<Instant>,
+    /// Both grips and B are held, which leaves the step out.
+    skips: bool,
+}
+
+impl Practice {
+    fn new() -> Self {
+        Self { steps: steps(), at: 0, ready: false, since: None, done: None, skips: false }
+    }
+
+    fn place(&self) -> String {
+        format!("{} of {}", self.at + 1, self.steps.len())
+    }
+
+    /// Goes on, unless this was the last step.
+    fn next(&mut self) -> bool {
+        (self.at, self.ready, self.since, self.done) = (self.at + 1, false, None, None);
+        self.at < self.steps.len()
+    }
+
+    /// What has to be done before this step.
+    fn blocked(&self, n: &Now) -> Option<&'static str> {
+        let step = &self.steps[self.at];
+        step.first.filter(|first| self.done.is_none() && !(first.0)(n) && !(self.ready && (step.done)(n))).map(|first| first.1)
+    }
+
+    /// Whether there is a step left.
+    fn poll(&mut self, n: &Now, now: Instant) -> bool {
+        let passed = |since: Option<Instant>, long: Duration| since.is_some_and(|at| now.saturating_duration_since(at) >= long);
+        if self.done.is_some() {
+            return !passed(self.done, PRAISE) || self.next();
+        }
+        let step = &self.steps[self.at];
+        self.ready |= step.first.is_none_or(|first| (first.0)(n));
+        if (step.done)(n) && self.blocked(n).is_none() {
+            if passed(Some(*self.since.get_or_insert(now)), Duration::from_millis(step.hold_ms)) {
+                self.done = Some(now);
+            }
+        } else {
+            self.since = None;
+        }
+        let skips = n.both() && n.pad.b;
+        if skips && !std::mem::replace(&mut self.skips, skips) {
+            return self.next();
+        }
+        self.skips = skips;
+        true
+    }
+
+    fn panel(&self, blocked: Option<&'static str>) -> Panel {
+        let step = &self.steps[self.at];
+        let mut lines = vec![span(1, step.on, Tone::Heading)];
+        lines.extend(wrap(step.does, 52).into_iter().take(2).map(|line| span(1, line, Tone::Text)));
+        if self.done.is_some() {
+            lines.push(span(1, "Well done!", Tone::Now));
+        } else if let Some(first) = blocked {
+            lines.push(span(1, first, Tone::Later));
+        }
+        board(vec![span(1, "Practice", Tone::Heading), span(15, self.place(), Tone::Value)], step.lit, lines, "Both grips + B: next step      Both grips + X: the menu, to stop")
+    }
+}
+
+const BOARD: u16 = 64;
+
+fn board(title: Vec<super::Span>, lit: u32, lines: Vec<super::Span>, foot: &'static str) -> Panel {
+    let rows = vec![row(Band::Title, title), row(Band::Pads { lit }, lines), rule(), row(Band::Plain, vec![span(1, foot, Tone::Dim)])];
+    Panel { columns: BOARD, rows }
+}
+
+/// What the menu keeps for this.
+#[derive(Default)]
+pub(super) struct Lesson {
+    pub(super) practice: Option<Practice>,
+    /// Since when a new player could be told where to learn the controls, and told them.
+    new: Option<Instant>,
+    /// What stands over the view: the step, whether it is done, and what comes before it.
+    drawn: Option<(usize, bool, Option<&'static str>)>,
+    next: Option<Instant>,
+}
+
+/// In play for this long before a new player is told, and told for this long.
+const SETTLE: Duration = Duration::from_secs(8);
+const TELL: Duration = Duration::from_secs(30);
+const EVERY: Duration = Duration::from_millis(25);
+
+/// Both grips and B are for the practice now, not for the title.
+static PRACTISING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn practising() -> bool {
+    PRACTISING.load(Ordering::Relaxed)
+}
+
+/// Follows the practice and draws it when it changed.
+pub(super) fn poll(s: &mut State, now: Instant) {
+    PRACTISING.store(s.menu.lesson.practice.is_some(), Ordering::Relaxed);
+    let idle = s.menu.lesson.practice.is_none() && s.menu.lesson.drawn.is_none() && vr::controls_learned() != 0;
+    if idle || !vr::active() || s.menu.lesson.next.is_some_and(|at| now < at) {
+        return;
+    }
+    s.menu.lesson.next = Some(now + EVERY);
+    let n = Now::read(s.menu.open);
+    follow(s, &n, now);
+}
+
+fn follow(s: &mut State, n: &Now, now: Instant) {
+    let lesson = &mut s.menu.lesson;
+    let mut want = None;
+    let mut panel = None;
+    if let Some(practice) = &mut lesson.practice {
+        if !practice.poll(n, now) {
+            lesson.practice = None;
+            vr::set_controls_learned(2);
+            vr::save_settings();
+            if s.menu.open {
+                s.menu.page = LEARN_PAGE;
+                s.menu.note = Some("That was the last step. Here you can look up every button.".to_owned());
+                super::show(s);
+            }
+        } else if n.play && !n.menu && n.pad.active {
+            let blocked = practice.blocked(n);
+            want = Some((practice.at, practice.done.is_some(), blocked));
+            panel = (want != lesson.drawn).then(|| practice.panel(blocked));
+        }
+    } else if vr::controls_learned() == 0 {
+        if n.menu {
+            lesson.new = None;
+            vr::set_controls_learned(1);
+            vr::save_settings();
+        } else if !n.play || !n.pad.active {
+            lesson.new = None;
+        } else {
+            let since = now.saturating_duration_since(*lesson.new.get_or_insert(now));
+            if since >= SETTLE + TELL {
+                vr::set_controls_learned(1);
+                vr::save_settings();
+            } else if since >= SETTLE {
+                want = Some((usize::MAX, false, None));
+                panel = (want != lesson.drawn).then(welcome);
+            }
+        }
+    }
+    let lesson = &mut s.menu.lesson;
+    if let Some(panel) = panel {
+        overlay::show_in_view(panel);
+    } else if want.is_none() && lesson.drawn.is_some() && s.menu.weapon_menu.is_none() {
+        overlay::hide_in_view();
+    }
+    lesson.drawn = want;
+}
+
+fn welcome() -> Panel {
+    let lines = vec![
+        span(1, "Both grips + X", Tone::Heading),
+        span(1, "opens the menu of this mod.", Tone::Text),
+        span(1, "Learn the controls shows you every button.", Tone::Text),
+    ];
+    board(vec![span(1, "New here?", Tone::Heading)], pad::LEFT_GRIP | pad::RIGHT_GRIP | pad::X, lines, "This shows only once.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ABOUT_ROWS, COLUMNS, start};
+    use super::*;
+
+    fn every_way(mut check: impl FnMut()) {
+        for way in 0..6 * 3 * 2 * 2 * 2 {
+            vr::set_dpad_mod_mode(way % 6);
+            vr::set_phone_controls(way / 6 % 3);
+            vr::set_holsters(way / 18 % 2);
+            vr::set_manual_reload(way / 36 % 2);
+            vr::set_two_hand_grab(way / 72);
+            check();
+        }
+    }
+
+    #[test]
+    fn what_the_buttons_do_fits_whatever_is_set() {
+        if !start::tests::in_headset() {
+            return;
+        }
+        every_way(|| {
+            for key in all_keys() {
+                assert!(key.on.len() < usize::from(DOES_AT - 2), "{}", key.on);
+                assert!(wrap(key.about, overlay::menu_text_columns(COLUMNS - 2)).len() <= ABOUT_ROWS, "{}", key.about);
+            }
+            for step in steps() {
+                assert!(step.lit != 0 && wrap(step.does, 52).len() <= 2, "{}", step.does);
+                assert!(step.first.is_none_or(|first| first.1.len() <= 52));
+            }
+        });
+        let mut practice = Practice::new();
+        start::tests::draw_panel(&practice.panel(None), "practice");
+        practice.at = 5;
+        start::tests::draw_panel(&practice.panel(practice.blocked(&Now::default())), "practice-first");
+        practice.done = Some(Instant::now());
+        start::tests::draw_panel(&practice.panel(None), "practice-done");
+        start::tests::draw_panel(&welcome(), "welcome");
+    }
+
+    #[test]
+    fn the_practice_goes_on_when_a_step_is_done_or_left_out() {
+        if !start::tests::in_headset() {
+            return;
+        }
+        let t0 = Instant::now();
+        let ms = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut practice = Practice::new();
+        let mut n = Now { play: true, foot: true, ..Now::default() };
+        assert!(practice.poll(&n, ms(0)) && practice.done.is_none());
+        // Walking for a moment, not a touch of the stick.
+        n.pad.left_y = 1.0;
+        assert!(practice.poll(&n, ms(100)) && practice.poll(&n, ms(900)) && practice.done.is_none());
+        assert!(practice.poll(&n, ms(1100)) && practice.done.is_some() && practice.at == 0);
+        assert!(practice.poll(&n, ms(2300)) && practice.done.is_none() && practice.at == 1);
+        // Seated it says what comes first, and does not count.
+        n.foot = false;
+        n.pad.right_x = 1.0;
+        assert!(practice.blocked(&n).is_some());
+        // Both grips and B leave one out for each press.
+        (n.pad.left_grip, n.pad.right_grip, n.pad.b) = (true, true, true);
+        assert!(practice.poll(&n, ms(2400)) && practice.poll(&n, ms(2500)) && practice.at == 2);
+        for at in 3..practice.steps.len() {
+            n.pad.b = false;
+            assert!(practice.poll(&n, ms(2600)));
+            n.pad.b = true;
+            assert!(practice.poll(&n, ms(2700)) && practice.at == at);
+        }
+        n.pad.b = false;
+        assert!(practice.poll(&n, ms(2800)));
+        n.pad.b = true;
+        assert!(!practice.poll(&n, ms(2900)));
+    }
+
+    #[test]
+    fn a_new_player_is_told_once_where_the_controls_are() {
+        if !start::tests::in_headset() {
+            return;
+        }
+        let t0 = Instant::now();
+        let mut s = start::tests::opened(super::super::START_PAGE);
+        s.menu.open = false;
+        let mut n = Now { play: true, foot: true, ..Now::default() };
+        n.pad.active = true;
+        vr::set_controls_learned(0);
+        follow(&mut s, &n, t0);
+        assert_eq!(s.menu.lesson.drawn, None);
+        follow(&mut s, &n, t0 + SETTLE);
+        assert!(s.menu.lesson.drawn.is_some());
+        // Opening the menu is all it asks for.
+        n.menu = true;
+        follow(&mut s, &n, t0 + SETTLE + EVERY);
+        assert_eq!((s.menu.lesson.drawn, vr::controls_learned()), (None, 1));
+        n.menu = false;
+        follow(&mut s, &n, t0 + 2 * SETTLE);
+        assert_eq!(s.menu.lesson.drawn, None);
+    }
+}

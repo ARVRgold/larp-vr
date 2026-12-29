@@ -52,6 +52,8 @@ pub fn held_size() -> f32 {
 option!(HOLSTERS, holsters, set_holsters, 1);
 /// The right controller points at the settings menu's rows and its trigger chooses them.
 option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
+/// How far the player is with the controls: 0 never told where to learn them, 1 told, 2 practised.
+option!(CONTROLS_LEARNED, controls_learned, set_controls_learned, 2);
 /// The phone in the hand: 0 as the title has it, 1 with the right stick as its D-pad, 2 also taken
 /// out with B.
 option!(PHONE_CONTROLS, phone_controls, set_phone_controls, 2);
