@@ -36,7 +36,7 @@ pub use pose_lead::{HeadAim, head_lead, set_head_lead};
 pub mod late_warp;
 pub use late_warp::{late_warp, set_late_warp};
 mod view_tilt;
-pub use view_tilt::{set_view_tilt, view_tilt, view_tilt_rad};
+pub use view_tilt::{set_view_tilt, view_tilt, view_tilt_rad, view_tilt_size};
 mod comfort;
 mod weapon_calib;
 pub use weapon_calib::{note_weapon_in_hand, note_tool, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
@@ -1993,7 +1993,7 @@ pub fn set_fov_scale(scale: f32) {
     FOV_SCALE_X100.store((scale.clamp(0.0, 2.0) * 100.0).round() as u32, Ordering::Relaxed);
 }
 pub fn cam_fov_deg() -> f32 {
-    let base = CAM_FOV_DEG.load(Ordering::Relaxed) as f32;
+    let base = view_tilt::vfov(CAM_FOV_DEG.load(Ordering::Relaxed) as f32);
     if base >= 55.0 && asym_aer_cant_active() {
         let (w, h) = crate::dlss::output_size().unwrap_or((1, 1));
         if w > 1 && h > 1

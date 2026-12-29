@@ -1141,7 +1141,10 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::CameraPrediction => vr::set_camera_prediction(idx as u32),
         VrRow::HeadLead => vr::set_head_lead(idx as u32),
         VrRow::LateWarp => vr::set_late_warp(idx as u32),
-        VrRow::ViewTilt => vr::set_view_tilt(idx as u32),
+        VrRow::ViewTilt => {
+            vr::set_view_tilt(idx as u32);
+            s.menu.note = Some("View Tilt saved. Restart the game to apply.".to_owned());
+        }
         VrRow::AfwNear => vr::set_afw_near(idx as u32),
         VrRow::AerCabinSr => vr::set_aer_cabin_sr(idx != 0),
         VrRow::AerMotionRecovery => vr::set_aer_motion_recovery(idx != 0),
@@ -1370,7 +1373,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::CameraPrediction => ("Camera Motion Prediction", "Experimental. Predict game camera movement for Hybrid and PureDark AFW with or without DLSS FG. Disable if you notice edge shimmer."),
         VrRow::HeadLead => ("Head Latency Compensation", "Experimental. Native Stereo only. Draws each picture for where your head will be when the headset shows it, so its edge keeps up with fast turns. Try Half if the view overshoots when you stop."),
         VrRow::LateWarp => ("Late Head Warp", "Native Stereo with DLSS only. Moves each picture to where your head is just before the headset shows it, so leaning and walking around keep up with you. Fills the edge that a fast turn uncovers."),
-        VrRow::ViewTilt => ("View Tilt", "Native Stereo only. Draws a little less sky and a little more ground, to match what the headset shows. A 4:3 resolution with a field of view near 96 then covers the view, which leaves more pixels or more speed."),
+        VrRow::ViewTilt => ("View Tilt", "Native Stereo only. Headsets show more ground than sky, but the title draws as much of both. This leaves out the sky that you cannot see: faster at the same sharpness, or room for a higher resolution. Restart to apply."),
         VrRow::AfwNear => ("Disable AFW up close", "PureDark AFW and Kestrel Hybrid. Inside this distance each eye shows its own last real image, turned with the head, instead of a reconstruction. Removes halos and trails around hands and close objects but may add judder to them."),
         VrRow::AfwNearVeh => ("Disable AFW in Vehicle", "PureDark AFW cockpit-only bypass (1.35 m) while driving. Keeps car interior and mirrors on the real eye without affecting on-foot."),
         VrRow::HybridFill => ("Hybrid edge fill (experimental)", "Native AFW fallback only. Look for background at stereo edges using both eyes. PureDark output is unchanged."),
@@ -2560,7 +2563,7 @@ fn show_controls(s: &State) {
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists => ("restart", Tone::Dim),
+        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists | VrRow::ViewTilt => ("restart", Tone::Dim),
         _ => ("now", Tone::Now),
     }
 }

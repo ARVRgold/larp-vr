@@ -71,13 +71,20 @@ struct Opt {
 impl Opt {
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
-        if matches!(self.def.target, Target::OutputSize { .. }) && vr_output::automatic(self) {
-            return Some(vr_output::current());
+        let chosen = || {
+            self.env
+                .as_ref()
+                .map(|e| e.1)
+                .or_else(|| self.running.map(|i| self.def.choices[i].value))
+        };
+        if matches!(self.def.target, Target::OutputSize { .. }) {
+            let v = if vr_output::automatic(self) { Some(vr_output::current()) } else { chosen() };
+            return v.map(|v| {
+                let (w, h) = larp_gpu::vr::view_tilt_size(size_of(v));
+                size(w, h)
+            });
         }
-        self.env
-            .as_ref()
-            .map(|e| e.1)
-            .or_else(|| self.running.map(|i| self.def.choices[i].value))
+        chosen()
     }
 
     /// When a change takes effect in this run. One of the layer's own

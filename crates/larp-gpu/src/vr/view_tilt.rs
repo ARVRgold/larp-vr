@@ -3,11 +3,15 @@
 //! A headset sees further down than up (a Quest 3 about 55 against 44 degrees), while the title
 //! draws as far up as down. So part of every picture is sky that nobody sees, and the bottom of
 //! the view is missing unless the whole picture is made taller. Pitching both eyes' camera down by
-//! half the difference lets a lower picture cover the view. The projection stays symmetric and the
-//! same for both eyes, so nothing that reads it changes. The warp turns the rays back.
+//! half the difference lets a lower picture cover the view: the run draws the chosen width at 4:3,
+//! with the field of view that keeps the pixels as dense as they were. The projection stays
+//! symmetric and the same for both eyes, so nothing that reads it changes. The warp turns the rays
+//! back.
 //!
+//! The title makes its targets once, so the switch counts from the next start.
 //! The angle travels with the pose tag, so a picture is always turned back by its own tilt.
 use super::stereo::{F_VIEW_TILT, StereoConstants};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 static MODE: AtomicU32 = AtomicU32::new(0);
@@ -16,6 +20,43 @@ pub fn view_tilt() -> u32 {
 }
 pub fn set_view_tilt(n: u32) {
     MODE.store(n.min(1), Relaxed);
+}
+
+/// Whether this run uses it: the switch as the title started.
+fn running() -> bool {
+    static AT_START: OnceLock<bool> = OnceLock::new();
+    *AT_START.get_or_init(|| super::active() && view_tilt() != 0 && super::native_selected())
+}
+
+/// The share of the chosen height that this run draws (`f32` bits).
+static KEPT: AtomicU32 = AtomicU32::new(1f32.to_bits());
+
+fn lower((w, h): (u32, u32)) -> (u32, u32) {
+    (w, h.min((w * 3 / 4).next_multiple_of(8)))
+}
+/// The size to draw for the one that was chosen. Asked while the title starts.
+pub fn view_tilt_size(chosen: (u32, u32)) -> (u32, u32) {
+    if !running() || chosen.0 == 0 || chosen.1 == 0 {
+        return chosen;
+    }
+    let drawn = lower(chosen);
+    let kept = drawn.1 as f32 / chosen.1 as f32;
+    if KEPT.swap(kept.to_bits(), Relaxed) != kept.to_bits() {
+        super::vr_log(&format!("vr: View Tilt draws {}x{} of {}x{}", drawn.0, drawn.1, chosen.0, chosen.1));
+    }
+    drawn
+}
+
+/// `vfov` (degrees) for a picture that keeps this share of its height at the same density.
+fn narrowed(vfov: f32, kept: f32) -> f32 {
+    // Below 55 degrees the camera counts as the title's own and is left alone.
+    if kept >= 1.0 || vfov < 55.0 {
+        return vfov;
+    }
+    (2.0 * ((0.5 * vfov.to_radians()).tan() * kept).atan()).to_degrees().max(55.0)
+}
+pub(super) fn vfov(chosen: f32) -> f32 {
+    narrowed(chosen, f32::from_bits(KEPT.load(Relaxed)))
 }
 
 /// No headset is this far off centre. Anything past it is a bad report.
@@ -31,7 +72,7 @@ fn middle(fovs: [[f32; 4]; 2]) -> f32 {
 /// How far to pitch the next picture's camera down (radians). Zero wherever the picture is a
 /// window or a screen instead of the view.
 pub fn view_tilt_rad() -> f32 {
-    if view_tilt() == 0 || !super::native_stereo() || super::display_mode() != 0 || super::in_cutscene() {
+    if !running() || !super::native_stereo() || super::display_mode() != 0 || super::in_cutscene() {
         return 0.0;
     }
     super::xr_eye_fovs().map_or(0.0, middle)
@@ -58,6 +99,28 @@ pub(super) fn of(c: &StereoConstants) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lower_picture_keeps_its_width_and_density() {
+        for (chosen, drawn) in [
+            ((2304, 2144), (2304, 1728)),
+            ((2688, 2496), (2688, 2016)),
+            ((4096, 4096), (4096, 3072)),
+            ((2560, 1920), (2560, 1920)),
+            ((3840, 2160), (3840, 2160)),
+        ] {
+            assert_eq!(lower(chosen), drawn);
+            let kept = drawn.1 as f32 / chosen.1 as f32;
+            for vfov in [80.0f32, 92.0, 108.0] {
+                let density = |h: u32, deg: f32| h as f32 / (0.5 * deg.to_radians()).tan();
+                let (was, is) = (density(chosen.1, vfov), density(drawn.1, narrowed(vfov, kept)));
+                assert!((is / was - 1.0).abs() < 1e-4, "{chosen:?} at {vfov}: {was} {is}");
+            }
+        }
+        // Even: the title halves its targets. And never so narrow that the camera hook lets go.
+        assert_eq!(lower((2856, 2440)).1 % 8, 0);
+        assert_eq!((narrowed(60.0, 0.75), narrowed(0.0, 0.75)), (55.0, 0.0));
+    }
 
     #[test]
     fn the_middle_of_the_view_becomes_straight_ahead() {
