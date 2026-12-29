@@ -157,6 +157,9 @@ enum Place {
     Top = 2,
     /// Over the live 3D view in the headset only ([`show_in_view`]).
     View = 3,
+    /// Over the title's flat screens in the headset only: the panel at the
+    /// top once more, at a size to read there ([`show_at_top`]).
+    Screen = 4,
 }
 
 const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
@@ -180,7 +183,7 @@ enum Content {
     Painted(Painter),
 }
 
-static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
+static SLOTS: [Slot; 5] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 5];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -267,13 +270,20 @@ pub fn panel_scale() -> u32 {
 }
 
 /// Shows `panel` in the middle of the top from the next present on, in
-/// place of the one shown there.
-pub(crate) fn show_at_top(panel: Panel) {
+/// place of the one shown there; with `headset` also over the title's flat
+/// screens in the headset.
+pub(crate) fn show_at_top(panel: Panel, headset: bool) {
+    if headset {
+        put(Place::Screen, panel.clone());
+    } else {
+        take_away(Place::Screen);
+    }
     put(Place::Top, panel);
 }
 
 /// Shows no panel at the top from the next present on.
 pub(crate) fn hide_top() {
+    take_away(Place::Screen);
     take_away(Place::Top);
 }
 
@@ -319,6 +329,11 @@ pub fn menu_shown() -> bool {
 /// Whether a non-menu HUD overlay (Performance Overlay or Pipeline Progress) is shown.
 pub(crate) fn hud_only_shown() -> bool {
     shown() && !menu_shown()
+}
+
+/// Whether a panel is to be drawn over the title's flat screens in the headset.
+pub(crate) fn screen_shown() -> bool {
+    SLOTS[Place::Screen as usize].shown.load(Ordering::Acquire)
 }
 
 /// A cell of the grid before scaling: the smoothed glyph (10 x 18) and a
@@ -807,7 +822,7 @@ fn squeeze_of(_width: u32, _height: u32) -> (u32, u32) {
     (4096, 4096)
 }
 
-pub(crate) use copy::{record, record_vr_hud};
+pub(crate) use copy::{record, record_vr_hud, record_vr_screen};
 
 /// A painted picture blended over the back buffer by each pixel's alpha:
 /// one triangle whose pixel shader reads the picture from an upload
@@ -1063,7 +1078,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * asked * steps).round() / steps).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
+    static DRAWN: [Mutex<Option<Drawn>>; 5] = [const { Mutex::new(None) }; 5];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -1171,6 +1186,8 @@ mod copy {
     /// pipeline banner) directly into a VR frame copy texture (`back`, in `COPY_DEST` state),
     /// inset inward by `vr::hud_scale()` so the FPS/GPU/CPU overlay sits comfortably inside the
     /// VR headset's FOV sweet spot while keeping full head-tracked 3D VR active!
+    /// `on_screen`: [`record_vr_screen`] draws the banner for this frame instead.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_vr_hud(
         host: &crate::host::Host,
         list: &ID3D12GraphicsCommandList,
@@ -1178,14 +1195,35 @@ mod copy {
         format: DXGI_FORMAT,
         width: u32,
         height: u32,
+        on_screen: bool,
     ) -> Option<Vec<ID3D12Resource>> {
         let texel = texel(format)?;
         let buffers: Vec<ID3D12Resource> = [Place::Corner, Place::Top, Place::View]
             .iter()
+            .filter(|&&place| !(on_screen && place == Place::Top))
             .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
             .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place, true))
             .collect();
         (!buffers.is_empty()).then_some(buffers)
+    }
+
+    /// Records the panel at [`Place::Screen`] into `back`, the plane the headset shows on top
+    /// of a flat screen (in `COPY_DEST` state). The buffer is kept as [`record`]'s are.
+    pub(crate) fn record_vr_screen(
+        host: &crate::host::Host,
+        list: &ID3D12GraphicsCommandList,
+        back: &ID3D12Resource,
+        format: DXGI_FORMAT,
+        width: u32,
+        height: u32,
+    ) -> Option<ID3D12Resource> {
+        record_one(host, list, back, format, texel(format)?, width, height, Place::Screen, true)
+    }
+
+    /// The scale at which a panel of `size` takes 45% of the width of the headset's picture:
+    /// readable, and what is below it stays in sight.
+    pub(super) fn view_scale((w, h): (u32, u32), (width, height): (u32, u32)) -> f32 {
+        (0.45 * width as f32 / w as f32).min(0.6 * height as f32 / h as f32).max(0.5)
     }
 
     /// [`record`] for the panel at `place`.
@@ -1217,13 +1255,15 @@ mod copy {
                     (raster(panel, Look::menu(s)), 0)
                 }
                 Place::View => {
-                    // 45% of the view's width: readable, and the weapon below stays in sight.
-                    let (w, h) = size(panel, &Look::menu(1));
-                    let s = (0.45 * width as f32 / w as f32).min(0.6 * height as f32 / h as f32).max(0.5);
+                    let s = view_scale(size(panel, &Look::menu(1)), (width, height));
                     // The menu's skin draws at whole scales only: draw larger and shrink.
                     let whole = s.ceil();
                     let shrink = s / whole;
                     (squeeze(raster(panel, Look::menu(whole as u32)), shrink, shrink), 0)
+                }
+                Place::Screen => {
+                    let s = view_scale(size(panel, &Look::corner(1.0)), (width, height));
+                    (raster(panel, Look::corner(s)), 0)
                 }
                 Place::Corner | Place::Top => {
                     let look = corner_look(panel, Output::new(place, width, height, format))?;
@@ -1290,7 +1330,7 @@ mod copy {
             match place {
                 Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
                 Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
-                Place::Top | Place::View => ((width - f.Width) / 2, inset),
+                Place::Top | Place::View | Place::Screen => ((width - f.Width) / 2, inset),
             }
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -1314,7 +1354,7 @@ mod copy {
 
     /// Positions a HUD panel (`Corner` performance overlay or `Top` banner) inside the VR FOV
     /// sweet spot using `vr::hud_scale()` so it is easily readable inside the headset.
-    fn vr_place(place: Place, panel: (u32, u32), output: (u32, u32), inset: u32) -> (u32, u32) {
+    pub(super) fn vr_place(place: Place, panel: (u32, u32), output: (u32, u32), inset: u32) -> (u32, u32) {
         let s = crate::vr::hud_scale().clamp(0.30, 1.0);
         let _pad_x = ((output.0 as f32) * (1.0 - s) * 0.5).round() as u32;
         let pad_y = ((output.1 as f32) * (1.0 - s) * 0.5).round() as u32;
@@ -1329,7 +1369,7 @@ mod copy {
             }
             Place::Top => ((output.0.saturating_sub(panel.0)) / 2, (inset + pad_y).min(max_y)),
             Place::Middle => ((output.0.saturating_sub(panel.0)) / 2, (output.1.saturating_sub(panel.1)) / 2),
-            Place::View => (max_x / 2, ((output.1 as f32 * 0.25) as u32).min(max_y)),
+            Place::View | Place::Screen => (max_x / 2, ((output.1 as f32 * 0.25) as u32).min(max_y)),
         }
     }
 
@@ -1367,7 +1407,7 @@ mod copy {
 
 #[cfg(test)]
 mod tests {
-    use super::{Band, Panel, Row, Span, Tone};
+    use super::{Band, Look, Panel, Place, Row, Span, Tone};
 
     fn row(spans: &[(u16, &str)]) -> Row {
         Row {
@@ -1428,5 +1468,32 @@ mod tests {
         };
         let panel = Panel { columns: 29, rows: vec![head] }.fit(0);
         assert_eq!(panel.columns, 29);
+    }
+
+    #[test]
+    fn the_headsets_progress_is_large_and_just_above_the_centre() {
+        let panel = Panel { columns: 40, rows: vec![row(&[(0, "Compiling shaders...")]), row(&[(0, "Pipelines")])] };
+        // The interface plane's size, and a scene's without one.
+        for output in [(3840, 2160), (2304, 2144)] {
+            let s = super::copy::view_scale(super::size(&panel, &Look::corner(1.0)), output);
+            let picture = super::raster(&panel, Look::corner(s));
+            assert!((picture.width as f32 / output.0 as f32 - 0.45).abs() < 0.001);
+            let (x, y) = super::copy::vr_place(Place::Screen, (picture.width, picture.height), output, 0);
+            assert!((2 * x + picture.width).abs_diff(output.0) <= 1);
+            assert_eq!(y, output.1 / 4);
+            assert!(y + picture.height < output.1 / 2);
+        }
+    }
+
+    #[test]
+    fn only_the_startups_progress_is_shown_on_the_headsets_screen() {
+        let panel = Panel { columns: 40, rows: vec![row(&[(0, "Compiling shaders...")])] };
+        super::show_at_top(panel.clone(), true);
+        assert!(super::screen_shown());
+        super::show_at_top(panel.clone(), false);
+        assert!(!super::screen_shown());
+        super::show_at_top(panel, true);
+        super::hide_top();
+        assert!(!super::screen_shown());
     }
 }
