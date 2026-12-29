@@ -406,10 +406,15 @@ fn size(panel: &Panel, look: &Look) -> (u32, u32) {
 }
 
 /// The largest whole scale at which the menu's panel fits the output, from
-/// one for each 1080 rows of it; 0 if it does not fit at 1.
+/// one for each 1080 rows of it (720 in a headset, whose pixels are spread
+/// over a far wider view); 0 if it does not fit at 1.
 fn scale(panel: &Panel, width: u32, height: u32) -> u32 {
+    scale_from(panel, width, height, if crate::vr::active() { 720 } else { 1080 })
+}
+
+fn scale_from(panel: &Panel, width: u32, height: u32, rows: u32) -> u32 {
     let (w, h) = size(panel, &Look::menu(1));
-    let mut s = (height / 1080).max(1);
+    let mut s = (height / rows).max(1);
     while s > 0 && (w * s > width || h * s > height) {
         s -= 1;
     }
@@ -1367,7 +1372,7 @@ mod copy {
 
 #[cfg(test)]
 mod tests {
-    use super::{Band, Panel, Row, Span, Tone};
+    use super::{Band, Look, Panel, Row, Span, Tone, scale_from, size};
 
     fn row(spans: &[(u16, &str)]) -> Row {
         Row {
@@ -1406,6 +1411,18 @@ mod tests {
             .fit(0);
         assert_eq!(panel.columns, 44);
         assert_eq!(columns(&panel.rows[0]), [0, 31]);
+    }
+
+    #[test]
+    fn the_menu_draws_larger_in_a_headset_where_it_fits() {
+        let lines = |n: usize| Panel { columns: 60, rows: (0..n).map(|_| row(&[(0, "Head Latency")])).collect() }.fit(0);
+        // A 16:9 output of 1440 rows: one whole scale on a monitor, two in a headset.
+        assert_eq!(scale_from(&lines(12), 2560, 1440, 1080), 1);
+        assert_eq!(scale_from(&lines(12), 2560, 1440, 720), 2);
+        // A panel too tall for twice the size keeps the size that fits.
+        let tall = lines(40);
+        assert!(2 * size(&tall, &Look::menu(1)).1 > 1440);
+        assert_eq!(scale_from(&tall, 2560, 1440, 720), 1);
     }
 
     #[test]
