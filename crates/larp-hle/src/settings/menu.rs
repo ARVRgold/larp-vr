@@ -293,6 +293,7 @@ enum VrRow {
 const VR_ROWS: &[VrRow] = &[
     VrRow::FirstPerson,
     VrRow::DisplayMode,
+    VrRow::Resolution,
     VrRow::StereoMode,
     VrRow::ReconstructionFramework,
     VrRow::AlternateOutput,
@@ -352,7 +353,6 @@ const VR_ROWS: &[VrRow] = &[
 ];
 
 const VR_ADV_ROWS: &[VrRow] = &[
-    VrRow::Resolution,
     VrRow::StereoModeAdv,
     VrRow::Vrs,
     VrRow::HairSync,
@@ -1336,7 +1336,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::FirstPerson => ("Camera Perspective", "Toggle First Person and Third Person live (or press F7)."),
         VrRow::DisplayMode => ("VR Display Mode", "VR (Head Tracked) is default, or choose a room-fixed 3D Screen (Small/Med/Large/IMAX)."),
         VrRow::ConsoleProfile => ("Console Profile", "Switch between Xbox Series X, Xbox Series S (lighter LODs for higher FPS), and PS5 Pro (VR-Tuned: higher textures/water/hair/shadows without heavy RR/RT/BVH)."),
-        VrRow::Resolution => ("Resolution", "Output render resolution (takes effect on next start; saved to settings.ini)."),
+        VrRow::Resolution => ("Resolution", "How sharp the picture is, per eye. Larger is sharper and costs some frame rate and video memory. Takes effect the next time you launch the game."),
         VrRow::StereoMode if larp_gpu::vr::stereo_mode() == DUAL_PASS_MODE =>
             ("Stereo Projection", "Dual Pass renders both eyes from one game update. Hybrid inserts intermediate pairs between complete stereo frames."),
         VrRow::NativeOutput => ("Native Output", "Hybrid or DLSS FG with per-eye motion. DLSS FG 3x and 4x require MFG support."),

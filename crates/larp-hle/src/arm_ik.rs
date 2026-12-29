@@ -3066,6 +3066,39 @@ fn grip_of(rows: &Matrix, axes: [V; 3], hand: Q) -> Option<Q> {
     (dot(cross(l[0], l[1]), l[2]) > 0.98).then(|| qfrom_columns(l[0], l[1], l[2]))
 }
 
+/// Where a thing that is no gun (binoculars, a knife, a bottle) sits in the hand: its turn and its
+/// place from the wrist. The palm's spot for weapons suits a pistol's grip; the fingers of these
+/// close where the title's own animation has the thing.
+type Seat = (Q, V);
+/// Seats seen in the title's animation while the thing was held still.
+static SEATS: Mutex<Vec<(u32, Seat)>> = Mutex::new(Vec::new());
+
+fn tools_seated() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_VR_TOOL_SEAT").as_deref() != Ok("0"))
+}
+
+fn seat(model: u32) -> Option<Seat> {
+    SEATS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|s| s.0 == model).map(|s| s.1)
+}
+
+/// The turn and place of `rows` seen from the wrist.
+fn seat_of(rows: &Matrix, body: Matrix, wrist: &Wrist) -> Option<Seat> {
+    let axes = basis(body)?;
+    let at = sub(axes.map(|a| dot(a, sub(world(rows[3]), world(body[3])))), wrist.to);
+    let at = qrot(conj(wrist.rotation), at);
+    (length(at) < IN_HAND).then_some((grip_of(rows, axes, wrist.rotation)?, at))
+}
+
+fn learn_seat(model: u32, seat: Seat) {
+    let mut seats = SEATS.lock().unwrap_or_else(|e| e.into_inner());
+    let was = seats.iter().position(|s| s.0 == model).map(|i| seats.remove(i).1);
+    seats.push((model, seat));
+    drop(seats);
+    let mm = |s: Seat| s.1.map(|v| (v * 1000.0).round());
+    vr::log_msg(&format!("vr: seat of model={model:08x} turn={:.4?} at_mm={:?} was_mm={:?}", seat.0, mm(seat), was.map(mm)));
+}
+
 /// Learns the rotation a weapon is held at once its draw is over. The animation turns the
 /// weapon in the hand while it is drawn or reloaded; whatever rotation was caught then used to
 /// stay for as long as the weapon was held.
@@ -3689,12 +3722,17 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 // The weapon keeps one rotation in the hand, whatever animation was running
                 // when it was taken: the grip it was calibrated on, or the one learned.
                 let used = weapon.map_or(0, |(_, used)| used);
+                let tool = ours && !part && used != 0 && !gunplay::is_gun(handle) && tools_seated();
                 // Mid-draw the animation's rotation says nothing about the grip.
                 let mid_draw = moved || (ours && !near);
                 let live = (!mid_draw).then(|| wrist.transform(body, rows)).flatten();
                 let live = live.and_then(|m| grip_of(&m, axes, wrist.rotation)).or(mid_draw.then_some(USUAL_GRIP));
                 if let Some(live) = live.filter(|_| !part && used != 0) {
                     let settled = !mid_draw && Settle::step(&mut SETTLE.lock().unwrap_or_else(|e| e.into_inner()), used, live, w.when);
+                    let seen = wrist.transform(body, rows).and_then(|m| seat_of(&m, body, wrist));
+                    if let Some(seen) = seen.filter(|_| settled && tool) {
+                        learn_seat(used, seen);
+                    }
                     if settled {
                         log_weapon_points(entity, used);
                         let was = vr::weapon_grip(used);
@@ -3706,7 +3744,11 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                         vr::log_msg(&format!("vr: weapon grip still model={used:08x} kept={kept} apart_deg={apart:.1?} grip={live:.4?}"));
                     }
                     // Until a grip is known the weapon follows the draw animation.
-                    let grip = vr::weapon_grip(used).unwrap_or(live);
+                    let sits = tool.then(|| seat(used).or(seen.filter(|_| !mid_draw))).flatten();
+                    let grip = sits.map(|s| s.0).or_else(|| vr::weapon_grip(used)).unwrap_or(live);
+                    if let Some((_, at)) = sits {
+                        palm = add(add(world(body[3]), world_dir(wrist.to)), world_dir(qrot(wrist.rotation, at)));
+                    }
                     for (i, unit_axis) in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].into_iter().enumerate() {
                         let size = length(xyz(new[i]));
                         let v = world_dir(qrot(wrist.rotation, qrot(grip, unit_axis)));
@@ -3714,10 +3756,12 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                     }
                 }
                 // LarpCity VR: per-weapon grip calibration from F10 (`vr::weapon_calib`).
-                let c = vr::weapon_calib(used);
+                // The usual correction is for guns: a tool sits as the title has it.
+                let c = if tool && !vr::weapon_is_calibrated(used) { [0; 12] } else { vr::weapon_calib(used) };
                 if !part && used != 0 {
-                    let turn = qmul(calib_turn(c[3] as f32, c[4] as f32, c[5] as f32), vr::weapon_grip(used).unwrap_or(USUAL_GRIP));
-                    let origin = add(palm_socket(), [c[0] as f32 * 0.001, c[1] as f32 * 0.001, c[2] as f32 * 0.001]);
+                    let (sits, at) = tool.then(|| seat(used)).flatten().unwrap_or_else(|| (vr::weapon_grip(used).unwrap_or(USUAL_GRIP), palm_socket()));
+                    let turn = qmul(calib_turn(c[3] as f32, c[4] as f32, c[5] as f32), sits);
+                    let origin = add(at, [c[0] as f32 * 0.001, c[1] as f32 * 0.001, c[2] as f32 * 0.001]);
                     gunplay::note(player, entity, handle, used);
                     let (grip, support) = weapon_points(entity, used, weapon_model(entity).1);
                     let place = |p: V| add(origin, qrot(turn, p));
