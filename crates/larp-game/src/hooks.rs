@@ -2047,6 +2047,9 @@ const HOOKS: &[Hooks] = &[Hooks {
         select: Function { rva: 0x83_17A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
+        // mov eax, ebp; and bpl, 0xfd.
+        scope_wait: Function { rva: 0xFB_A296, entry: &[0x89, 0xe8, 0x40, 0x80, 0xe5, 0xfd], rip_relative: &[] },
+        scope_waited: 0xFB_9DD4,
     }),
     // ja +326h becomes nops (fast mouse turns keep full motion vectors).
     turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
@@ -2238,6 +2241,17 @@ pub struct FirstPerson {
     /// that holds the view mode, a u32 at `view_mode_at` in it.
     pub view_state: usize,
     pub view_mode_at: usize,
+    /// Inside the title's per-frame update of its scope and binocular view:
+    /// the way taken while the follow camera is not the third-person one
+    /// (class 0x1F13C983). It keeps three flags of the frame before, two of
+    /// which hide the player (+0x155 bits 1 and 2, read at title+0x4A1ED60),
+    /// so that the player is not seen before the view is back behind them.
+    /// The caller-saved registers are free here: both ways in follow a call
+    /// and use none.
+    pub scope_wait: Function,
+    /// Offset in the image of where the update goes on, with or without
+    /// that wait.
+    pub scope_waited: usize,
 }
 
 /// Dynamic weather progression and seasonal schedule fixes (`apps/larp`
