@@ -10,7 +10,17 @@ use crate::host::transition;
 
 #[path="hybrid.rs"]
 pub(crate) mod hybrid;
+#[path="kernels.rs"]
+mod kernels;
+use kernels::Kernels;
 const SOURCE: &str = include_str!("vrstereo.hlsl");
+/// Compiled when the first picture was due, FXC kept the headset dark for more than ten seconds.
+static KERNELS: Kernels<5> = Kernels::new("Stereo", SOURCE, ["CS_Aim", "CS_Splat", "CS_Warp", "CS_Clear", "CS_HudQuad"]);
+
+/// Compiles (or loads) the warp's bytecode before the headset thread needs it.
+pub(crate) fn prewarm() {
+    KERNELS.prewarm();
+}
 
 // 63 constants + one descriptor table use all 64 root-signature DWORDs.
 const CONSTANTS: u32 = 63;
@@ -209,9 +219,7 @@ impl Shared {
             (root, heap)
         };
 
-        let make_pso = |entry: windows::core::PCSTR, label: &str| -> Result<ID3D12PipelineState, String> {
-            let bc = crate::host::compile(SOURCE, entry, windows::core::s!("cs_5_1"))
-                .map_err(|e| format!("vr stereo shader {label} compile failed: {e}"))?;
+        let make_pso = |bc: &[u8], label: &str| -> Result<ID3D12PipelineState, String> {
             let pso_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 pRootSignature: std::mem::ManuallyDrop::new(Some(root.clone())),
                 CS: D3D12_SHADER_BYTECODE { pShaderBytecode: bc.as_ptr().cast(), BytecodeLength: bc.len() },
@@ -219,14 +227,18 @@ impl Shared {
             };
             let res = unsafe { device.CreateComputePipelineState(&pso_desc) };
             std::mem::ManuallyDrop::into_inner(pso_desc.pRootSignature);
-            res.map_err(|e| format!("vr stereo PSO {label} failed: {e}"))
+            res.map_err(|e| {
+                KERNELS.refused();
+                format!("vr stereo PSO {label} failed: {e}")
+            })
         };
 
-        let pso_aim = make_pso(windows::core::s!("CS_Aim"), "CS_Aim")?;
-        let pso_splat = make_pso(windows::core::s!("CS_Splat"), "CS_Splat")?;
-        let pso_warp = make_pso(windows::core::s!("CS_Warp"), "CS_Warp")?;
-        let pso_clear = make_pso(windows::core::s!("CS_Clear"), "CS_Clear")?;
-        let pso_hud_quad = make_pso(windows::core::s!("CS_HudQuad"), "CS_HudQuad")?;
+        let [aim, splat, warp, clear, hud_quad] = KERNELS.bytecode()?;
+        let pso_aim = make_pso(aim, "CS_Aim")?;
+        let pso_splat = make_pso(splat, "CS_Splat")?;
+        let pso_warp = make_pso(warp, "CS_Warp")?;
+        let pso_clear = make_pso(clear, "CS_Clear")?;
+        let pso_hud_quad = make_pso(hud_quad, "CS_HudQuad")?;
 
         let (cpu, gpu, step) = unsafe {
             (
