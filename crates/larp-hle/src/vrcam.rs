@@ -663,7 +663,9 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         // 3. True Geometric Stereo (AER / Synced Sequential) eye shift + bit-exact OpenXR pose
         //    tag stamped into `camFrame.near` bits `1..6` (64-slot ring) for ALL VR modes (Depth 3D,
         //    Mono, AER, Synced) so `dlssfg` binds the exact rendered `head_q` directly to each frame!
-        let pose_tag = larp_gpu::vr::stamp_cam_render_pose_q(hd.head_q, hd.local_epoch, hd.aim);
+        // A scope's picture is a window straight ahead, not the view.
+        let tilt = if aim_zoom { 0.0 } else { larp_gpu::vr::view_tilt_rad() };
+        let pose_tag = larp_gpu::vr::stamp_cam_render_pose_q(hd.head_q, hd.local_epoch, hd.aim.tilted(tilt));
         let eye_center = f[3];
         let shifted = larp_gpu::vr::aer_next_eye_shift();
         let eye_bit = if let Some((eye, eye_shift_m)) = shifted {
@@ -685,6 +687,8 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         } else {
             0u32
         };
+        // After the roll, so that both eyes stay level with each other.
+        stereo_eye::pitch_down(f, tilt);
         if shifted.is_some() && larp_gpu::vr::native_stereo() {
             let fov=unsafe{(frame as *const u8).add(0x50).cast::<f32>().read_unaligned()};
             larp_gpu::vr::dual_camera(*f,fov,pose_tag,hd.local_epoch);

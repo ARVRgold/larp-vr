@@ -100,6 +100,9 @@ static const uint F_LATE           = 1u << 19;
 static const uint F_LATE_BETWEEN   = 1u << 20;
 // With F_LATE: the picture is as wide as the view, so only a turn uncovers something beside it.
 static const uint F_LATE_FILL      = 1u << 21;
+// View Tilt (`view_tilt.rs`): `aim_shift` holds how far down the picture's camera was pitched
+// (radians). Only with F_AER or F_FLAT, never together with F_AFW.
+static const uint F_VIEW_TILT      = 1u << 22;
 
 // Each eye's share of the disparity: +-0.5 normally; the aiming eye (VIVR) moves the split so one
 // eye gets 0 (the game's own camera, sights aligned) and the other the whole parallax.
@@ -869,6 +872,13 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         float sc, cc;
         sincos(cant, sc, cc);
         wr = float3(cc * wr.x + sc * wr.z, wr.y, cc * wr.z - sc * wr.x);
+    }
+    // The HUD keeps the head's axes (`wr_ui`), only the picture was drawn looking further down.
+    if ((flags & (F_VIEW_TILT | F_AFW)) == F_VIEW_TILT)
+    {
+        float st, ct;
+        sincos(aim_shift, st, ct);
+        wr = float3(wr.x, ct * wr.y - st * wr.z, st * wr.y + ct * wr.z);
     }
 
     if (wr.z > -1e-4)

@@ -32,6 +32,19 @@ pub(super) fn cant_yaw(frame: &mut [[f32; 4]; 4], cant_rad: f32) {
     }
 }
 
+/// Pitches the camera down around its own right axis (View Tilt). Leaves the position alone.
+pub(super) fn pitch_down(frame: &mut [[f32; 4]; 4], tilt: f32) {
+    if !tilt.is_finite() || tilt == 0.0 {
+        return;
+    }
+    let (s, c) = tilt.sin_cos();
+    let (fwd, up) = (frame[1], frame[2]);
+    for i in 0..3 {
+        frame[1][i] = c * fwd[i] - s * up[i];
+        frame[2][i] = c * up[i] + s * fwd[i];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +115,19 @@ mod tests {
             assert_eq!(apply(&mut camera, angle, 0.034), [0.034, 0., 0.]);
             assert_eq!(camera[..3], BASE[..3]);
         }
+    }
+    #[test]
+    fn pitch_down_looks_further_down_and_stays_put() {
+        let mut cam = BASE;
+        apply(&mut cam, 0.3, 0.032);
+        let level = cam;
+        pitch_down(&mut cam, 5.5_f32.to_radians());
+        let (s, c) = 5.5_f32.to_radians().sin_cos();
+        // The level view's forward lies above the middle of the picture. Its right does not move.
+        let seen = |row: usize| dot([level[1][0], level[1][1], level[1][2]], cam[row]);
+        assert!((seen(1) - c).abs() < 1e-6 && (seen(2) - s).abs() < 1e-6 && seen(0).abs() < 1e-6);
+        assert_eq!((cam[0], cam[3]), (level[0], level[3]));
+        assert!((0..3).all(|r| cam[r][3] == level[r][3]));
     }
     #[test]
     fn cant_yaw_matches_warp_unrotation() {

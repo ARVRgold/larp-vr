@@ -75,6 +75,9 @@ pub(crate) const F_D3D_PRIOR: u32 = 1 << 17;
 pub(crate) const F_LATE: u32 = 1 << 19;
 pub(crate) const F_LATE_BETWEEN: u32 = 1 << 20;
 pub(crate) const F_LATE_FILL: u32 = 1 << 21;
+/// View Tilt (`view_tilt.rs`): `aim_shift` holds how far down the picture's camera was pitched. Only
+/// with `F_AER` or `F_FLAT`, never together with `F_AFW` / `near_mm` (bits 17..31).
+pub(crate) const F_VIEW_TILT: u32 = 1 << 22;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

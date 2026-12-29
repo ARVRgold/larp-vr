@@ -7,7 +7,7 @@
 //! is left for the runtime is only its own transport delay.
 //!
 //! Scene motion, hands and controls keep their age. Only the head's own movement is caught up.
-use super::{DepthSnapshot, XrQuaternionf, q_conj, q_mul, q_norm, q_rotate, q_to_mat3, stereo};
+use super::{DepthSnapshot, XrQuaternionf, q_conj, q_mul, q_norm, q_rotate, q_to_mat3, stereo, view_tilt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -163,15 +163,19 @@ impl Shift {
         } else {
             c.flags &= !stereo::F_DEPTH_INVERTED;
         }
+        // The shader turns the ray into the camera's axes itself. What it adds to that ray, and
+        // the way on to the depth's axes, has to be in those axes too.
+        let tilt = view_tilt::of(c);
         c.rot = q_to_mat3(self.turn);
-        [c.asw_l, c.asw_r] = self.eyes;
+        [c.asw_l, c.asw_r] = self.eyes.map(|e| view_tilt::to_camera(e, tilt));
         let to_depth = q_norm(q_mul(q_conj(q_norm(depth_q)), q_norm(drawn_q)));
-        c.asw_qr = [to_depth.x, to_depth.y, to_depth.z, to_depth.w];
+        let [x, y, z] = view_tilt::to_camera([to_depth.x, to_depth.y, to_depth.z], tilt);
+        c.asw_qr = [x, y, z, to_depth.w];
         let apart = match (drawn_p, depth_p) {
             (Some(a), Some(b)) => std::array::from_fn(|i| (a[i] - b[i]) * scale),
             _ => [0.0; 3],
         };
-        [c.k, c.cap, c.conv_px] = q_rotate(q_conj(q_norm(drawn_q)), apart);
+        [c.k, c.cap, c.conv_px] = view_tilt::to_camera(q_rotate(q_conj(q_norm(drawn_q)), apart), tilt);
         c.afw_baseline = spacing;
         c.asw_stale_eye = 2;
         [c.rw, c.rh] = g.render;

@@ -35,6 +35,8 @@ mod pose_lead;
 pub use pose_lead::{HeadAim, head_lead, set_head_lead};
 pub mod late_warp;
 pub use late_warp::{late_warp, set_late_warp};
+mod view_tilt;
+pub use view_tilt::{set_view_tilt, view_tilt, view_tilt_rad};
 mod comfort;
 mod weapon_calib;
 pub use weapon_calib::{note_weapon_in_hand, note_tool, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
@@ -1488,6 +1490,7 @@ pub fn save_settings() {
          camera_prediction = {}\n\
          head_lead = {}\n\
          late_warp = {}\n\
+         view_tilt = {}\n\
          afw_near = {}\n\
          afw_near_veh = {}\n\
          hybrid_fill = {}\n\
@@ -1574,6 +1577,7 @@ pub fn save_settings() {
         camera_prediction(),
         head_lead(),
         late_warp(),
+        view_tilt(),
         afw_near(),
         afw_near_veh(),
         hybrid_fill(),
@@ -1719,6 +1723,7 @@ fn load_saved_settings() {
             "camera_prediction" => if let Ok(n) = val.parse::<u32>() { set_camera_prediction(n); loaded += 1; },
             "head_lead" => if let Ok(n) = val.parse::<u32>() { set_head_lead(n); loaded += 1; },
             "late_warp" => if let Ok(n) = val.parse::<u32>() { set_late_warp(n); loaded += 1; },
+            "view_tilt" => if let Ok(n) = val.parse::<u32>() { set_view_tilt(n); loaded += 1; },
             "afw_near" => if let Ok(n) = val.parse::<u32>() { set_afw_near(n); loaded += 1; },
             "afw_near_veh" => if let Ok(n) = val.parse::<u32>() { set_afw_near_veh(n); loaded += 1; },
             "hybrid_fill" => if let Ok(n) = val.parse::<u32>() { set_hybrid_fill(n); loaded += 1; },
@@ -5025,6 +5030,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         let mut selected_ids = None;
         let mut native_input = None;
         let mut native_aim = HeadAim::NONE;
+        let mut picture_tilt = 0.0;
         let mut native_guides = [None, None];
         let mut alternate_pass = None;
         let mut alternate_guide = None;
@@ -5149,6 +5155,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     mailbox.active_aer_slots[0].store(fl.slot as u32, Ordering::Release);
                     mailbox.active_aer_slots[1].store(fr.slot as u32, Ordering::Release);
                     let stale_eye: u32 = if fl.fence_val < fr.fence_val { 0 } else { 1 };
+                    picture_tilt = fl.aim.tilt();
                     let (stale, fresh) = if stale_eye == 0 { (fl, fr) } else { (fr, fl) };
                     // Both Alternate providers consume only the fresh eye's corrected SR motion.
                     // Keep it independent of the AFW, depth ASW and Kestrel flags.
@@ -5317,6 +5324,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 pick_ready(&mut g)
             };
             picked.map(|f| {
+                picture_tilt = f.aim.tilt();
                 mailbox.active_slot.store(f.slot as u32, Ordering::Release);
                 (
                     f.color.clone(),
@@ -5907,7 +5915,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             } else {
                 rot_mat
             };
-            let constants = StereoConstants {
+            let mut constants = StereoConstants {
                 src_w,
                 src_h,
                 rw,
@@ -5959,6 +5967,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 eye_half: if overlay_open { 0.0 } else { eye_half },
                 afw_baseline: baseline,
             };
+            if head_on && !overlay_open && native_stereo() && flags & (F_AER | F_FLAT) != 0 {
+                view_tilt::mark(&mut constants, picture_tilt);
+            }
 
             stages.mark("prepare");
             let kerosene_upload = if kerosene.poll() {

@@ -171,6 +171,10 @@ impl Head {
         let o = q_rotate(self.q, [if e == 0 { -0.5 } else { 0.5 } * IPD, 0.0, 0.0]);
         std::array::from_fn(|i| self.p[i] + o[i])
     }
+    /// A camera at this head, looking `deg` further down.
+    fn down(&self, deg: f32) -> Self {
+        Self { q: q_mul(self.q, head(0.0, -deg, [0.0; 3]).q), ..*self }
+    }
 }
 fn head(yaw: f32, pitch: f32, p: [f32; 3]) -> Head {
     let (y, w) = (yaw.to_radians() * 0.5).sin_cos();
@@ -311,10 +315,8 @@ fn the_warped_picture_matches_the_scene_from_the_new_head_pose() {
     let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
     let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
     let from = head(4.0, -3.0, [0.0; 3]);
-    let pair = drawn(&gpu, &from);
     // An in-between picture comes with the depth of a pair drawn a little later.
     let later = head(5.0, -3.5, [-0.012, 0.004, 0.006]);
-    let later_guides = drawn(&gpu, &later).guides;
     let cases = [
         ("still", from),
         ("step", head(4.0, -3.0, [0.03, 0.0, 0.0])),
@@ -323,35 +325,52 @@ fn the_warped_picture_matches_the_scene_from_the_new_head_pose() {
         ("turn_and_step", head(9.0, -6.0, [0.03, 0.01, -0.02])),
         ("between", head(7.0, -4.0, [-0.04, 0.01, 0.01])),
     ];
-    for (name, now) in cases {
-        let (ahead, guides) = if name == "between" { (later, &later_guides) } else { (from, &pair.guides) };
-        let want = [0, 1].map(|e| draw(&now, e, EYE, eye_view(e)));
-        let mut errors = [[(0.0, 0.0); 2]; 2];
-        // Turned only is what a runtime does with a picture that has no depth.
-        for (k, moved) in [false, true].into_iter().enumerate() {
-            let shift = Shift::new((from.q, moved.then_some(from.p)), (now.q, now.p), IPD, 1.0);
-            let mut c = constants();
-            let (drew, depth) = (moved.then_some(from.p), moved.then_some(ahead.p));
-            shift.apply(&mut c, guides, (from.q, drew), (ahead.q, depth), name == "between", IPD, 1.0);
-            gpu.run(|list| {
-                warp.record(&gpu.device, list, &pair.color[0], Some(&pair.color[1]), Some(&guides.depth[0]), None,
-                    Some(&guides.depth[1]), None, None, [&targets[0], &targets[1]], c, 0, 0).unwrap()
-            });
+    // The same with a camera that looked further down than the head (View Tilt).
+    for tilt in [0.0f32, 5.5] {
+        let (camera, camera_later) = (from.down(tilt), later.down(tilt));
+        let (pair, later_guides) = (drawn(&gpu, &camera), drawn(&gpu, &camera_later).guides);
+        let mut base = constants();
+        view_tilt::mark(&mut base, tilt.to_radians());
+        for (name, now) in cases {
+            let (ahead, guides) = if name == "between" { (later, &later_guides) } else { (from, &pair.guides) };
+            let want = [0, 1].map(|e| draw(&now, e, EYE, eye_view(e)));
+            let mut errors = [[(0.0, 0.0); 2]; 2];
+            // Turned only is what a runtime does with a picture that has no depth.
+            for (k, moved) in [false, true].into_iter().enumerate() {
+                let shift = Shift::new((from.q, moved.then_some(from.p)), (now.q, now.p), IPD, 1.0);
+                let mut c = base;
+                let (drew, depth) = (moved.then_some(from.p), moved.then_some(ahead.p));
+                shift.apply(&mut c, guides, (from.q, drew), (ahead.q, depth), name == "between", IPD, 1.0);
+                gpu.run(|list| {
+                    warp.record(&gpu.device, list, &pair.color[0], Some(&pair.color[1]), Some(&guides.depth[0]), None,
+                        Some(&guides.depth[1]), None, None, [&targets[0], &targets[1]], c, 0, 0).unwrap()
+                });
+                for e in 0..2 {
+                    let got = gpu.read(&targets[e], EYE);
+                    errors[k][e] = compare(&got, &want[e], e, &camera, &now);
+                    save(&format!("{name}-{tilt}-{}-{}", ["turned", "warped"][k], ["L", "R"][e]), got.into_iter());
+                }
+            }
             for e in 0..2 {
-                let got = gpu.read(&targets[e], EYE);
-                errors[k][e] = compare(&got, &want[e], e, &from, &now);
-                save(&format!("{name}-{}-{}", ["turned", "warped"][k], ["L", "R"][e]), got.into_iter());
+                save(&format!("{name}-truth-{}", ["L", "R"][e]), want[e].iter().map(|p| p.0));
+                println!("{name:<14} tilt {tilt} eye {e}: turned only mean {:.2} wrong {:.2}%   warped mean {:.2} wrong {:.2}%",
+                    errors[0][e].0, errors[0][e].1, errors[1][e].0, errors[1][e].1);
+                let (mean, wrong) = errors[1][e];
+                assert!(mean < 1.5 && wrong < 1.2, "{name} tilt {tilt} eye {e}");
+                if now.p != from.p {
+                    assert!(mean < errors[0][e].0 * 0.4, "{name} tilt {tilt} eye {e} barely moved");
+                }
             }
         }
+        // Without Late Head Warp the tilt alone has to be undone.
+        gpu.run(|list| {
+            warp.record(&gpu.device, list, &pair.color[0], Some(&pair.color[1]), Some(&pair.guides.depth[0]), None,
+                Some(&pair.guides.depth[1]), None, None, [&targets[0], &targets[1]], base, 0, 0).unwrap()
+        });
         for e in 0..2 {
-            save(&format!("{name}-truth-{}", ["L", "R"][e]), want[e].iter().map(|p| p.0));
-            println!("{name:<14} eye {e}: turned only mean {:.2} wrong {:.2}%   warped mean {:.2} wrong {:.2}%",
-                errors[0][e].0, errors[0][e].1, errors[1][e].0, errors[1][e].1);
-            let (mean, wrong) = errors[1][e];
-            assert!(mean < 1.5 && wrong < 1.2, "{name} eye {e}");
-            if now.p != from.p {
-                assert!(mean < errors[0][e].0 * 0.4, "{name} eye {e} barely moved");
-            }
+            let (mean, wrong) = compare(&gpu.read(&targets[e], EYE), &draw(&from, e, EYE, eye_view(e)), e, &camera, &from);
+            println!("no late warp   tilt {tilt} eye {e}: mean {mean:.2} wrong {wrong:.2}%");
+            assert!(mean < 1.5 && wrong < 1.2, "no late warp, tilt {tilt} eye {e}");
         }
     }
 }

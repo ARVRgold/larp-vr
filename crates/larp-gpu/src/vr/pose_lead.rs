@@ -44,6 +44,8 @@ pub struct HeadAim {
     space: u32,
     /// The head position the camera was put at (LOCAL metres), if it followed the head at all.
     eye: Option<[f32; 3]>,
+    /// How far the camera was pitched down from the head's pose (View Tilt, radians).
+    tilt: f32,
 }
 impl HeadAim {
     pub const NONE: Self = Self {
@@ -51,6 +53,7 @@ impl HeadAim {
         measured: [0.0, 0.0, 0.0, 1.0],
         space: 0,
         eye: None,
+        tilt: 0.0,
     };
     pub(super) fn new(base: i64, q: XrQuaternionf, space: u32) -> Self {
         Self {
@@ -58,11 +61,19 @@ impl HeadAim {
             measured: [q.x, q.y, q.z, q.w],
             space,
             eye: None,
+            tilt: 0.0,
         }
     }
     /// The same aim, for a camera put at this head position.
     pub fn at(self, eye: Option<[f32; 3]>) -> Self {
         Self { eye, ..self }
+    }
+    /// The same aim, for a camera pitched down by `tilt` radians.
+    pub fn tilted(self, tilt: f32) -> Self {
+        Self { tilt, ..self }
+    }
+    pub(super) fn tilt(&self) -> f32 {
+        self.tilt
     }
     pub(super) fn eye(&self, space: u32) -> Option<[f32; 3]> {
         self.eye.filter(|_| self.space == space)

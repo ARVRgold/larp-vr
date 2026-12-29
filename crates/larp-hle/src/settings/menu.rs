@@ -218,6 +218,7 @@ enum VrRow {
     CameraPrediction,
     HeadLead,
     LateWarp,
+    ViewTilt,
     AfwNear,
     AfwNearVeh,
     HybridFill,
@@ -368,6 +369,7 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::CameraPrediction,
     VrRow::HeadLead,
     VrRow::LateWarp,
+    VrRow::ViewTilt,
     VrRow::RtHistoryFix,
     VrRow::RtReflHistory,
     VrRow::HybridFill,
@@ -471,7 +473,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
                 VrRow::HybridFill => !hybrid && !osr && !alternate && !native,
                 VrRow::NativeDeferLists => native,
                 VrRow::CameraPrediction => !osr && !alternate && !native,
-                VrRow::HeadLead | VrRow::LateWarp => native,
+                VrRow::HeadLead | VrRow::LateWarp | VrRow::ViewTilt => native,
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
                 VrRow::AsymAer => larp_gpu::vr::stereo_mode() == 8,
                 VrRow::LateTick => native,
@@ -636,7 +638,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::AfwNearVeh => vec!["Off".into(), "On (1.35 m)".into()],
         VrRow::HybridReflect => vec!["Off".into(), "On".into(), "Debug (Magenta = Fixed, Cyan = Missed)".into()],
         VrRow::HybridDebug => vec!["Off".into(), "No reconstruction (flat)".into(), "Color paths".into()],
-        VrRow::CameraPrediction | VrRow::HybridFill | VrRow::LateWarp => vec!["Off".into(), "On".into()],
+        VrRow::CameraPrediction | VrRow::HybridFill | VrRow::LateWarp | VrRow::ViewTilt => vec!["Off".into(), "On".into()],
         VrRow::HeadLead => vec!["Off".into(), "Half".into(), "Full".into()],
         VrRow::WristPitch => (-18..=18).map(|i| match i {
             0 => "Auto (0 deg)".into(), _ => format!("{:+} deg", i*5)
@@ -833,6 +835,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::CameraPrediction => vr::camera_prediction() as usize,
         VrRow::HeadLead => vr::head_lead() as usize,
         VrRow::LateWarp => vr::late_warp() as usize,
+        VrRow::ViewTilt => vr::view_tilt() as usize,
         VrRow::AfwNear => vr::afw_near() as usize,
         VrRow::AfwNearVeh => vr::afw_near_veh() as usize,
         VrRow::HybridFill => vr::hybrid_fill() as usize,
@@ -1138,6 +1141,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::CameraPrediction => vr::set_camera_prediction(idx as u32),
         VrRow::HeadLead => vr::set_head_lead(idx as u32),
         VrRow::LateWarp => vr::set_late_warp(idx as u32),
+        VrRow::ViewTilt => vr::set_view_tilt(idx as u32),
         VrRow::AfwNear => vr::set_afw_near(idx as u32),
         VrRow::AerCabinSr => vr::set_aer_cabin_sr(idx != 0),
         VrRow::AerMotionRecovery => vr::set_aer_motion_recovery(idx != 0),
@@ -1366,6 +1370,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::CameraPrediction => ("Camera Motion Prediction", "Experimental. Predict game camera movement for Hybrid and PureDark AFW with or without DLSS FG. Disable if you notice edge shimmer."),
         VrRow::HeadLead => ("Head Latency Compensation", "Experimental. Native Stereo only. Draws each picture for where your head will be when the headset shows it, so its edge keeps up with fast turns. Try Half if the view overshoots when you stop."),
         VrRow::LateWarp => ("Late Head Warp", "Native Stereo with DLSS only. Moves each picture to where your head is just before the headset shows it, so leaning and walking around keep up with you. Fills the edge that a fast turn uncovers."),
+        VrRow::ViewTilt => ("View Tilt", "Native Stereo only. Draws a little less sky and a little more ground, to match what the headset shows. A 4:3 resolution with a field of view near 96 then covers the view, which leaves more pixels or more speed."),
         VrRow::AfwNear => ("Disable AFW up close", "PureDark AFW and Kestrel Hybrid. Inside this distance each eye shows its own last real image, turned with the head, instead of a reconstruction. Removes halos and trails around hands and close objects but may add judder to them."),
         VrRow::AfwNearVeh => ("Disable AFW in Vehicle", "PureDark AFW cockpit-only bypass (1.35 m) while driving. Keeps car interior and mirrors on the real eye without affecting on-foot."),
         VrRow::HybridFill => ("Hybrid edge fill (experimental)", "Native AFW fallback only. Look for background at stereo edges using both eyes. PureDark output is unchanged."),
@@ -3337,6 +3342,54 @@ mod tests {
     }
 
     #[test]
+    fn native_stereo_rows_are_saved_and_shown_only_there() {
+        use larp_gpu::vr;
+        const CHILD: &str = "LARP_TEST_NATIVE_ROWS";
+        let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
+            let root = std::env::temp_dir().join(format!("larp-native-rows-{}", std::process::id()));
+            std::fs::create_dir_all(root.join("larp")).unwrap();
+            // Without the title's code the menu cannot choose Native Stereo, but a start keeps it.
+            std::fs::write(root.join("larp/vr_settings.ini"), "stereo_mode = 10
+").unwrap();
+            let run = |kept: &str| {
+                let out = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                    .env(CHILD, &root).env("LOCALAPPDATA", &root).env("LARP_VR", "1").env("LARP_TEST_KEPT", kept)
+                    .output().unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+                (out.status.success() && stdout.contains("1 passed;"), stdout + &String::from_utf8_lossy(&out.stderr))
+            };
+            let (first, again) = (run(""), run("1"));
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(first.0, "{}", first.1);
+            assert!(again.0, "{}", again.1);
+            return;
+        };
+        let rows = [(VrRow::HeadLead, "head_lead", 2), (VrRow::LateWarp, "late_warp", 1), (VrRow::ViewTilt, "view_tilt", 1)];
+        assert!(vr::active());
+        let mut s = open_menu();
+        s.menu.page = VR_ADV_PAGE;
+        if std::env::var("LARP_TEST_KEPT").unwrap() == "1" {
+            // A new start finds what the last one saved.
+            for (row, key, max) in rows {
+                assert_eq!(vr_current_idx(&s, row), max, "{key}");
+            }
+            return;
+        }
+        for (row, key, max) in rows {
+            assert_eq!((vr_current_idx(&s, row), vr_choices(&s, row).len()), (0, max + 1), "{key}");
+            for i in 1..=max {
+                vr_apply(&mut s, row, i);
+                assert_eq!(vr_current_idx(&s, row), i);
+                assert!(std::fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap().contains(&format!("{key} = {i}\n")));
+            }
+            assert!(vr_rows_for(VR_ADV_PAGE).contains(&row), "{key}");
+        }
+        vr::set_stereo_mode(2);
+        assert!(!vr_rows_for(VR_ADV_PAGE).iter().any(|r| rows.iter().any(|(row, ..)| r == row)));
+    }
+
+    #[test]
     fn aer_menu_activates_afw_and_restores_frame_gen() {
         use larp_gpu::vr;
         // Menu confirmation writes settings. Isolate the file and global state.
@@ -3479,6 +3532,7 @@ mod tests {
             (VrRow::CameraPrediction,"camera_prediction",1),
             (VrRow::HeadLead,"head_lead",2),
             (VrRow::LateWarp,"late_warp",1),
+            (VrRow::ViewTilt,"view_tilt",1),
             (VrRow::AfwNear,"afw_near",5),
             (VrRow::HybridFill,"hybrid_fill",1),
             (VrRow::TrackedHands,"skeletal_ik",2),
