@@ -414,7 +414,9 @@ fn apply_darner_vr_settings(sharpen: &str) {
         ("DARNER_NO_AIM_VIGNETTE", "1"),
         ("DARNER_NO_LENS_FLARE", "1"),
         ("DARNER_NO_HEAT_HAZE", "1"),
+        ("DARNER_CUTSCENE_BARS", "0"),
         ("DARNER_SHARPEN", sharpen),
+        ("aspect_ratio", "4:3"),
     ];
     let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
     let mut seen = std::collections::BTreeSet::new();

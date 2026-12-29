@@ -51,6 +51,8 @@ pub(crate) const F_DEPTH_INVERTED: u32 = 1 << 3;
 #[allow(dead_code)]
 pub(crate) const F_HAS_UI: u32 = 1 << 4;
 pub(crate) const F_EDGE_GUIDE: u32 = 1 << 5;
+/// AER-only (`F_AER` set; `CS_Splat` / `F_EDGE_GUIDE` unused): per-eye canted Asymmetric AER.
+pub(crate) const F_ASYM_CANT: u32 = 1 << 5;
 pub(crate) const F_FLAT: u32 = 1 << 6;
 pub(crate) const F_OUT_LINEAR: u32 = 1 << 7;
 pub(crate) const F_AER: u32 = 1 << 8;

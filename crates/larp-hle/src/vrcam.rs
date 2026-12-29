@@ -671,6 +671,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             // Roll the actual camera before separating the eyes, so the stereo
             // baseline is horizontal in render space at any head tilt.
             let eye_delta = stereo_eye::apply(f, hd.roll, eye_shift_m);
+            stereo_eye::cant_yaw(f, larp_gpu::vr::asym_aer_cant_rad(eye as usize));
             for i in 0..3 {
                 total_delta[i] += eye_delta[i];
             }

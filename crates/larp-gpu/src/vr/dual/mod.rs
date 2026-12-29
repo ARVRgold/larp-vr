@@ -56,7 +56,7 @@ mod afw_state {
         is_native_stereo_mode()
     }
     pub fn symmetric_projection_enabled() -> bool {
-        !super::super::asym_aer()
+        true
     }
     pub fn vr_enabled() -> bool {
         is_native_stereo_mode() && super::super::head_tracking_live()
@@ -197,21 +197,12 @@ pub fn record(center: Matrix, vfov: f32, tag: u32, space: u32) {
     let (w, h) = crate::dlss::output_size().unwrap_or((1, 1));
     let y = vfov.to_radians() * 0.5;
     let x = (y.tan() * w as f32 / h.max(1) as f32).atan();
-    let fovs = if super::asym_aer()
-        && let Some([l, r]) = super::xr_eye_fovs()
-    {
-        [
-            math::Fovf { angle_left: l[0], angle_right: l[1], angle_up: l[2], angle_down: l[3] },
-            math::Fovf { angle_left: r[0], angle_right: r[1], angle_up: r[2], angle_down: r[3] },
-        ]
-    } else {
-        [math::Fovf {
-            angle_left: -x,
-            angle_right: x,
-            angle_up: y,
-            angle_down: -y,
-        }; 2]
-    };
+    let fovs = [math::Fovf {
+        angle_left: -x,
+        angle_right: x,
+        angle_up: y,
+        angle_down: -y,
+    }; 2];
     // camFrame is right/forward/up. The renderer consumes right/up/back.
     let center = camera(center);
     if !center.iter().flatten().all(|v| v.is_finite()) {

@@ -22,7 +22,7 @@ pub(crate) fn configure_at_launch() {
     let denoisers = std::env::var("LARP_TITLE_DENOISERS").unwrap_or_default();
     let available = denoisers.trim() != "0" && !denoisers.trim().eq_ignore_ascii_case("histories");
     let on = supported_mode()
-        && (crate::vr::rt_per_eye() || crate::vr::asym_aer() || crate::vr::stereo_mode() == 10)
+        && (crate::vr::rt_per_eye() || crate::vr::stereo_mode() == 10)
         && available;
     let _ = AT_START.set(on);
     let deferred = on && crate::vr::native_selected() && crate::vr::native_defer_lists() == 1;

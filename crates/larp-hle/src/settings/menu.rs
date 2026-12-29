@@ -1234,10 +1234,11 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::AsymAer => {
             let on = idx != 0;
             vr::set_asym_aer(on);
-            if on && !vr::rt_per_eye() {
-                vr::set_rt_per_eye(true);
-            }
-            s.menu.note = Some("AER per-eye history saved (auto-enables RT Per-Eye). Restart to apply.".to_owned());
+            s.menu.note = Some(if on {
+                "Asymmetric AER enabled (canted per-eye FOV, zero extra VRAM).".to_owned()
+            } else {
+                "Asymmetric AER disabled.".to_owned()
+            });
         }
         VrRow::RtHistoryFix => {
             vr::set_rt_history_fix(idx as u32);
@@ -1419,8 +1420,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::DlssNrStyle => ("DLSS-NR Style", "Selects DLSS 5 Neural Rendering style profile (Style A = 0, Style B = 1, Style C = 2). Applies live."),
         VrRow::Vrs => ("VR Variable Rate Shading", "D3D12 Tier 2 radial eye-tracked foveated shading rate on color passes."),
         VrRow::RayTracing => ("VR Ray Tracing", "Live RT toggle (Off uses an empty TLAS and skips BVH builds for max FPS with zero stale textures)."),
-        VrRow::RtPerEye => ("FIX RT GI and Reflection flickering", "Keeps GI and reflection histories separate for each eye. Restart to apply."),
-        VrRow::AsymAer => ("Asymmetric AER (Per-Eye RT)", "Increases clarity at the expense of VRAM (~0.4-1.8 GB extra) by isolating per-eye RT history for Alternate AER. Off keeps shared history for lower-VRAM GPUs."),
+        VrRow::RtPerEye => ("FIX RT GI and Reflection flickering", "Pros: Eliminates RT GI and reflection flickering in VR via separate per-eye histories (default ON). Cons: Uses ~0.4-1.5 GB extra VRAM + slight GPU cost; turn off on 8-12 GB GPUs. Restart to apply."),
+        VrRow::AsymAer => ("Asymmetric AER", "Cants each eye to match your headset's asymmetric FOV (~15% less wasted pixels = sharper image, zero extra VRAM, compatible with RT fix). Applies live."),
         VrRow::RtHistoryFix => ("RT Stereo History Fix", "Restart to apply. True Stereo (AER / Synced) only. Shortens RT denoiser history to cut cross-eye ghosting while keeping GI shadows stable."),
         VrRow::RtReflHistory => ("RT Reflection History", "Restart to apply. Frames the RT reflection denoiser accumulates (4 frames = clean water + reduced ghosting; 1 = no accumulation)."),
         VrRow::TimeOfDay => ("Time of Day", "Instantly jumps the title's world clock to Morning, Afternoon, Evening (sunset), or Night."),
@@ -2554,7 +2555,7 @@ fn show_controls(s: &State) {
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::AsymAer | VrRow::NativeDeferLists => ("restart", Tone::Dim),
+        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists => ("restart", Tone::Dim),
         _ => ("now", Tone::Now),
     }
 }
@@ -3388,6 +3389,7 @@ mod tests {
             return;
         }
         vr::set_stereo_mode(3);
+        vr::set_rt_per_eye(false);
         assert_eq!(vr_current_idx(s, VrRow::RtPerEye), 0);
         vr_apply(s, VrRow::RtPerEye, 1);
         assert_eq!(vr_current_idx(s, VrRow::RtPerEye), 1);
