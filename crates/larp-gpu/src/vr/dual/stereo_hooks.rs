@@ -1886,6 +1886,7 @@ unsafe fn run_dual_pass_frame(
     base: usize,
     rec: AfwFrameRecord,
 ) {
+    crate::vr::late_tick::pair_begins();
     super::local_shadow::begin();
     super::decal::begin_pair();
     light_mix::begin_pair();
@@ -2051,6 +2052,7 @@ unsafe fn run_dual_pass_frame(
     } else {
         false
     };
+    crate::vr::late_tick::first_eye_presented();
 
     if pass0_ok && !frame_dls.is_empty() && end_count == 0 {
         // ---- PASS 1 (Eye 1 Right, SAME Frame N!) ----
@@ -2253,6 +2255,7 @@ unsafe fn run_dual_pass_frame(
             unsafe { orig_free(m, dl) };
         }
     }
+    crate::vr::late_tick::pair_ends();
 }
 
 unsafe extern "system" fn hk_execute_draw_lists(mgr: usize, a2: usize) {
