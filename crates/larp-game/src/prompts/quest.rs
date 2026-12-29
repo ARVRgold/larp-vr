@@ -145,7 +145,7 @@ pub(crate) fn quest(
     glyph: &dyn Fn(char) -> Option<Glyph>,
 ) -> Result<Vec<u8>, Refusal> {
     let Icons { movie, icons } = read_icons(movie)?;
-    let glyphs: HashMap<char, Glyph> = "LGT"
+    let glyphs: HashMap<char, Glyph> = "LGRT"
         .chars()
         .filter_map(|character| Some((character, glyph(character)?)))
         .collect();
@@ -307,8 +307,10 @@ mod tests {
             let id = front(kept);
             assert_eq!(look(&redrawn, id), look(&movie, id), "{kept:?}");
         }
-        let grip = front(PadControl::LeftShoulder);
-        assert_ne!(look(&redrawn, grip), look(&movie, grip));
+        for grip in [PadControl::LeftShoulder, PadControl::RightShoulder] {
+            let id = front(grip);
+            assert_ne!(look(&redrawn, id), look(&movie, id), "{grip:?}");
+        }
     }
 
     #[test]
