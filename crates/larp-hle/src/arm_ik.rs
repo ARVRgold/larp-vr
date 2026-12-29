@@ -1158,6 +1158,28 @@ fn plan_with_fists(
             changes.push((idx, bone));
         }
     }
+    // The bones an outfit brings along are behind the skeleton's, unnamed and not in `map`. They
+    // go with the nearest part of the torso, or a shirt tears when the body squats.
+    if let Some((body, p)) = posed {
+        let torso: Vec<_> = p.moved.iter().enumerate().filter(|(i, _)| body.is_torso(*i)).filter_map(|(_, m)| *m).collect();
+        let behind = map.iter().filter_map(|&i| usize::try_from(i).ok()).max().map_or(0, |i| i + 1);
+        for idx in behind..poses.len() {
+            let mut bone = poses[idx];
+            if seen[idx] || !valid(bone) {
+                continue;
+            }
+            let far = |from: V| length(sub(position(bone), from));
+            let near = torso.iter().filter(|m| far(m.0) < 0.35).min_by(|a, b| far(a.0).total_cmp(&far(b.0)));
+            let Some(&(from, to, turn)) = near else { continue };
+            let (rot, pos) = (qmul(turn, orientation(bone)), add(to, qrot(turn, sub(position(bone), from))));
+            bone[..4].copy_from_slice(&qnorm(rot));
+            bone[4..7].copy_from_slice(&pos);
+            if valid(bone) {
+                seen[idx] = true;
+                changes.push((idx, bone));
+            }
+        }
+    }
     (!changes.is_empty()).then_some(changes)
 }
 
