@@ -18,6 +18,9 @@
 //! After an `@` comes the grip the correction was made on: the weapon's rotation in the hand, as
 //! a quaternion. The title's animations hold a weapon differently while it is drawn, aimed or
 //! reloaded, so without a fixed grip the same correction gave a different result each time.
+//!
+//! A gun held as the title holds it (`weapon_seat`) starts from another place, so it has its own
+//! corrections, on lines `seat_1b06d571 = ...` that older versions skip.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -54,11 +57,46 @@ struct Table {
     tools: HashSet<u32>,
     /// The file is from before that: its corrections of tools start from the pistol's place.
     old_tools: bool,
+    /// Guns seen in the hand.
+    guns: HashSet<u32>,
+    /// Their corrections while they sit where the title holds them: in use, and in the file.
+    seats: HashMap<u32, Calib>,
+    saved_seats: HashMap<u32, Calib>,
 }
 
 impl Table {
+    fn new(text: &str) -> Self {
+        let (mut saved, grips, seats) = (parse(text), parse_grips(text), parse_seats(text));
+        drop_old_support(text, &mut saved);
+        Table {
+            live: saved.clone(),
+            saved,
+            session: HashSet::new(),
+            saved_grips: grips.clone(),
+            grips,
+            edited: HashSet::new(),
+            tools: HashSet::new(),
+            old_tools: !marked(text, TOOL_KEY),
+            guns: HashSet::new(),
+            seats: seats.clone(),
+            saved_seats: seats,
+        }
+    }
+    /// Whether this model is a gun that sits where the title holds it.
+    fn seated(&self, id: u32) -> bool {
+        super::weapon_seat() != 0 && self.guns.contains(&id)
+    }
+    /// The corrections that apply to this model now.
+    fn own(&mut self, id: u32) -> &mut HashMap<u32, Calib> {
+        if self.seated(id) { &mut self.seats } else { &mut self.live }
+    }
     /// What this model uses without a correction of its own.
     fn usual(&self, id: u32) -> Calib {
+        if self.seated(id) {
+            // The support hand's place is the weapon's own, however the right hand has it.
+            let support = self.live.get(&id).copied().unwrap_or_default();
+            return std::array::from_fn(|i| if i < WEAPON_FIELDS { 0 } else { support[i] });
+        }
         if self.tools.contains(&id) { [0; FIELDS] } else { DEFAULT }
     }
     fn note_tool(&mut self, id: u32) {
@@ -123,7 +161,18 @@ fn parse_grips(text: &str) -> HashMap<u32, Grip> {
         .collect()
 }
 
+/// The corrections of guns held as the title holds them.
+fn parse_seats(text: &str) -> HashMap<u32, Calib> {
+    let lines: Vec<_> = text.lines().filter_map(|l| l.trim_start().strip_prefix(SEAT_KEY)).collect();
+    parse_from(&lines.join("\n"), [0; FIELDS])
+}
+
 fn parse(text: &str) -> HashMap<u32, Calib> {
+    parse_from(text, DEFAULT)
+}
+
+/// Lines that say no more than `usual` are left out.
+fn parse_from(text: &str, usual: Calib) -> HashMap<u32, Calib> {
     let mut map = HashMap::new();
     for line in text.trim_start_matches('\u{feff}').lines() {
         // Players may name their weapons after a `#` or `;`.
@@ -141,7 +190,7 @@ fn parse(text: &str) -> HashMap<u32, Calib> {
         for i in 0..vals.len() {
             out[i] = vals[i].clamp(-LIMITS[i], LIMITS[i]) as i16;
         }
-        if out != DEFAULT {
+        if out != usual {
             map.insert(id, out);
         }
     }
@@ -154,6 +203,9 @@ const SUPPORT_KEY: &str = "support_from_model";
 
 /// Marks a file whose corrections of things that are no guns start from where the title holds them.
 const TOOL_KEY: &str = "tools_from_title";
+
+/// Before the model on the line of a gun held as the title holds it.
+const SEAT_KEY: &str = "seat_";
 
 fn marked(text: &str, key: &str) -> bool {
     text.lines().any(|l| l.split_once('=').is_some_and(|(k, v)| k.trim() == key && v.trim() == "1"))
@@ -171,9 +223,13 @@ fn drop_old_support(text: &str, map: &mut HashMap<u32, Calib>) {
     }
 }
 
-fn format(map: &HashMap<u32, Calib>, grips: &HashMap<u32, Grip>) -> String {
-    let mut keys: Vec<_> = map.keys().copied().collect();
-    keys.sort_unstable();
+fn format(map: &HashMap<u32, Calib>, grips: &HashMap<u32, Grip>, seats: &HashMap<u32, Calib>) -> String {
+    let sorted = |map: &HashMap<u32, Calib>| {
+        let mut keys: Vec<_> = map.keys().copied().collect();
+        keys.sort_unstable();
+        keys
+    };
+    let values = |v: &Calib| v.iter().map(i16::to_string).collect::<Vec<_>>().join(" ");
     let mut text = String::from(
         "# LarpCity VR weapon calibration. Keep this file beside larp.exe; it loads by itself.\n\
          # Written by F10 > VR > Weapon Calibration > Save.\n\
@@ -181,11 +237,12 @@ fn format(map: &HashMap<u32, Calib>, grips: &HashMap<u32, Grip>) -> String {
          # After @: the grip these values were set on. Leave it as it is.\n",
     );
     text.push_str(&format!("{SUPPORT_KEY} = 1\n{TOOL_KEY} = 1\n"));
-    for k in keys {
-        let v = map[&k];
-        let v: Vec<String> = v.iter().map(i16::to_string).collect();
+    for k in sorted(map) {
         let grip = grips.get(&k).map_or(String::new(), |g| format!(" @ {:.5} {:.5} {:.5} {:.5}", g[0], g[1], g[2], g[3]));
-        text.push_str(&format!("{k:08x} = {}{grip}\n", v.join(" ")));
+        text.push_str(&format!("{k:08x} = {}{grip}\n", values(&map[&k])));
+    }
+    for k in sorted(seats) {
+        text.push_str(&format!("{SEAT_KEY}{k:08x} = {}\n", values(&seats[&k])));
     }
     text
 }
@@ -195,19 +252,9 @@ fn with_table<R>(f: impl FnOnce(&mut Table) -> R) -> R {
     f(table.get_or_insert_with(|| {
         let text = path().and_then(|p| std::fs::read_to_string(p).ok())
             .unwrap_or_else(|| include_str!("weapon_defaults.ini").to_owned());
-        let (mut saved, grips) = (parse(&text), parse_grips(&text));
-        drop_old_support(&text, &mut saved);
-        super::log_msg(&format!("vr: weapon calibration loaded for {} models, {} with their grip", saved.len(), grips.len()));
-        Table {
-            live: saved.clone(),
-            saved,
-            session: HashSet::new(),
-            saved_grips: grips.clone(),
-            grips,
-            edited: HashSet::new(),
-            tools: HashSet::new(),
-            old_tools: !marked(&text, TOOL_KEY),
-        }
+        let table = Table::new(&text);
+        super::log_msg(&format!("vr: weapon calibration loaded for {} models, {} with their grip, {} as the title holds them", table.saved.len(), table.grips.len(), table.seats.len()));
+        table
     }))
 }
 
@@ -249,7 +296,12 @@ pub fn weapon_calib(id: u32) -> [i16; FIELDS] {
     if id == 0 {
         return [0; FIELDS];
     }
-    with_table(|t| t.live.get(&id).copied().unwrap_or_else(|| t.usual(id)))
+    with_table(|t| t.own(id).get(&id).copied().unwrap_or_else(|| t.usual(id)))
+}
+
+/// Marks a model as a gun.
+pub fn note_gun(id: u32) {
+    with_table(|t| t.guns.insert(id));
 }
 
 /// Marks a model as no gun: binoculars, a knife, a bottle.
@@ -259,7 +311,7 @@ pub fn note_tool(id: u32) {
 
 /// Whether the player calibrated this weapon model.
 pub fn weapon_is_calibrated(id: u32) -> bool {
-    with_table(|t| t.live.contains_key(&id))
+    with_table(|t| t.own(id).contains_key(&id))
 }
 
 /// Uses `calib` for one weapon model from now on; [`save_weapon_calib`] writes it to the file.
@@ -268,11 +320,13 @@ pub fn set_weapon_calib(id: u32, calib: [i16; FIELDS]) {
         return;
     }
     with_table(|t| {
-        t.edited.insert(id);
+        if !t.seated(id) {
+            t.edited.insert(id);
+        }
         if calib == t.usual(id) {
-            t.live.remove(&id);
+            t.own(id).remove(&id);
         } else {
-            t.live.insert(id, calib);
+            t.own(id).insert(id, calib);
         }
     });
 }
@@ -280,7 +334,10 @@ pub fn set_weapon_calib(id: u32, calib: [i16; FIELDS]) {
 /// Clears a weapon's calibration and its grip, which is then learned again.
 pub fn reset_weapon_calib(id: u32) {
     with_table(|t| {
-        t.live.remove(&id);
+        t.own(id).remove(&id);
+        if t.seated(id) {
+            return;
+        }
         t.grips.remove(&id);
         t.edited.remove(&id);
     });
@@ -306,7 +363,7 @@ pub fn learn_weapon_grip(id: u32, grip: Grip) -> bool {
 
 /// True while the calibration in use differs from the file.
 pub fn weapon_calib_unsaved() -> bool {
-    with_table(|t| t.live != t.saved || t.grips_unsaved())
+    with_table(|t| t.live != t.saved || t.seats != t.saved_seats || t.grips_unsaved())
 }
 
 /// Writes the calibration file. Returns how many weapons it holds and how many were left
@@ -316,15 +373,19 @@ pub fn save_weapon_calib() -> Result<(usize, usize), String> {
     with_table(|t| {
         let mut keep = t.live.clone();
         keep.retain(|id, _| !t.session.contains(id));
+        let mut seats = t.seats.clone();
+        seats.retain(|id, _| !t.session.contains(id));
         // An older file keeps a copy: the versions before this one read its support values.
         if std::fs::read_to_string(&path).is_ok_and(|old| !old.is_empty() && !support_from_model(&old)) {
             let _ = std::fs::copy(&path, path.with_file_name("weapon_calibration.old.ini"));
         }
         let tmp = path.with_extension("ini.tmp");
-        std::fs::write(&tmp, format(&keep, &t.grips)).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| e.to_string())?;
-        let counts = (keep.len(), t.live.len() - keep.len());
+        std::fs::write(&tmp, format(&keep, &t.grips, &seats)).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| e.to_string())?;
+        let all: HashSet<_> = keep.keys().chain(seats.keys()).collect();
+        let counts = (all.len(), t.live.len() - keep.len() + t.seats.len() - seats.len());
         t.saved_grips = t.grips.iter().filter(|(id, _)| keep.contains_key(id)).map(|(id, g)| (*id, *g)).collect();
         t.saved = keep;
+        t.saved_seats = seats;
         Ok(counts)
     })
 }
@@ -350,29 +411,44 @@ mod tests {
         assert_eq!(m[&0xdeadbeef], [400, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, -180]);
         assert_eq!(m[&0x40004], [0; FIELDS]);
         assert_eq!(m.len(), 3);
-        assert_eq!(parse(&format(&m, &HashMap::new())), m);
+        assert_eq!(parse(&format(&m, &HashMap::new(), &HashMap::new())), m);
         let grips = HashMap::from([(0x1b06d571, [0.0, 0.6, 0.0, 0.8])]);
-        let text = format(&m, &grips);
+        let text = format(&m, &grips, &HashMap::new());
         assert_eq!((parse(&text), parse_grips(&text)), (m, grips));
         assert!(parse_grips("1b06d571 = 1 2 3 4 5 6 @ 9 9 9 9\n0a0b0c0d = 1 2 3 4 5 6 @ 1 0\n").is_empty());
     }
 
     #[test]
     fn a_tool_starts_from_the_titles_hold_and_loses_an_older_files_correction() {
-        let table = |text: &str| Table {
-            live: parse(text), saved: parse(text), session: HashSet::new(), grips: HashMap::new(), saved_grips: HashMap::new(),
-            edited: HashSet::new(), tools: HashSet::new(), old_tools: !marked(text, TOOL_KEY),
-        };
         let old = "support_from_model = 1\n1b06d571 = 1 2 3 4 5 6\nfd95dbd2 = 0 0 -62 -11 0 0\n";
-        let mut t = table(old);
+        let mut t = Table::new(old);
         t.note_tool(0xfd95dbd2);
         assert_eq!((t.usual(0xfd95dbd2), t.usual(0x1b06d571)), ([0; FIELDS], DEFAULT));
         assert_eq!(t.live.keys().collect::<Vec<_>>(), [&0x1b06d571]);
         assert_eq!(t.live, t.saved);
         // Written by this version: the correction is the player's own.
-        let mut t = table(&format(&parse(old), &HashMap::new()));
+        let mut t = Table::new(&format(&parse(old), &HashMap::new(), &HashMap::new()));
         t.note_tool(0xfd95dbd2);
         assert_eq!(t.live.len(), 2);
+    }
+
+    #[test]
+    fn a_gun_held_as_the_title_holds_it_has_its_own_correction() {
+        const GUN: u32 = 0x1b06d571;
+        let text = "support_from_model = 1\n1b06d571 = 12 -8 0 -4 2 0 0 0 9 0 0 0 @ 0 0.6 0 0.8\n";
+        let mut t = Table::new(text);
+        // Only a gun sits differently, and only once it is known to be one.
+        assert_eq!(t.usual(GUN), DEFAULT);
+        t.guns.insert(GUN);
+        assert_eq!(t.usual(GUN), [0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0]);
+        assert_eq!(t.own(GUN).get(&GUN), None);
+        t.own(GUN).insert(GUN, [0, 0, 0, -11, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(t.live, t.saved);
+        // Both are in the file, and a version that knows nothing of seats reads its own.
+        let file = format(&t.live, &t.grips, &t.seats);
+        let again = Table::new(&file);
+        assert_eq!((&again.live, &again.seats, &again.grips), (&t.live, &t.seats, &t.grips));
+        assert_eq!(parse(&file).len(), 1);
     }
 
     #[test]
@@ -382,7 +458,7 @@ mod tests {
         drop_old_support(old, &mut m);
         assert_eq!(m, HashMap::from([(0x1b06d571, [12, -8, 0, -4, 2, 0, 0, 0, 0, 0, 0, 0])]));
         let new = HashMap::from([(0x1b06d571, [1; FIELDS])]);
-        let text = format(&new, &HashMap::new());
+        let text = format(&new, &HashMap::new(), &HashMap::new());
         let mut m = parse(&text);
         drop_old_support(&text, &mut m);
         assert_eq!(m, new);

@@ -39,7 +39,7 @@ mod view_tilt;
 pub use view_tilt::{set_view_tilt, view_tilt, view_tilt_rad, view_tilt_size};
 mod comfort;
 mod weapon_calib;
-pub use weapon_calib::{note_weapon_in_hand, note_tool, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
+pub use weapon_calib::{note_weapon_in_hand, note_tool, note_gun, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
 mod center;
 
 pub fn level_recenter() -> bool {
@@ -47,7 +47,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, holsters, set_holsters, laser_menu, set_laser_menu, controls_learned, set_controls_learned, phone_controls, set_phone_controls, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
+pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, weapon_seat, set_weapon_seat, holsters, set_holsters, laser_menu, set_laser_menu, controls_learned, set_controls_learned, phone_controls, set_phone_controls, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
 mod pd;
 mod holster;
 pub use holster::holster_reached;
@@ -1506,6 +1506,7 @@ pub fn save_settings() {
          body_ik = {}\n\
          body_turn = {}\n\
          held_larger = {}\n\
+         weapon_seat = {}\n\
          holsters = {}\n\
          laser_menu = {}\n\
          controls_learned = {}\n\
@@ -1594,6 +1595,7 @@ pub fn save_settings() {
         body_ik(),
         body_turn(),
         held_larger(),
+        weapon_seat(),
         holsters(),
         laser_menu(),
         controls_learned(),
@@ -1739,6 +1741,7 @@ fn load_saved_settings() {
             "aim_dot" => if let Ok(n) = val.parse::<u32>() { set_aim_dot(n); loaded += 1; },
             "barrel_shots" => if let Ok(n) = val.parse::<u32>() { set_barrel_shots(n); loaded += 1; },
             "body_ik" => if let Ok(n) = val.parse::<u32>() { set_body_ik(n); loaded += 1; },
+            "weapon_seat" => if let Ok(n) = val.parse::<u32>() { set_weapon_seat(n); loaded += 1; },
             "held_larger" => if let Ok(n) = val.parse::<u32>() { set_held_larger(n); loaded += 1; },
             "holsters" => if let Ok(n) = val.parse::<u32>() { set_holsters(n); loaded += 1; },
             "laser_menu" => if let Ok(n) = val.parse::<u32>() { set_laser_menu(n); loaded += 1; },

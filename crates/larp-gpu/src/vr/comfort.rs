@@ -48,6 +48,9 @@ option!(HELD_LARGER, held_larger, set_held_larger, 4);
 pub fn held_size() -> f32 {
     1.0 + 0.05 * held_larger() as f32
 }
+/// Guns sit in the hand where the title's own animation holds them, the barrel in line with the
+/// forearm and the web of the thumb on the backstrap; 0: at the palm and 11 degrees down.
+option!(WEAPON_SEAT, weapon_seat, set_weapon_seat, 1, 1);
 /// The right grip at the hip or behind the shoulder draws the weapon and puts it away.
 option!(HOLSTERS, holsters, set_holsters, 1);
 /// The right controller points at the settings menu's rows and its trigger chooses them.

@@ -992,6 +992,12 @@ pub(super) fn is_gun(handle: u32) -> bool {
     gun.as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash).is_none_or(|h| spec(h).is_some())
 }
 
+/// A weapon known to be a gun, by its name in the title. [`is_gun`] also takes what is not known yet.
+pub(super) fn is_known_gun(handle: u32) -> bool {
+    let gun = GUN.lock().unwrap_or_else(|e| e.into_inner());
+    gun.as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash).is_some_and(|h| spec(h).is_some())
+}
+
 /// A blade or a club: one of the title's weapons, without a barrel or rounds.
 pub(super) fn is_melee(handle: u32) -> bool {
     let known = GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash);
