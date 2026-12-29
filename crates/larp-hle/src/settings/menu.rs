@@ -230,6 +230,7 @@ enum VrRow {
     Vrs,
     RayTracing,
     RtPerEye,
+    AsymAer,
     RtHistoryFix,
     RtReflHistory,
     TimeOfDay,
@@ -284,6 +285,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::StereoMode,
     VrRow::ReconstructionFramework,
     VrRow::AlternateOutput,
+    VrRow::AsymAer,
     VrRow::NativeOutput,
     VrRow::NonlinearOuter,
     VrRow::NonlinearGrid,
@@ -448,6 +450,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
                 VrRow::HybridFill => !hybrid && !osr && !alternate && !native,
                 VrRow::CameraPrediction => !osr && !alternate && !native,
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
+                VrRow::AsymAer => larp_gpu::vr::stereo_mode() == 8,
                 VrRow::RtHistoryFix | VrRow::RtReflHistory => {
                     !native && (!larp_gpu::xr::supported_mode() || !larp_gpu::vr::rt_per_eye())
                 }
@@ -669,7 +672,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
             "GI Only (No Refl / RT Shadows)".into(),
             "Off (All RT Disabled)".into(),
         ],
-        VrRow::AerCabinSr | VrRow::AerMotionRecovery | VrRow::RtPerEye => vec!["Off".into(), "On".into()],
+        VrRow::AerCabinSr | VrRow::AerMotionRecovery | VrRow::RtPerEye | VrRow::AsymAer => vec!["Off".into(), "On".into()],
         VrRow::RtHistoryFix => vec![
             "Off (Game Default)".into(),
             "Reflections Only (Keep GI History)".into(),
@@ -816,6 +819,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::Vrs => (vr::vrs_mode() as usize).min(3),
         VrRow::RayTracing => (vr::rt_mode() as usize).min(3),
         VrRow::RtPerEye => usize::from(vr::rt_per_eye()),
+        VrRow::AsymAer => usize::from(vr::asym_aer()),
         VrRow::AerCabinSr => usize::from(vr::aer_cabin_sr()),
         VrRow::AerMotionRecovery => usize::from(vr::aer_motion_recovery()),
         VrRow::RtHistoryFix => (vr::rt_history_fix() as usize).min(2),
@@ -1181,6 +1185,14 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
             vr::set_rt_per_eye(idx != 0);
             s.menu.note = Some("Per-eye RT saved. Restart the game to apply.".to_owned());
         }
+        VrRow::AsymAer => {
+            let on = idx != 0;
+            vr::set_asym_aer(on);
+            if on && !vr::rt_per_eye() {
+                vr::set_rt_per_eye(true);
+            }
+            s.menu.note = Some("AER per-eye history saved (auto-enables RT Per-Eye). Restart to apply.".to_owned());
+        }
         VrRow::RtHistoryFix => {
             vr::set_rt_history_fix(idx as u32);
             s.menu.note = Some("RT Stereo History Fix saved — takes effect on next launch.".to_owned());
@@ -1346,6 +1358,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::Vrs => ("VR Variable Rate Shading", "D3D12 Tier 2 radial eye-tracked foveated shading rate on color passes."),
         VrRow::RayTracing => ("VR Ray Tracing", "Live RT toggle (Off uses an empty TLAS and skips BVH builds for max FPS with zero stale textures)."),
         VrRow::RtPerEye => ("FIX RT GI and Reflection flickering", "Keeps GI and reflection histories separate for each eye. Restart to apply."),
+        VrRow::AsymAer => ("Asymmetric AER (Per-Eye RT)", "Increases clarity at the expense of VRAM (~0.4-1.8 GB extra) by isolating per-eye RT history for Alternate AER. Off keeps shared history for lower-VRAM GPUs."),
         VrRow::RtHistoryFix => ("RT Stereo History Fix", "Restart to apply. True Stereo (AER / Synced) only. Shortens RT denoiser history to cut cross-eye ghosting while keeping GI shadows stable."),
         VrRow::RtReflHistory => ("RT Reflection History", "Restart to apply. Frames the RT reflection denoiser accumulates (4 frames = clean water + reduced ghosting; 1 = no accumulation)."),
         VrRow::TimeOfDay => ("Time of Day", "Instantly jumps the title's world clock to Morning, Afternoon, Evening (sunset), or Night."),
@@ -2472,7 +2485,7 @@ fn show_controls(s: &State) {
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye => ("restart", Tone::Dim),
+        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::AsymAer => ("restart", Tone::Dim),
         _ => ("now", Tone::Now),
     }
 }

@@ -546,6 +546,16 @@ static WAIT_LAST_MS: AtomicU64 = AtomicU64::new(0);
 static RT_HISTORY_FIX: AtomicU32 = AtomicU32::new(1);
 /// Saved preference. Changing the command list path or title patches requires a restart.
 static RT_PER_EYE: AtomicBool = AtomicBool::new(false);
+/// Opt-in asymmetric frustum preference for Alternate AER (auto-enables per-eye RT history;
+/// default off to keep low-VRAM GPUs on the shared-history symmetric path).
+static ASYM_AER: AtomicBool = AtomicBool::new(false);
+/// Latest OpenXR asymmetric per-eye FOV tangents `[angleLeft, angleRight, angleUp, angleDown]`
+/// (radians) for eye 0 and eye 1, populated every frame for opt-in asymmetric frustum projection.
+static XR_EYE_FOVS: Mutex<Option<[[f32; 4]; 2]>> = Mutex::new(None);
+
+pub(super) fn xr_eye_fovs() -> Option<[[f32; 4]; 2]> {
+    *XR_EYE_FOVS.lock().unwrap_or_else(|e| e.into_inner())
+}
 /// RT reflection denoiser history length in frames when the fix is on (`0` = game default,
 /// `1` = no accumulation + camera cut). Shorter = less cross-eye ghosting, more noise.
 static RT_REFL_HISTORY: AtomicU32 = AtomicU32::new(4);
@@ -813,6 +823,14 @@ pub fn rt_per_eye() -> bool {
 
 pub fn set_rt_per_eye(on: bool) {
     RT_PER_EYE.store(on, Ordering::Relaxed);
+}
+
+pub fn asym_aer() -> bool {
+    ASYM_AER.load(Ordering::Relaxed)
+}
+
+pub fn set_asym_aer(on: bool) {
+    ASYM_AER.store(on, Ordering::Relaxed);
 }
 
 pub fn rt_history_fix() -> u32 {
@@ -1384,6 +1402,7 @@ pub fn save_settings() {
          skeletal_ik = {}\n\
          fps_lock = {}\n\
          rt_per_eye = {}\n\
+         asym_aer = {}\n\
          rt_history_fix = {}\n\
          rt_refl_history = {}\n\
          aim_eye = {}\n\
@@ -1459,6 +1478,7 @@ pub fn save_settings() {
         tracked_hands(),
         if alternate_selected() { VR_FPS_LOCK.load(Ordering::Relaxed) } else { fps_lock_mode() },
         u8::from(rt_per_eye()),
+        u8::from(asym_aer()),
         rt_history_fix(),
         rt_refl_history(),
         aim_eye(),
@@ -1596,6 +1616,7 @@ fn load_saved_settings() {
                 loaded += 1;
             },
             "rt_per_eye" if matches!(val, "0" | "1") => { set_rt_per_eye(b); loaded += 1; }
+            "asym_aer" if matches!(val, "0" | "1") => { set_asym_aer(b); loaded += 1; }
             "rt_history_fix" => if let Ok(n) = val.parse::<u32>() {
                 set_rt_history_fix(n);
                 loaded += 1;
@@ -5240,6 +5261,10 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
 
             let [out_l, in_l, top_l, bot_l] = native_eye_tangents(submit_fovs[0]);
             let [in_r, out_r, top_r, bot_r] = native_eye_tangents(submit_fovs[1]);
+            *XR_EYE_FOVS.lock().unwrap_or_else(|e| e.into_inner()) = Some([
+                [submit_fovs[0].angleLeft, submit_fovs[0].angleRight, submit_fovs[0].angleUp, submit_fovs[0].angleDown],
+                [submit_fovs[1].angleLeft, submit_fovs[1].angleRight, submit_fovs[1].angleUp, submit_fovs[1].angleDown],
+            ]);
 
             let dx = frame.views[1].pose.position.x - frame.views[0].pose.position.x;
             let dy = frame.views[1].pose.position.y - frame.views[0].pose.position.y;

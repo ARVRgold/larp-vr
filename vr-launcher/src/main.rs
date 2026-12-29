@@ -182,6 +182,8 @@ fn sync_cfg_to_ui(cfg: &LauncherConfig, ui: &MainWindow) {
     ui.set_sharpness_pct(cfg.sharpness_pct);
     ui.set_skeletal_ik(cfg.skeletal_ik);
     show_handling(ui, cfg.handling);
+    ui.set_first_person(cfg.first_person);
+    ui.set_asym_aer(cfg.asym_aer);
     ui.set_motion_controls(cfg.motion_controls);
     ui.set_foveated_dlss_pct(cfg.foveated_dlss_pct);
     ui.set_foveal_scale_index(cfg.foveal_scale_index);
@@ -297,6 +299,8 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
     cfg.vfov = ui.get_vfov();
     cfg.sharpness_pct = ui.get_sharpness_pct();
     cfg.skeletal_ik = ui.get_skeletal_ik();
+    cfg.first_person = ui.get_first_person();
+    cfg.asym_aer = ui.get_asym_aer();
     cfg.motion_controls = ui.get_motion_controls();
     cfg.foveated_dlss_pct = ui.get_foveated_dlss_pct();
     cfg.foveal_scale_index = ui.get_foveal_scale_index();
@@ -362,7 +366,7 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
         };
     }
     follow_game!(
-        display_mode, vfov, sharpness_pct, skeletal_ik, motion_controls,
+        display_mode, vfov, sharpness_pct, skeletal_ik, first_person, asym_aer, motion_controls,
         foveated_dlss_pct, cheeky_periph_dlaa, vrs_mode, adaptive_lod,
         adaptive_crowd, afw_near, afw_near_veh, hybrid_reflect, dlss_nr_mode,
         dlss_nr_style, rt_mode, console_profile, perf_overlay, ipd_mm, world_scale,

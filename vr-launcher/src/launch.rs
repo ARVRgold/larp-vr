@@ -151,10 +151,22 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
             }
         }
         cfg.save_for_mode(vr_mode).context("Failed to save settings before launch")?;
+        let sharpen = format!("{:.2}", (cfg.sharpness_pct as f32 / 100.0).clamp(0.0, 1.0));
+        apply_darner_vr_settings(&sharpen);
         let mut cmd = Command::new(&pc_exe);
         cmd.current_dir(&runtime)
             .env("DARNER_GAME_DIR", &game_dir)
             .env("LARP_VR", "1")
+            .env("DARNER_MENU_FRAMEGEN", "0")
+            .env("DARNER_MENU_FPS", "0")
+            .env("DARNER_SKIP_BINK", "all")
+            .env("DARNER_SKIP_START", "1")
+            .env("DARNER_NO_DOF", "1")
+            .env("DARNER_NO_VIGNETTE", "1")
+            .env("DARNER_NO_AIM_VIGNETTE", "1")
+            .env("DARNER_NO_LENS_FLARE", "1")
+            .env("DARNER_NO_HEAT_HAZE", "1")
+            .env("DARNER_SHARPEN", &sharpen)
             .env("RUST_LOG", "info");
         let dlss_dir = cfg.install_dir.join("dlss");
         if dlss_dir.is_dir() {
@@ -379,6 +391,52 @@ fn system_ram_gb() -> u64 {
 #[cfg(not(windows))]
 fn system_ram_gb() -> u64 {
     0
+}
+
+/// Applies VR-optimal overrides to `%LOCALAPPDATA%\darner\darner-settings.txt`
+/// (creating the file if needed and preserving adapter/DLSS/RT choices) so every
+/// user gets clean, stutter-free Alternate AER defaults whenever Darner Native is launched.
+fn apply_darner_vr_settings(sharpen: &str) {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+    let dir = std::path::PathBuf::from(base).join("darner");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("darner-settings.txt");
+    let existing = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        "# Saved by the F1 menu; applied over the play settings at every start (an empty value: unset).\n".to_owned()
+    });
+    let updates: &[(&str, &str)] = &[
+        ("DARNER_MENU_FRAMEGEN", "0"),
+        ("DARNER_MENU_FPS", "0"),
+        ("DARNER_SKIP_BINK", "all"),
+        ("DARNER_SKIP_START", "1"),
+        ("DARNER_NO_DOF", "1"),
+        ("DARNER_NO_VIGNETTE", "1"),
+        ("DARNER_NO_AIM_VIGNETTE", "1"),
+        ("DARNER_NO_LENS_FLARE", "1"),
+        ("DARNER_NO_HEAT_HAZE", "1"),
+        ("DARNER_SHARPEN", sharpen),
+    ];
+    let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for line in &mut lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, _)) = trimmed.split_once('=') {
+            let key = k.trim();
+            if let Some(&(uk, uv)) = updates.iter().find(|&&(uk, _)| uk == key) {
+                *line = format!("{uk}={uv}");
+                seen.insert(uk);
+            }
+        }
+    }
+    for &(uk, uv) in updates {
+        if !seen.contains(uk) {
+            lines.push(format!("{uk}={uv}"));
+        }
+    }
+    let _ = std::fs::write(&path, lines.join("\n") + "\n");
 }
 
 #[cfg(test)]

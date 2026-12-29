@@ -191,6 +191,8 @@ export component MainWindow inherits Window {
     in-out property <int> vfov: 80;
     in-out property <int> sharpness-pct: 40;
     in-out property <int> skeletal-ik: 1;
+    in-out property <bool> first-person: true;
+    in-out property <bool> asym-aer: false;
     in-out property <bool> motion-controls: true;
     in-out property <int> foveated-dlss-pct: 0; // 0 = Off (writes 100), 20..95 = box size %
     in-out property <int> foveal-scale-index: 0;
@@ -597,6 +599,15 @@ export component MainWindow inherits Window {
                             }
                         }
 
+                        if root.alternate-aer : SettingRow {
+                            title: "Asymmetric AER (Per-Eye RT)";
+                            subtitle: "Increases clarity at the expense of VRAM (~0.4-1.8 GB extra). Auto-enables Per-Eye RT. Restart required.";
+                            CheckBox {
+                                text: "Enable Asymmetric AER";
+                                checked <=> root.asym-aer;
+                            }
+                        }
+
                         if root.native-stereo : SettingRow {
                             title: "Native Output";
                             subtitle: "1x renders both eyes. Hybrid and DLSS FG add stereo pairs. DLSS FG 3x and 4x require MFG support.";
@@ -749,6 +760,17 @@ export component MainWindow inherits Window {
                                 maximum: 100;
                                 value: root.sharpness-pct;
                                 changed(v) => { root.sharpness-pct = Math.round(v); }
+                            }
+                        }
+
+                        SettingRow {
+                            title: "Camera View (First / Third Person)";
+                            subtitle: "Synced with the F10 VR menu (Darner Native uses its native 1P/3P mode).";
+                            ComboBox {
+                                width: 250px;
+                                model: ["Third Person", "First Person"];
+                                current-index: root.first-person ? 1 : 0;
+                                selected => { root.first-person = self.current-index == 1; }
                             }
                         }
 

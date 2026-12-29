@@ -178,6 +178,8 @@ pub struct LauncherConfig {
     pub sharpness_pct: i32,     // 0..=100 (saved as 0.00..=1.00)
     pub handling: [i32; HANDLING.len()],
     pub skeletal_ik: i32,       // 0=Off, 1=Built-in IK, 2=External Mod, 3=VIVR (external in F10)
+    pub first_person: bool,     // First-person camera view (synced with F10 menu & Darner Native)
+    pub asym_aer: bool,         // Opt-in Asymmetric AER (per-eye RT history; default off for low VRAM)
     pub motion_controls: bool,  // Controller Aim
     pub foveated_dlss_pct: i32, // 0 = Off (saved as 100), 20..=95 = box size %
     pub foveal_scale_index: i32,
@@ -256,6 +258,8 @@ impl Default for LauncherConfig {
             sharpness_pct: 40,
             handling: HANDLING.map(|(_, default, _)| default),
             skeletal_ik: 1,
+            first_person: true,
+            asym_aer: false,
             motion_controls: true,
             foveated_dlss_pct: 0,
             foveal_scale_index: 0,
@@ -811,6 +815,8 @@ impl LauncherConfig {
             .clamp(0.0, 100.0) as i32;
         cfg.handling = handling_values(&vr);
         cfg.skeletal_ik = get_i32(&vr, "skeletal_ik", cfg.skeletal_ik).clamp(0, 2);
+        cfg.first_person = get_i32(&vr, "first_person", 1) != 0;
+        cfg.asym_aer = get_i32(&vr, "asym_aer", 0) != 0;
         cfg.motion_controls = get_i32(&vr, "motion_controls", 1) != 0;
         let raw_fov_pct = get_i32(&vr, "foveated_dlss_pct", 100);
         cfg.foveated_dlss_pct = if raw_fov_pct >= 100 || raw_fov_pct < 20 {
@@ -1043,6 +1049,8 @@ impl LauncherConfig {
                 ("vfov", self.vfov.to_string()),
                 ("sharpness", format!("{:.2}", self.sharpness_pct as f32 / 100.0)),
                 ("skeletal_ik", self.skeletal_ik.clamp(0, 2).to_string()),
+                ("first_person", i32::from(self.first_person).to_string()),
+                ("asym_aer", i32::from(self.asym_aer).to_string()),
                 ("motion_controls", if !vivr && self.motion_controls { "1" } else { "0" }.to_string()),
                 (
                     "foveated_dlss_pct",

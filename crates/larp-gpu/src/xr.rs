@@ -20,7 +20,9 @@ pub fn supported_mode() -> bool {
 pub(crate) fn configure_at_launch() {
     let denoisers = std::env::var("LARP_TITLE_DENOISERS").unwrap_or_default();
     let available = denoisers.trim() != "0" && !denoisers.trim().eq_ignore_ascii_case("histories");
-    let on = supported_mode() && (crate::vr::rt_per_eye() || crate::vr::stereo_mode() == 10) && available;
+    let on = supported_mode()
+        && (crate::vr::rt_per_eye() || crate::vr::asym_aer() || crate::vr::stereo_mode() == 10)
+        && available;
     let _ = AT_START.set(on);
     if on {
         crate::vr::vr_log("vr: per-eye RT GI and reflections enabled");
