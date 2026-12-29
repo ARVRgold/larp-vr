@@ -1,0 +1,498 @@
+//! Late Head Warp against the picture it stands in for: a scene drawn from one head pose and warped
+//! to another has to look like the scene drawn from the other.
+use super::*;
+use crate::host::transition;
+
+use stereo::{StereoConstants, StereoResources};
+use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::core::Interface;
+
+const SRC: [u32; 2] = [1152, 1072];
+const RENDER: [u32; 2] = [668, 622];
+const EYE: [u32; 2] = [1068, 1152];
+const NEAR: f32 = 0.05;
+const T: [f32; 2] = [1.4791, 1.3764];
+/// Left, right, up, down tangents of a Quest 3's left eye. The right eye mirrors them.
+const VIEW: [f32; 4] = [1.376, 0.839, 0.966, 1.428];
+const IPD: f32 = 0.064;
+
+struct Gpu {
+    device: ID3D12Device,
+    queue: ID3D12CommandQueue,
+    alloc: ID3D12CommandAllocator,
+    list: ID3D12GraphicsCommandList,
+    fence: ID3D12Fence,
+    value: std::cell::Cell<u64>,
+}
+impl Gpu {
+    fn new() -> Self {
+        unsafe {
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+            let device = device.unwrap();
+            let queue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())
+                .unwrap();
+            let alloc = device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .unwrap();
+            let list: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None)
+                .unwrap();
+            list.Close().unwrap();
+            let fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            Self { device, queue, alloc, list, fence, value: Default::default() }
+        }
+    }
+    fn run<R>(&self, record: impl FnOnce(&ID3D12GraphicsCommandList) -> R) -> R {
+        unsafe {
+            self.alloc.Reset().unwrap();
+            self.list.Reset(&self.alloc, None).unwrap();
+            let out = record(&self.list);
+            self.list.Close().unwrap();
+            self.queue.ExecuteCommandLists(&[Some(self.list.cast().unwrap())]);
+            let v = self.value.get() + 1;
+            self.value.set(v);
+            self.queue.Signal(&self.fence, v).unwrap();
+            self.fence.SetEventOnCompletion(v, Default::default()).unwrap();
+            out
+        }
+    }
+    fn resource(&self, kind: D3D12_HEAP_TYPE, desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {
+        let mut out = None;
+        unsafe {
+            self.device
+                .CreateCommittedResource(&D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() }, D3D12_HEAP_FLAG_NONE, desc, state, None, &mut out)
+                .unwrap()
+        };
+        out.unwrap()
+    }
+    fn texture(&self, [w, h]: [u32; 2], format: DXGI_FORMAT, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {
+        self.resource(
+            D3D12_HEAP_TYPE_DEFAULT,
+            &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: w.into(),
+                Height: h,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: if state == D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+                } else {
+                    D3D12_RESOURCE_FLAG_NONE
+                },
+                ..Default::default()
+            },
+            state,
+        )
+    }
+    /// Four bytes a texel.
+    fn upload(&self, size: [u32; 2], format: DXGI_FORMAT, texels: &[u32]) -> Arc<ID3D12Resource> {
+        let tex = self.texture(size, format, D3D12_RESOURCE_STATE_COPY_DEST);
+        let mut fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut bytes = 0;
+        unsafe { self.device.GetCopyableFootprints(&tex.GetDesc(), 0, 1, 0, Some(&mut fp), None, None, Some(&mut bytes)) };
+        let up = self.resource(
+            D3D12_HEAP_TYPE_UPLOAD,
+            &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            },
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+        );
+        unsafe {
+            let mut p = std::ptr::null_mut();
+            up.Map(0, None, Some(&mut p)).unwrap();
+            for (j, row) in texels.chunks_exact(size[0] as usize).enumerate() {
+                let at = p.cast::<u8>().add(j * fp.Footprint.RowPitch as usize).cast::<u32>();
+                std::ptr::copy_nonoverlapping(row.as_ptr(), at, row.len());
+            }
+            up.Unmap(0, None);
+        }
+        self.run(|list| unsafe {
+            let to = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(Some(tex.clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let from = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(Some(up.clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: fp },
+            };
+            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+            list.ResourceBarrier(&[transition(
+                &tex,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            )]);
+        });
+        Arc::new(tex)
+    }
+    fn read(&self, tex: &ID3D12Resource, [w, h]: [u32; 2]) -> Vec<u32> {
+        let rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        let (buf, fp) = self.run(|list| unsafe {
+            list.ResourceBarrier(&[transition(tex, rt, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            let out = crate::capture::read_back(&self.device, list, tex).unwrap();
+            list.ResourceBarrier(&[transition(tex, D3D12_RESOURCE_STATE_COPY_SOURCE, rt)]);
+            out
+        });
+        let mut out = Vec::with_capacity((w * h) as usize);
+        unsafe {
+            let mut p = std::ptr::null_mut();
+            buf.Map(0, None, Some(&mut p)).unwrap();
+            for j in 0..h as usize {
+                let at = p.cast::<u8>().add(fp.Offset as usize + j * fp.Footprint.RowPitch as usize);
+                out.extend_from_slice(std::slice::from_raw_parts(at.cast::<u32>(), w as usize));
+            }
+            buf.Unmap(0, None);
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Head {
+    q: XrQuaternionf,
+    p: [f32; 3],
+}
+impl Head {
+    fn eye(&self, e: usize) -> [f32; 3] {
+        let o = q_rotate(self.q, [if e == 0 { -0.5 } else { 0.5 } * IPD, 0.0, 0.0]);
+        std::array::from_fn(|i| self.p[i] + o[i])
+    }
+}
+fn head(yaw: f32, pitch: f32, p: [f32; 3]) -> Head {
+    let (y, w) = (yaw.to_radians() * 0.5).sin_cos();
+    let (x, u) = (pitch.to_radians() * 0.5).sin_cos();
+    Head {
+        q: q_mul(XrQuaternionf { x: 0.0, y, z: 0.0, w }, XrQuaternionf { x, y: 0.0, z: 0.0, w: u }),
+        p,
+    }
+}
+
+/// A room, a post at arm's length and a hand in front of the face: the distance along `dir` and
+/// what is there. The pattern is smooth, so an error shows as a shift, not as aliasing.
+fn scene(o: [f32; 3], dir: [f32; 3]) -> (f32, [f32; 3], u8) {
+    let mut best = (1e9f32, 0u8);
+    let mut hit = |t: f32, id: u8| if t > 0.02 && t < best.0 { best = (t, id) };
+    let mut slab = |axis: usize, at: f32, id: u8| if dir[axis].abs() > 1e-6 { hit((at - o[axis]) / dir[axis], id) };
+    slab(1, -1.6, 1);
+    slab(1, 1.4, 2);
+    slab(2, -6.0, 3);
+    slab(0, -3.0, 4);
+    slab(0, 3.0, 5);
+    slab(2, 4.0, 6);
+    // Upright post, 12 cm across, 0.9 m ahead.
+    let (cx, cz, r) = (0.25, -0.9, 0.06);
+    let (ox, oz) = (o[0] - cx, o[2] - cz);
+    let a = dir[0] * dir[0] + dir[2] * dir[2];
+    let b = ox * dir[0] + oz * dir[2];
+    let d = b * b - a * (ox * ox + oz * oz - r * r);
+    if d > 0.0 { hit((-b - d.sqrt()) / a, 7) }
+    // A fist, 40 cm away.
+    let c = [o[0] + 0.15, o[1] + 0.2, o[2] + 0.4];
+    let a = dir.iter().map(|v| v * v).sum::<f32>();
+    let b = c[0] * dir[0] + c[1] * dir[1] + c[2] * dir[2];
+    let d = b * b - a * (c.iter().map(|v| v * v).sum::<f32>() - 0.05 * 0.05);
+    if d > 0.0 { hit((-b - d.sqrt()) / a, 8) }
+    let (t, id) = best;
+    let p: [f32; 3] = std::array::from_fn(|i| o[i] + dir[i] * t);
+    let k = if id >= 7 { 60.0 } else { 6.0 };
+    let base = [[0.45, 0.5, 0.55], [0.55, 0.45, 0.4], [0.75, 0.35, 0.3], [0.2, 0.7, 0.35]][match id { 7 => 2, 8 => 3, i => usize::from(i % 2) }];
+    let wave = 0.18 * ((p[0] * k).sin() + (p[1] * k).sin() * 0.7 + (p[2] * k).cos());
+    (t, base.map(|v: f32| (v + wave * 0.5).clamp(0.02, 0.98)), id)
+}
+
+fn pack(c: [f32; 3]) -> u32 {
+    let [r, g, b] = c.map(|v| (v * 255.0 + 0.5) as u32);
+    r | g << 8 | b << 16 | 0xff << 24
+}
+/// `view`: left, right, up, down tangents. Calls back with the pixel's color, view depth and id.
+fn draw(h: &Head, e: usize, size: [u32; 2], view: [f32; 4]) -> Vec<(u32, f32, u8)> {
+    let o = h.eye(e);
+    let mut out = vec![(0, 0.0, 0); (size[0] * size[1]) as usize];
+    let rows = size[1].div_ceil(8);
+    std::thread::scope(|s| {
+        for (k, part) in out.chunks_mut((rows * size[0]) as usize).enumerate() {
+            s.spawn(move || {
+                for (n, px) in part.iter_mut().enumerate() {
+                    let (i, j) = (n as u32 % size[0], k as u32 * rows + n as u32 / size[0]);
+                    let x = -view[0] + (i as f32 + 0.5) / size[0] as f32 * (view[0] + view[1]);
+                    let y = view[2] - (j as f32 + 0.5) / size[1] as f32 * (view[2] + view[3]);
+                    // dir.z is -1 in view space, so the hit distance is the view depth.
+                    let (t, c, id) = scene(o, q_rotate(h.q, [x, y, -1.0]));
+                    *px = (pack(c), t, id);
+                }
+            });
+        }
+    });
+    out
+}
+fn eye_view(e: usize) -> [f32; 4] {
+    let [l, r, u, d] = VIEW;
+    if e == 0 { [l, r, u, d] } else { [r, l, u, d] }
+}
+
+struct Pair {
+    color: [Arc<ID3D12Resource>; 2],
+    guides: Guides,
+}
+fn drawn(gpu: &Gpu, h: &Head) -> Pair {
+    let full = [T[0], T[0], T[1], T[1]];
+    let color = [0, 1].map(|e| {
+        let px: Vec<u32> = draw(h, e, SRC, full).iter().map(|p| p.0).collect();
+        gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &px)
+    });
+    let depth = [0, 1].map(|e| {
+        let px: Vec<u32> = draw(h, e, RENDER, full).iter().map(|p| (NEAR / p.1).to_bits()).collect();
+        gpu.upload(RENDER, DXGI_FORMAT_R32_FLOAT, &px)
+    });
+    Pair { color, guides: Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true } }
+}
+fn constants() -> StereoConstants {
+    let ([out_l, in_l, top, bot], [in_r, out_r, ..]) = (eye_view(0), eye_view(1));
+    StereoConstants {
+        src_w: SRC[0], src_h: SRC[1], rw: RENDER[0], rh: RENDER[1], eye_w: EYE[0], eye_h: EYE[1],
+        sx: SRC[0] as f32 / RENDER[0] as f32, sy: SRC[1] as f32 / RENDER[1] as f32,
+        near_z: NEAR, far_z: 10_000.0, tw: T[0], th: T[1], clamp_tw: T[0], clamp_th: T[1],
+        out_l, in_l, top_l: top, bot_l: bot, in_r, out_r, top_r: top, bot_r: bot,
+        rot: [1., 0., 0., 0., 1., 0., 0., 0., 1.], ui_scale: 1.0, gamma_lift: 1.0,
+        asw_stale_eye: 2, asw_qr: [0., 0., 0., 1.],
+        flags: stereo::F_AER | stereo::F_CATMULL_ROM | stereo::F_DEPTH_INVERTED,
+        ..Default::default()
+    }
+}
+
+/// Mean error and the share of clearly wrong pixels, over what lies inside the drawn picture.
+fn compare(got: &[u32], want: &[(u32, f32, u8)], e: usize, from: &Head, now: &Head) -> (f64, f64) {
+    let (mut sum, mut bad, mut n) = (0f64, 0u32, 0u32);
+    let (view, back) = (eye_view(e), q_conj(from.q));
+    for (i, (g, (w, depth, _))) in got.iter().zip(want).enumerate() {
+        let (px, py) = ((i as u32 % EYE[0]) as f32 + 0.5, (i as u32 / EYE[0]) as f32 + 0.5);
+        let seen = [
+            (px / EYE[0] as f32 * (view[0] + view[1]) - view[0]) * depth,
+            (view[2] - py / EYE[1] as f32 * (view[2] + view[3])) * depth,
+            -depth,
+        ];
+        let (world, at, eye) = (q_rotate(now.q, seen), now.eye(e), from.eye(e));
+        let p = q_rotate(back, [0, 1, 2].map(|k| world[k] + at[k] - eye[k]));
+        if (p[0] / p[2]).abs() > T[0] * 0.99 || (p[1] / p[2]).abs() > T[1] * 0.99 {
+            continue;
+        }
+        let d = (0..3).map(|k| ((g >> (8 * k) & 255) as i32 - (w >> (8 * k) & 255) as i32).unsigned_abs()).max().unwrap();
+        sum += f64::from(d);
+        bad += u32::from(d > 24);
+        n += 1;
+    }
+    (sum / f64::from(n), 100.0 * f64::from(bad) / f64::from(n))
+}
+fn save(name: &str, px: impl Iterator<Item = u32>) {
+    let Some(dir) = std::env::var_os("LARP_TEST_IMAGES") else { return };
+    let mut out = format!("P6\n{} {}\n255\n", EYE[0], EYE[1]).into_bytes();
+    px.for_each(|p| out.extend_from_slice(&p.to_le_bytes()[..3]));
+    std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), out).unwrap();
+}
+
+#[test]
+#[ignore = "requires D3D12"]
+fn the_warped_picture_matches_the_scene_from_the_new_head_pose() {
+    let gpu = Gpu::new();
+    let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let from = head(4.0, -3.0, [0.0; 3]);
+    let pair = drawn(&gpu, &from);
+    // An in-between picture comes with the depth of a pair drawn a little later.
+    let later = head(5.0, -3.5, [-0.012, 0.004, 0.006]);
+    let later_guides = drawn(&gpu, &later).guides;
+    let cases = [
+        ("still", from),
+        ("step", head(4.0, -3.0, [0.03, 0.0, 0.0])),
+        ("lean", head(4.0, -3.0, [-0.02, -0.02, -0.05])),
+        ("turn", head(-2.0, -1.0, [0.0; 3])),
+        ("turn_and_step", head(9.0, -6.0, [0.03, 0.01, -0.02])),
+        ("between", head(7.0, -4.0, [-0.04, 0.01, 0.01])),
+    ];
+    for (name, now) in cases {
+        let (ahead, guides) = if name == "between" { (later, &later_guides) } else { (from, &pair.guides) };
+        let want = [0, 1].map(|e| draw(&now, e, EYE, eye_view(e)));
+        let mut errors = [[(0.0, 0.0); 2]; 2];
+        // Turned only is what a runtime does with a picture that has no depth.
+        for (k, moved) in [false, true].into_iter().enumerate() {
+            let shift = Shift::new((from.q, moved.then_some(from.p)), (now.q, now.p), IPD, 1.0);
+            let mut c = constants();
+            let (drew, depth) = (moved.then_some(from.p), moved.then_some(ahead.p));
+            shift.apply(&mut c, guides, (from.q, drew), (ahead.q, depth), name == "between", IPD, 1.0);
+            gpu.run(|list| {
+                warp.record(&gpu.device, list, &pair.color[0], Some(&pair.color[1]), Some(&guides.depth[0]), None,
+                    Some(&guides.depth[1]), None, None, [&targets[0], &targets[1]], c, 0, 0).unwrap()
+            });
+            for e in 0..2 {
+                let got = gpu.read(&targets[e], EYE);
+                errors[k][e] = compare(&got, &want[e], e, &from, &now);
+                save(&format!("{name}-{}-{}", ["turned", "warped"][k], ["L", "R"][e]), got.into_iter());
+            }
+        }
+        for e in 0..2 {
+            save(&format!("{name}-truth-{}", ["L", "R"][e]), want[e].iter().map(|p| p.0));
+            println!("{name:<14} eye {e}: turned only mean {:.2} wrong {:.2}%   warped mean {:.2} wrong {:.2}%",
+                errors[0][e].0, errors[0][e].1, errors[1][e].0, errors[1][e].1);
+            let (mean, wrong) = errors[1][e];
+            assert!(mean < 1.5 && wrong < 1.2, "{name} eye {e}");
+            if now.p != from.p {
+                assert!(mean < errors[0][e].0 * 0.4, "{name} eye {e} barely moved");
+            }
+        }
+    }
+}
+
+/// A cutscene's picture is a small window: it ends there. One as wide as the view is carried on.
+#[test]
+#[ignore = "requires D3D12"]
+fn only_a_picture_as_wide_as_the_view_is_carried_on_past_its_edge() {
+    let gpu = Gpu::new();
+    let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let (from, now) = (head(0.0, 0.0, [0.0; 3]), head(12.0, 0.0, [0.0; 3]));
+    let white = gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &vec![u32::MAX; (SRC[0] * SRC[1]) as usize]);
+    let depth = [0, 1].map(|_| gpu.upload(RENDER, DXGI_FORMAT_R32_FLOAT, &vec![(NEAR / 10.0).to_bits(); (RENDER[0] * RENDER[1]) as usize]));
+    let guides = Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true };
+    for (size, window) in [(T, false), ([0.45, 0.42], true)] {
+        let mut c = constants();
+        (c.tw, c.th, c.clamp_tw, c.clamp_th, c.edge_fade) = (size[0], size[1], size[0], size[1], 0.03);
+        Shift::new((from.q, Some(from.p)), (now.q, now.p), IPD, 1.0)
+            .apply(&mut c, &guides, (from.q, Some(from.p)), (from.q, Some(from.p)), false, IPD, 1.0);
+        gpu.run(|list| {
+            warp.record(&gpu.device, list, &white, Some(&white), Some(&guides.depth[0]), None,
+                Some(&guides.depth[1]), None, None, [&targets[0], &targets[1]], c, 0, 0).unwrap()
+        });
+        for e in 0..2 {
+            let (got, view) = (gpu.read(&targets[e], EYE), eye_view(e));
+            // Straight ahead of the drawn head, and past its picture's right and left edges.
+            let at = |yaw: f32| {
+                let x = ((yaw + 12.0).to_radians().tan() + view[0]) / (view[0] + view[1]) * EYE[0] as f32;
+                (0.0..EYE[0] as f32).contains(&x).then(|| {
+                    let y = view[2] / (view[2] + view[3]) * EYE[1] as f32;
+                    got[(y as u32 * EYE[0] + x as u32) as usize] & 255
+                })
+            };
+            assert_eq!(at(0.0), Some(255));
+            if window {
+                for yaw in [-40.0, -27.0, 26.0] {
+                    assert!(at(yaw).is_none_or(|v| v == 0), "eye {e}: {:?} at {yaw} degrees", at(yaw));
+                }
+                assert!(at(-23.0).unwrap() < 255, "eye {e}: a hard border");
+            } else {
+                assert!(got.iter().all(|p| p & 255 > 60), "eye {e}: black beside the picture");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires D3D12"]
+fn a_depth_drawn_into_a_corner_of_its_texture_changes_nothing() {
+    let gpu = Gpu::new();
+    let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let (from, now) = (head(4.0, -3.0, [0.0; 3]), head(14.0, -8.0, [0.03, 0.01, -0.02]));
+    let mut pair = drawn(&gpu, &from);
+    let shown = |warp: &mut StereoResources, pair: &Pair| {
+        let mut c = constants();
+        Shift::new((from.q, Some(from.p)), (now.q, now.p), IPD, 1.0)
+            .apply(&mut c, &pair.guides, (from.q, Some(from.p)), (from.q, Some(from.p)), false, IPD, 1.0);
+        let depth = &pair.guides.depth;
+        gpu.run(|list| {
+            warp.record(&gpu.device, list, &pair.color[0], Some(&pair.color[1]), Some(&depth[0]), None,
+                Some(&depth[1]), None, None, [&targets[0], &targets[1]], c, 0, 0).unwrap()
+        });
+        targets.each_ref().map(|t| gpu.read(t, EYE))
+    };
+    let want = shown(&mut warp, &pair);
+    let size = [RENDER[0] + 300, RENDER[1] + 170];
+    pair.guides.depth = [0, 1].map(|e| {
+        let drew = draw(&from, e, RENDER, [T[0], T[0], T[1], T[1]]);
+        // What an earlier, larger picture left around it: something right at the eye.
+        let mut px = vec![1f32.to_bits(); (size[0] * size[1]) as usize];
+        for (row, part) in px.chunks_mut(size[0] as usize).zip(drew.chunks(RENDER[0] as usize)) {
+            row.iter_mut().zip(part).for_each(|(to, from)| *to = (NEAR / from.1).to_bits());
+        }
+        gpu.upload(size, DXGI_FORMAT_R32_FLOAT, &px)
+    });
+    let got = shown(&mut warp, &pair);
+    for e in 0..2 {
+        let off = got[e].iter().zip(&want[e])
+            .filter(|(a, b)| (0..3).any(|k| ((*a >> (8 * k) & 255) as i32 - (*b >> (8 * k) & 255) as i32).abs() > 2))
+            .count();
+        assert!(off < want[e].len() / 5_000, "eye {e}: {off} pixels differ");
+    }
+}
+
+#[test]
+#[ignore = "requires D3D12"]
+fn bench_late_warp() {
+    let gpu = Gpu::new();
+    let eye = [2136u32, 2304];
+    let (src, render) = ([2304u32, 2144], [1336u32, 1243]);
+    let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    let mut warp = StereoResources::new(&gpu.device, eye[0], eye[1], render[0], render[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(eye, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let color = gpu.texture(src, DXGI_FORMAT_R8G8B8A8_UNORM, read);
+    let full = [T[0], T[0], T[1], T[1]];
+    let h = head(0.0, 0.0, [0.0; 3]);
+    let depth = [0, 1].map(|e| {
+        let px: Vec<u32> = draw(&h, e, render, full).iter().map(|p| (NEAR / p.1).to_bits()).collect();
+        gpu.upload(render, DXGI_FORMAT_R32_FLOAT, &px)
+    });
+    let guides = Guides { depth, render, near: NEAR, far: 10_000.0, inverted: true };
+    let mut heap = None;
+    unsafe {
+        gpu.device.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 }, &mut heap).unwrap();
+    }
+    let heap: ID3D12QueryHeap = heap.unwrap();
+    let back = gpu.resource(D3D12_HEAP_TYPE_READBACK, &D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER, Width: 16, Height: 1, DepthOrArraySize: 1, MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ..Default::default()
+    }, D3D12_RESOURCE_STATE_COPY_DEST);
+    let hz = unsafe { gpu.queue.GetTimestampFrequency().unwrap() } as f64;
+    let mut base = constants();
+    [base.src_w, base.src_h, base.eye_w, base.eye_h] = [src[0], src[1], eye[0], eye[1]];
+    base.sharp = 0.4;
+    for (name, step) in [("off", None), ("still", Some(0.0)), ("3 mm", Some(0.003)), ("1 cm", Some(0.01)), ("3 cm", Some(0.03)), ("10 cm", Some(0.10f32)), ("3 cm, generated", Some(-0.03))] {
+        let between = name.ends_with("generated");
+        let mut c = base;
+        [c.rw, c.rh] = render;
+        if let Some(m) = step {
+            Shift::new((h.q, Some(h.p)), (h.q, [m, 0.0, 0.0]), IPD, 1.0).apply(&mut c, &guides, (h.q, Some(h.p)), (h.q, Some(h.p)), between, IPD, 1.0);
+        }
+        let mut ms = Vec::new();
+        for _ in 0..60 {
+            gpu.run(|list| unsafe {
+                list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                warp.record(&gpu.device, list, &color, Some(&color), Some(&guides.depth[0]), None, Some(&guides.depth[1]), None, None,
+                    [&targets[0], &targets[1]], c, 0, 0).unwrap();
+                list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &back, 0);
+            });
+            unsafe {
+                let mut p = std::ptr::null_mut();
+                back.Map(0, None, Some(&mut p)).unwrap();
+                let t = std::slice::from_raw_parts(p.cast::<u64>(), 2);
+                ms.push((t[1] - t[0]) as f64 / hz * 1000.0);
+                back.Unmap(0, None);
+            }
+        }
+        ms.sort_by(f64::total_cmp);
+        println!("BENCH both eyes, {name:<15}: {:.3} ms", ms[30]);
+    }
+}
