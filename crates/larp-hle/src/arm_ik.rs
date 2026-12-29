@@ -871,6 +871,19 @@ fn plan(
     plan_with_fists(rig, &[], poses, map, targets, [0.0, 0.0], None, wrists)
 }
 
+/// A bone of the clothes, moved with the nearest part of the torso (where it was, where it is, its
+/// turn). Left where the title has it, it tears the shirt when the body squats.
+fn worn(torso: &[(V, V, Q)], mut bone: Bone) -> Option<Bone> {
+    let at = Some(bone).filter(|b| valid(*b)).map(position)?;
+    let far = |part: &(V, V, Q)| length(sub(at, part.0));
+    let near = torso.iter().min_by(|a, b| far(a).total_cmp(&far(b)))?;
+    let &(from, to, turn) = Some(near).filter(|part| far(part) < 0.35)?;
+    let turned = qnorm(qmul(turn, orientation(bone)));
+    bone[..4].copy_from_slice(&turned);
+    bone[4..7].copy_from_slice(&add(to, qrot(turn, sub(at, from))));
+    Some(bone).filter(|b| valid(*b))
+}
+
 fn plan_with_fists(
     rig: &Rig,
     parents: &[i16],
@@ -1156,6 +1169,24 @@ fn plan_with_fists(
         if valid(bone) {
             seen[idx] = true;
             changes.push((idx, bone));
+        }
+    }
+    // The bones an outfit brings along come after the skeleton's, unnamed and not in `map`.
+    if let Some((body, p)) = posed {
+        let torso: Vec<_> = (0..p.moved.len())
+            .filter(|&i| body.is_torso(i))
+            .filter_map(|i| p.moved[i])
+            .collect();
+        let first = map
+            .iter()
+            .filter_map(|&i| usize::try_from(i).ok())
+            .max()
+            .map_or(0, |last| last + 1);
+        for idx in first..poses.len() {
+            if let Some(bone) = worn(&torso, poses[idx]).filter(|_| !seen[idx]) {
+                seen[idx] = true;
+                changes.push((idx, bone));
+            }
         }
     }
     (!changes.is_empty()).then_some(changes)
@@ -1860,6 +1891,27 @@ mod tests {
         close(xyz(result[0]), [0., 1., 0.]);
         prop[3][0] = 0.;
         assert!(w.transform(body, prop).is_none());
+    }
+
+    #[test]
+    fn clothes_go_with_the_nearest_part_of_the_torso() {
+        let quarter = [0., 0., 0.5f32.sqrt(), 0.5f32.sqrt()];
+        let torso = [
+            ([0., 0., 1.0], [0., 0., 0.6], [0., 0., 0., 1.]),
+            ([0., 0., 1.4], [0., 0.1, 0.9], quarter),
+        ];
+        let at = |p: V| {
+            let mut bone = fixture().1[0];
+            bone[..4].copy_from_slice(&[0., 0., 0., 1.]);
+            bone[4..7].copy_from_slice(&p);
+            bone
+        };
+        let hem = worn(&torso, at([0.1, 0.2, 1.0])).unwrap();
+        close(position(hem), [0.1, 0.2, 0.6]);
+        let collar = worn(&torso, at([0.1, 0., 1.45])).unwrap();
+        close(position(collar), [0., 0.2, 0.95]);
+        assert!(orientation(collar).iter().zip(quarter).all(|(a, b)| (a - b).abs() < 1e-5));
+        assert!(worn(&torso, at([0.5, 0., 1.2])).is_none(), "nothing of the torso is near");
     }
 
     #[test]
