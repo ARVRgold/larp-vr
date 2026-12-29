@@ -127,7 +127,7 @@ static VFOV_CLAMP_DEG: AtomicU32 = AtomicU32::new(95);
 /// 0 = Parallel (Depth 3D / VIVR), 1 = Converged (Depth 3D), 2 = AER + Reconstruction,
 /// 3 = Synced Stereo, 4 = Mono, 5 = AER + Reconstruction + FrameGen (default),
 /// 6 = Hybrid, 7 = Hybrid + DLSS FG.
-static STEREO_MODE: AtomicU32 = AtomicU32::new(AFW_FG_STEREO);
+static STEREO_MODE: AtomicU32 = AtomicU32::new(ALTERNATE_AER);
 // The menu owns the requested setting. Only the display worker owns GPU state.
 static OSR_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// OFXR / VR Frame Reprojection mode:

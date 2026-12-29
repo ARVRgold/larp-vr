@@ -45,7 +45,7 @@ pub struct AlternateAer {
 
 impl Default for AlternateAer {
     fn default() -> Self {
-        Self { output: 1, hybrid: true, resolution: 50 }
+        Self { output: 2, hybrid: true, resolution: 50 }
     }
 }
 
@@ -247,7 +247,7 @@ impl Default for LauncherConfig {
             game_dir: String::new(),
             installed_version: String::new(),
             display_mode: 0,
-            stereo_mode: 5,
+            stereo_mode: 9,
             reconstruction_framework: 0,
             framegen: FrameGeneration::default(),
             alternate: AlternateAer::default(),

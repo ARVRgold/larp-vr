@@ -19,7 +19,7 @@ pub(super) mod alternate;
 
 // Output cadence and motion source form one selection in the launcher and F10.
 // Publish both together so the display worker sees one transition per click.
-static ALTERNATE_MODE: AtomicU32 = AtomicU32::new(1 | HYBRID_BIT);
+static ALTERNATE_MODE: AtomicU32 = AtomicU32::new(2 | HYBRID_BIT);
 const HYBRID_BIT: u32 = 4;
 static ALTERNATE_RESOLUTION: AtomicU32 = AtomicU32::new(50);
 pub fn alternate_mode() -> (u32, bool) {
