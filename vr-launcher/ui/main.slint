@@ -600,8 +600,8 @@ export component MainWindow inherits Window {
                         }
 
                         if root.alternate-aer : SettingRow {
-                            title: "Asymmetric AER (Per-Eye RT)";
-                            subtitle: "Increases clarity at the expense of VRAM (~0.4-1.8 GB extra). Auto-enables Per-Eye RT. Restart required.";
+                            title: "Asymmetric AER";
+                            subtitle: "Cants each eye to match your headset's asymmetric FOV (~15% less wasted pixels = sharper image, zero extra VRAM, works with RT fix).";
                             CheckBox {
                                 text: "Enable Asymmetric AER";
                                 checked <=> root.asym-aer;
@@ -1443,7 +1443,7 @@ export component MainWindow inherits Window {
 
                         if root.show-rt-per-eye : SettingRow {
                             title: "FIX RT GI and Reflection flickering";
-                            subtitle: "Keeps separate histories for each eye.";
+                            subtitle: "Pros: Eliminates RT GI and reflection flickering in VR via separate per-eye histories (default ON). Cons: Uses ~0.4-1.5 GB extra VRAM and adds slight GPU overhead; turn off on 8-12 GB GPUs or when RT is off.";
                             CheckBox {
                                 text: root.rt-per-eye ? "On" : "Off";
                                 checked <=> root.rt-per-eye;

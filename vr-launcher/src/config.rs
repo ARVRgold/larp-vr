@@ -279,7 +279,7 @@ impl Default for LauncherConfig {
             dlss_nr_style: 2,
             rt_mode: 1,
             hair_sync: false,
-            rt_per_eye: false,
+            rt_per_eye: true,
             console_profile: 0,
             perf_overlay: 1,
             ipd_mm: 63.0,
@@ -1570,7 +1570,7 @@ mod tests {
         cfg.save().unwrap();
         update_ini_preserving(&path, None, &[("alternate_resolution", "50".into())]).unwrap();
         cfg.sync_vr_preferences(ALTERNATE_AER_INDEX, 0, aer, 2, AlternateAer::from_indices(0, 0));
-        assert_eq!(cfg.alternate, AlternateAer::default());
+        assert_eq!(cfg.alternate, AlternateAer::from_indices(0, 1));
         cfg.save().unwrap();
         for (index, output, dlss) in [(0, "1", "0"), (1, "2", "0"), (2, "1", "1"), (3, "2", "1")] {
             for size in 0..=1 {
@@ -1604,7 +1604,7 @@ mod tests {
         update_ini_preserving(&path, None, &[
             ("alternate_output", "4".into()), ("alternate_resolution", "75".into()), ("alternate_hybrid", "0".into()), ("alternate_dlss", "2".into()),
         ]).unwrap();
-        assert_eq!(LauncherConfig::load().alternate, AlternateAer::default());
+        assert_eq!(LauncherConfig::load().alternate, AlternateAer::from_indices(0, 1));
     }
 
     #[test]
@@ -1733,7 +1733,7 @@ mod tests {
         c.game_dir.clear();
         assert_eq!(c.nonlinear_center_pct(), 100);
         c.nonlinear_center_index = 2;
-        assert!(!c.level_recenter && !c.pitched_yaw && !c.osr_cabin && !c.rt_per_eye);
+        assert!(!c.level_recenter && !c.pitched_yaw && !c.osr_cabin && c.rt_per_eye);
         c.level_recenter = true;
         c.pitched_yaw = true;
         c.osr_cabin = true;

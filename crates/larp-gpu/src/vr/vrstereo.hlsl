@@ -83,6 +83,8 @@ static const uint F_CATMULL_ROM    = 1u << 2;
 static const uint F_DEPTH_INVERTED = 1u << 3;
 static const uint F_HAS_UI         = 1u << 4;
 static const uint F_EDGE_GUIDE     = 1u << 5;
+// AER-only (`F_AER` set; `CS_Splat` / `F_EDGE_GUIDE` unused): per-eye canted Asymmetric AER.
+static const uint F_ASYM_CANT      = 1u << 5;
 static const uint F_FLAT           = 1u << 6;
 static const uint F_OUT_LINEAR     = 1u << 7;
 static const uint F_AER            = 1u << 8;
@@ -685,6 +687,17 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
     if ((flags & (F_AER | F_AFW)) == F_AER && e == (int)asw_stale && asw_qr_w < 0.999999)
     {
         wr = q_rotate(float4(asw_qr_x, asw_qr_y, asw_qr_z, asw_qr_w), wr);
+    }
+    // Canted Asymmetric AER: each eye rendered a symmetric frustum yawed outward to the center of
+    // its OpenXR asymmetric FOV (`cant = 0.5 * (atan(right_t) - atan(left_t))`). Un-rotate the
+    // head-space ray into the eye's canted camera frame so every pixel maps 1:1 with zero stretch
+    // while keeping the game's projection matrix 100% symmetric (compatible with `rt_per_eye`).
+    if ((flags & (F_AER | F_ASYM_CANT)) == (F_AER | F_ASYM_CANT))
+    {
+        float cant = 0.5 * (atan(right_t) - atan(left_t));
+        float sc, cc;
+        sincos(cant, sc, cc);
+        wr = float3(cc * wr.x + sc * wr.z, wr.y, cc * wr.z - sc * wr.x);
     }
 
     if (wr.z > -1e-4)

@@ -545,7 +545,7 @@ static WAIT_LAST_MS: AtomicU64 = AtomicU64::new(0);
 /// (GI history reset every frame: stops GI ghosting but makes RT shadows grainy).
 static RT_HISTORY_FIX: AtomicU32 = AtomicU32::new(1);
 /// Saved preference. Changing the command list path or title patches requires a restart.
-static RT_PER_EYE: AtomicBool = AtomicBool::new(false);
+static RT_PER_EYE: AtomicBool = AtomicBool::new(true);
 /// Opt-in asymmetric frustum preference for Alternate AER (auto-enables per-eye RT history;
 /// default off to keep low-VRAM GPUs on the shared-history symmetric path).
 static ASYM_AER: AtomicBool = AtomicBool::new(false);
@@ -831,6 +831,45 @@ pub fn asym_aer() -> bool {
 
 pub fn set_asym_aer(on: bool) {
     ASYM_AER.store(on, Ordering::Relaxed);
+}
+
+/// True when canted Asymmetric AER is actively running in Alternate AER head-tracked gameplay.
+/// Uses symmetric engine projection + per-eye outward yaw cant so Tigermaster's `rt_per_eye`
+/// GI/reflection fix and all game temporal/Hi-Z passes stay 100% compatible with zero extra VRAM.
+pub fn asym_aer_cant_active() -> bool {
+    asym_aer()
+        && stereo_mode() == ALTERNATE_AER
+        && display_mode() == 0
+        && !in_cutscene()
+        && xr_eye_fovs().is_some()
+}
+
+/// Outward horizontal cant angle (radians, negative = left, positive = right) for `eye` (0=L, 1=R).
+pub fn asym_aer_cant_rad(eye: usize) -> f32 {
+    if !asym_aer_cant_active() || eye > 1 {
+        return 0.0;
+    }
+    let Some(fovs) = xr_eye_fovs() else { return 0.0 };
+    let [left, right, _, _] = fovs[eye];
+    let cant = 0.5 * (left + right);
+    if cant.is_finite() { cant.clamp(-0.26, 0.26) } else { 0.0 }
+}
+
+/// Exact minimum vertical FOV (degrees) needed to cover 100% of the headset's canted eye frustum
+/// at the current render aspect ratio (`w / h`). Returns `None` if unavailable.
+fn asym_aer_needed_vfov_deg(aspect: f32) -> Option<f32> {
+    let fovs = xr_eye_fovs()?;
+    if !aspect.is_finite() || aspect < 0.25 {
+        return None;
+    }
+    let mut need_tan_v = 0.0f32;
+    for [l, r, u, d] in fovs {
+        let half_h = (0.5 * (r - l)).abs().clamp(0.1, 1.35);
+        let tan_v_h = half_h.tan() / aspect;
+        let tan_v_e = u.abs().max(d.abs()).clamp(0.1, 1.35).tan();
+        need_tan_v = need_tan_v.max(tan_v_h).max(tan_v_e);
+    }
+    Some((2.0 * need_tan_v.atan()).to_degrees().clamp(60.0, 115.0))
 }
 
 pub fn rt_history_fix() -> u32 {
@@ -1855,7 +1894,16 @@ pub fn set_fov_scale(scale: f32) {
     FOV_SCALE_X100.store((scale.clamp(0.0, 2.0) * 100.0).round() as u32, Ordering::Relaxed);
 }
 pub fn cam_fov_deg() -> f32 {
-    CAM_FOV_DEG.load(Ordering::Relaxed) as f32
+    let base = CAM_FOV_DEG.load(Ordering::Relaxed) as f32;
+    if base >= 55.0 && asym_aer_cant_active() {
+        let (w, h) = crate::dlss::output_size().unwrap_or((1, 1));
+        if w > 1 && h > 1
+            && let Some(tight) = asym_aer_needed_vfov_deg(w as f32 / h as f32)
+        {
+            return base.min(tight);
+        }
+    }
+    base
 }
 pub fn set_cam_fov_deg(deg: u32) {
     CAM_FOV_DEG.store(if deg == 0 { 0 } else { deg.clamp(60, 115) }, Ordering::Relaxed);
@@ -1912,10 +1960,10 @@ impl FrameModes {
             };
             let th = ((vfov * 0.5).tan() * screen_scale).clamp(0.20, 2.5);
             (th * aspect, th)
-        } else if !head_on {
+        } else if !head_on || in_cutscene() {
             // In-game title/pause menus & cutscenes: honor the user's chosen screen height
             // directly (F10 -> VR -> Menu & Cutscene Screen) without shrinking down to narrow
-            // close-up cutscene lenses (e.g. 27 deg). When set to Follow (`menu_deg == 0`),
+            // close-up cutscene lenses (e.g. 27 deg), even when 3D stereo stays active. When set to Follow (`menu_deg == 0`),
             // clamp to a readable minimum so close-up shots never become tiny.
             let deg = menu_deg;
             let th = if deg > 0 {
@@ -4425,14 +4473,14 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let dead_rad = (HEAD_DEAD_X100.load(Ordering::Relaxed) as f32 * 0.01).to_radians();
             let gain = head_gain();
             let in_veh = in_vehicle();
-            // Motion aim automatically whenever a weapon is equipped in first-person
-            // (or while LT is held when unarmed / in third-person).
+            // Motion aim automatically whenever a weapon is equipped in first-person.
+            // Left trigger is left completely free for in-game actions.
             let weapon_out = larp_arms() && !third_person_active() && attachment_axis().is_some();
             let gun_aiming = !in_veh
                 && motion_controls()
                 && !external_arms()
                 && cs.right_aim_valid
-                && (weapon_out || cs.left_trigger > 0.15);
+                && weapon_out;
             let mut dy_head = 0.0f32;
             let mut dp_head = 0.0f32;
             if let Some((ly, lp)) = last_ypr {
@@ -5333,7 +5381,11 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             }
             let has_depth_tex = depth_snap.as_ref().is_some_and(|d| d.depth.is_some());
             if color_r.is_some() {
+                flags &= !F_EDGE_GUIDE;
                 flags |= F_AER;
+                if head_on && !overlay_open && asym_aer_cant_active() {
+                    flags |= stereo::F_ASYM_CANT;
+                }
             } else if recovery==HybridPath::Shared || stereo_mono() || !has_depth_tex || ipd_m <= 1e-5 {
                 flags |= F_FLAT;
             }
