@@ -137,6 +137,10 @@ impl Map {
     pub(super) fn side_of(&self, shoulder: usize) -> Option<usize> {
         self.arms.iter().position(|a| a[1] == shoulder)
     }
+    /// Of the torso and legs.
+    pub(super) fn is_torso(&self, bone: usize) -> bool {
+        matches!(self.parts.get(bone), Some(Part::Pelvis | Part::Spine(_) | Part::Neck | Part::Thigh(_) | Part::Calf(_) | Part::Foot(_)))
+    }
     /// Skin and clothes, which a hand passing by never carries: all but what is only worn.
     pub(super) fn is_body(&self, bone: usize) -> bool {
         self.parts.get(bone).is_some_and(|p| !matches!(p, Part::Loose | Part::Cuff(_)))
