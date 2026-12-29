@@ -150,7 +150,7 @@ pub(super) fn lines(s: &State) -> Vec<Line> {
         Some(_) => ("Stop practising", ["You can start again at any time.", ""]),
         None => ("Practise now", ["Shows one thing at a time while you play", "and goes on when you have done it."]),
     };
-    let pictures = Big { item: Item::Control(ControlRow::PromptStyle), name: "Buttons in the game's hints", about: ["quest shows the grips as LG and RG.", "Changes when you restart the game."] };
+    let pictures = Big { item: Item::Control(ControlRow::PromptStyle), name: "Buttons in the game's hints", about: ["On quest the grips are shown as LG and RG.", "Changes when you restart the game."] };
     let second = if s.menu.lesson.practice.is_some() {
         Big { item: Item::Skip, name: "Next step", about: ["Leaves out the step it shows now.", ""] }
     } else {
@@ -319,10 +319,10 @@ fn steps() -> Vec<Step> {
         after(ARMED, step(how.0, away, how.1, 300, |n| n.foot && !n.armed)),
         after(FOOT, step(how.0, "The same again takes it out.", how.1, 300, |n| n.armed)),
         after(FOOT, step("Y", "Stand next to a car and press it to get in.", pad::Y, 0, |n| n.play && !n.foot)),
-        after(SEATED, step("Right trigger", "Drives. The left stick steers.", pad::RIGHT_TRIGGER | pad::LEFT_STICK, 1200, |n| n.pad.right_trigger > 0.3)),
-        after(SEATED, step("Left trigger", "Brakes, and drives backwards.", pad::LEFT_TRIGGER, 300, |n| n.pad.left_trigger > 0.5)),
+        after(SEATED, step("Right trigger", "Drives. The left stick steers.", pad::RIGHT_TRIGGER | pad::LEFT_STICK, 1200, |n| !n.foot && n.pad.right_trigger > 0.3)),
+        after(SEATED, step("Left trigger", "Brakes, and drives backwards.", pad::LEFT_TRIGGER, 300, |n| !n.foot && n.pad.left_trigger > 0.5)),
         after(SEATED, step("Y", "Gets out again.", pad::Y, 0, |n| n.foot)),
-        step("Both grips + Y", "Look ahead first: this makes it the middle of your view.", BOTH | pad::Y, 0, |n| n.both() && n.pad.y),
+        step("Both grips + Y", "Look ahead, then press: the view faces that way.", BOTH | pad::Y, 0, |n| n.both() && n.pad.y),
         step("Both grips + X", "Opens the menu of this mod. Every button is listed there, under Learn.", BOTH | pad::X, 0, |n| n.menu),
     ]);
     all

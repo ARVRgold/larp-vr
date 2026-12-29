@@ -418,10 +418,15 @@ impl Gdi {
 }
 
 pub(in crate::overlay) fn menu_mask(size: f32, weight: i32, text: &str) -> Option<std::rc::Rc<(u32, u32, Vec<u8>)>> {
+    mask(Face::Menu, size, weight, text)
+}
+
+/// The coverage of `text` in `face`: its width, its height and a byte for each pixel.
+pub(in crate::overlay) fn mask(face: Face, size: f32, weight: i32, text: &str) -> Option<std::rc::Rc<(u32, u32, Vec<u8>)>> {
     GDI.with(|g| {
         let mut g = g.borrow_mut();
         let g = g.get_or_insert_with(Gdi::new);
-        g.choose(Face::Menu);
+        g.choose(face);
         g.cached(size, weight, text)
     })
 }

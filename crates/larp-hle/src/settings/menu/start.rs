@@ -2,7 +2,7 @@
 //! setting of the other pages under headings. Each setting is changed by the page it has always
 //! been on, so both show the same. The page about the controls is drawn and moved the same way.
 
-use larp_gpu::overlay::{self, Band, MenuHit, PADS_ROWS, Panel, Row, TILES_ROWS, Tone};
+use larp_gpu::overlay::{self, Band, Icon, MenuHit, PADS_ROWS, Panel, Row, TILES_ROWS, Tone};
 
 use super::{
     BACK, COLUMNS, CONFIRM, CONTROLS_PAGE, ControlRow, DOWN, HDR_FX_PAGE, LABEL_AT, LEARN_PAGE, LEFT, NEXT_PAGE, PICTURE_PAGE,
@@ -395,6 +395,23 @@ fn view(s: &State, item: Item, selected: bool) -> View {
     }
 }
 
+fn icon(item: Item) -> Icon {
+    match item {
+        Item::Learn => Icon::Controllers,
+        Item::Practice => Icon::Play,
+        Item::Vr(VrRow::Recenter) => Icon::Target,
+        Item::Vr(VrRow::Resolution) => Icon::Screen,
+        Item::Vr(VrRow::StereoMode) => Icon::Glasses,
+        Item::Vr(VrRow::FirstPerson) => Icon::Camera,
+        Item::Vr(VrRow::HudScale) => Icon::Map,
+        Item::Vr(VrRow::BodyModel) => Icon::Person,
+        Item::Vr(VrRow::DpadMod) => Icon::Cross,
+        Item::Vr(VrRow::PhoneControls | VrRow::PhoneSize) => Icon::Phone,
+        Item::Opt(_) => Icon::Speed,
+        _ => Icon::Button,
+    }
+}
+
 fn draw(s: &State, line: &Line, top: bool, on: Option<(usize, Item)>) -> Row {
     match line {
         Line::Head(name) => row(Band::Section, vec![span(1, *name, Tone::Heading)]),
@@ -418,7 +435,8 @@ fn draw(s: &State, line: &Line, top: bool, on: Option<(usize, Item)>) -> Row {
                 spans.push(span(at, value, Tone::Value));
                 spans.extend(tile.about.iter().map(|text| span(at, *text, Tone::Text)));
             }
-            row(Band::Tiles { count: 2, on: on.map(|on| on.0 as u8) }, spans)
+            let icons = tiles.iter().map(|tile| icon(tile.item)).collect();
+            row(Band::Tiles { count: 2, on: on.map(|on| on.0 as u8), icons }, spans)
         }
     }
 }

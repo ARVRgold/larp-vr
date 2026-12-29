@@ -74,12 +74,29 @@ pub enum Band {
     Tabs,
     /// `count` large buttons side by side, each with an equal share of the columns, the cursor on
     /// one of them. The spans in a button's share are its name, its value and lines about it.
-    Tiles { count: u8, on: Option<u8> },
+    Tiles { count: u8, on: Option<u8>, icons: Vec<Icon> },
     /// A heading over the rows below it.
     Section,
     /// Both controllers with the parts in `lit` ([`pad`]) marked, and the spans as lines between
     /// them, the first larger.
     Pads { lit: u32 },
+}
+
+/// The small pictures on the large buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Controllers,
+    Target,
+    Screen,
+    Speed,
+    Glasses,
+    Camera,
+    Map,
+    Person,
+    Play,
+    Button,
+    Cross,
+    Phone,
 }
 
 /// The parts of the controllers a [`Band::Pads`] can mark.
@@ -375,6 +392,8 @@ const GLYPH_H: u32 = 18;
 /// Rows' heights before scaling, and the panel's margin.
 const ROW_H: u32 = 26;
 const TITLE_H: u32 = 34;
+/// The menu's, with the mod's sign on it.
+const SIGN_H: u32 = 58;
 const RULE_H: u32 = 12;
 const MARGIN: u32 = 20;
 
@@ -431,6 +450,7 @@ fn tone(tone: Tone) -> [u8; 3] {
 
 fn row_height(band: &Band, look: &Look) -> u32 {
     match band {
+        Band::Title if look.border => SIGN_H,
         Band::Title => TITLE_H,
         Band::Rule => RULE_H,
         Band::Bars(_) | Band::Head => 2 * look.row,
@@ -670,7 +690,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 y += rh;
                 continue;
             }
-            Band::Tiles { count, on } => {
+            Band::Tiles { count, on, .. } => {
                 if let Some(on) = on {
                     let each = (width - 2 * one) / u32::from((*count).max(1));
                     let left = one + u32::from(*on) * each;
@@ -1493,7 +1513,9 @@ mod copy {
             }
             Place::Top => ((output.0.saturating_sub(panel.0)) / 2, (inset + pad_y).min(max_y)),
             Place::Middle => ((output.0.saturating_sub(panel.0)) / 2, (output.1.saturating_sub(panel.1)) / 2),
-            Place::View | Place::Screen => (max_x / 2, ((output.1 as f32 * 0.25) as u32).min(max_y)),
+            // Over the title's own marks, and no further up than the eyes go with ease.
+            Place::View => (max_x / 2, ((output.1 as f32 * 0.28) as u32).min(max_y)),
+            Place::Screen => (max_x / 2, ((output.1 as f32 * 0.25) as u32).min(max_y)),
         }
     }
 
@@ -1569,7 +1591,7 @@ mod tests {
             let found = |x, y| at(x, y).map(|h| (h.part, h.row, h.next));
             assert_eq!(found(column(5.0), 20.0), Some((0, 0, None)));
             // Title, a row, the line; then the list.
-            let list = 1.0 + 34.0 + 26.0 + 12.0;
+            let list = 1.0 + super::SIGN_H as f32 + 26.0 + 12.0;
             assert_eq!(found(column(5.0), list - 6.0), None);
             assert_eq!(found(column(5.0), list + 13.0), Some((1, 0, None)));
             assert_eq!(found(column(5.0), list + 39.0), Some((1, 1, None)));
