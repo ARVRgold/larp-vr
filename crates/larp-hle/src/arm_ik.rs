@@ -838,7 +838,8 @@ fn distance(p: V, a: V, b: V) -> f32 {
     ))
 }
 
-fn solve([s, e, w]: [V; 3], goal: V) -> Option<[V; 3]> {
+/// `right`: whose arm it is. With the torso turned its shoulder can be past the body's middle.
+fn solve([s, e, w]: [V; 3], goal: V, right: bool) -> Option<[V; 3]> {
     let a = length(sub(e, s));
     let b = length(sub(w, e));
     if ![a, b].iter().all(|x| (0.05..0.65).contains(x)) {
@@ -856,7 +857,7 @@ fn solve([s, e, w]: [V; 3], goal: V) -> Option<[V; 3]> {
     let pole = |v: V| unit(sub(v, scale(dir, dot(v, dir))));
     // A straight or folded animation has an unstable elbow plane.
     // Bias toward the actor's outside and down, independently of that clip.
-    let side = if s[0] > 0. { 1. } else { -1. };
+    let side = if right { 1. } else { -1. };
     let bend = pole([side * 0.62, -0.24, -1.]).or_else(|| pole([side, 0., 0.]))?;
     let along = (a * a + d * d - b * b) / (2. * d);
     let height = (a * a - along * along).max(0.).sqrt();
@@ -943,7 +944,7 @@ fn plan_with_fists(
         let Some(goal) = targets[side] else { continue };
         let new = match posed.and_then(|(_, p)| p.joints[side]) {
             Some(joints) => joints,
-            None => solve(old, goal.wrist)?,
+            None => solve(old, goal.wrist, side == 1)?,
         };
         let mut turns = [
             qbetween(sub(old[1], old[0]), sub(new[1], new[0]))?,
@@ -1755,13 +1756,34 @@ mod tests {
             let s = [0.19 * side, 0., 1.4];
             let w = [s[0], 0.4, 1.4];
             let goal = [s[0], 0.18, 1.4];
-            let pose = |x| solve([s, [s[0] + x, 0.2, 1.4], w], goal).unwrap();
+            let pose = |x| solve([s, [s[0] + x, 0.2, 1.4], w], goal, side > 0.).unwrap();
             let a = pose(-0.2);
             let b = pose(0.2);
             close(a[1], b[1]);
             close(a[2], goal);
             assert!(a[1][2] < s[2] && (a[1][0] - s[0]) * side > 0.);
             assert!(a[0][1] < 0.);
+        }
+    }
+
+    /// Some of the title's poses turn the torso until a shoulder is past the
+    /// body's middle. Its elbow still belongs outside, not through the other arm.
+    #[test]
+    fn elbow_stays_outside_with_the_torso_turned() {
+        let (parents, poses) = fixture();
+        let map: Vec<i16> = (0..poses.len() as i16).collect();
+        let rig = discover(&parents, &poses, &map).unwrap();
+        for (side, shoulder, sign) in [(0, 1, -1.), (1, 31, 1.)] {
+            let mut turned = poses.clone();
+            for bone in &mut turned {
+                bone[4] -= 0.25 * sign;
+            }
+            let mut targets = [None, None];
+            targets[side] = Some(Target { wrist: [0.05 * sign, 0.3, 1.1], ..target(sign) });
+            let changes = plan(&rig, &turned, &map, targets, &mut [None, None]).unwrap();
+            let across = |i: usize| changes.iter().find(|c| c.0 == i).unwrap().1[4] * sign;
+            let line = 0.5 * (across(shoulder) + across(shoulder + 2));
+            assert!(across(shoulder + 1) > line + 0.05, "elbow {} line {line}", across(shoulder + 1));
         }
     }
 
@@ -1935,7 +1957,7 @@ mod tests {
         let old = [[0.2, 0., 1.3], [0.35, 0., 1.04], [0.25, 0.3, 1.12]];
         for i in -100..100 {
             let target = [i as f32 * 0.006, 0.3, 1.25];
-            let new = solve(old, target).unwrap();
+            let new = solve(old, target, true).unwrap();
             for j in 0..2 {
                 assert!(
                     (length(sub(old[j], old[j + 1])) - length(sub(new[j], new[j + 1]))).abs()
@@ -1947,8 +1969,8 @@ mod tests {
                 close(target, new[2]);
             }
         }
-        assert!(solve(old, [f32::NAN; 3]).is_none());
-        assert!(solve([[0.; 3]; 3], [1.; 3]).is_none());
+        assert!(solve(old, [f32::NAN; 3], true).is_none());
+        assert!(solve([[0.; 3]; 3], [1.; 3], true).is_none());
     }
 
     const N: usize = 220;
@@ -3056,7 +3078,8 @@ impl Wrist {
     // Re-evaluate the same reach-limited pose as the skinning pass.
     // Rotate the stored animation delta too, so rebinding remains local.
     fn refreshed(&self, goal: Target) -> Option<Self> {
-        let to = solve(self.chain, goal.wrist)?[2];
+        // The elbow's side does not change where the hand ends.
+        let to = solve(self.chain, goal.wrist, false)?[2];
         let turn = qmul(goal.rotation, conj(self.rotation));
         Some(Self {
             to,
