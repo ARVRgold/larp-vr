@@ -1048,6 +1048,27 @@ pub fn current_dl_type() -> Option<u32> {
     if t == u32::MAX { None } else { Some(t) }
 }
 
+/// The render phase the calling thread is in and the eye being drawn, as one word for a deferred
+/// stream: 0 for none.
+pub(crate) fn phase() -> u64 {
+    let eye = dual_pass_active_eye().map_or(0, |e| e as u64 + 1);
+    u64::from(TLS_CUR_DL_TYPE.get().wrapping_add(1)) | eye << 32
+}
+
+/// Puts the calling thread in the render phase of a word of [`phase`]. Gives back its own.
+pub(crate) fn set_phase(word: u64) -> u64 {
+    u64::from(TLS_CUR_DL_TYPE.replace((word as u32).wrapping_sub(1)).wrapping_add(1))
+}
+
+/// Said once: a deferred stream was translated while the other eye was drawn.
+#[cold]
+pub(crate) fn phase_missed() {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        crate::vr::vr_log("vr: Parallel Drawing: a list was prepared after its eye was done, please report this line");
+    }
+}
+
 /// Returns `Some(eye)` (`0` or `1`) while Stage 1 Dual-Pass / Stage 2 Hybrid SPS is executing.
 pub fn dual_pass_active_eye() -> Option<usize> {
     if DP_ACTIVE.load(Ordering::Acquire) {

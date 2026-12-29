@@ -133,6 +133,8 @@ struct Recorded {
     taken: bool,
     worked: bool,
     syncs: u32,
+    /// The render phase its translated calls were recorded in (`thin`).
+    phase: u64,
 }
 
 /// SAFETY: only the exclusive recorder or translator may use this projection.
@@ -3343,7 +3345,7 @@ pub fn translator_priority() -> i32 {
 }
 
 /// Whether list calls are written down and translated by threads of ours
-/// (`LARP_DEFER_LISTS=1`/`auto`).
+/// (`LARP_DEFER_LISTS=1`/`auto`, in Native Stereo `native_defer_lists`).
 pub(crate) fn thin_on() -> bool {
     thin::on()
 }

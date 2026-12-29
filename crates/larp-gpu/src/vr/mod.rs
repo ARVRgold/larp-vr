@@ -41,7 +41,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands};
+pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
 mod pd;
 mod ofxr_osr;
 pub mod framegen;
@@ -1380,6 +1380,7 @@ pub fn save_settings() {
          dpad_mod = {}\n\
          hair_sync = {}\n\
          adaptive_lod = {}\n\
+         native_defer_lists = {}\n\
          adaptive_crowd = {}\n\
          pacing_trace = {}\n\
          hud_follow = {}\n\
@@ -1456,6 +1457,7 @@ pub fn save_settings() {
         dpad_mod_mode(),
         u8::from(hair_sync()),
         adaptive_lod(),
+        native_defer_lists(),
         adaptive_crowd(),
         pacing_trace(),
         hud_follow(),
@@ -1591,6 +1593,7 @@ fn load_saved_settings() {
             },
             "hair_sync" => if matches!(val, "0" | "1") { set_hair_sync(val == "1"); loaded += 1; },
             "adaptive_lod" => if let Ok(n) = val.parse::<u32>() { set_adaptive_lod(n); loaded += 1; },
+            "native_defer_lists" => if let Ok(n) = val.parse::<u32>() { set_native_defer_lists(n); loaded += 1; },
             "adaptive_crowd" => if let Ok(n) = val.parse::<u32>() { set_adaptive_crowd(n); loaded += 1; },
             "pacing_trace" => if let Ok(n) = val.parse::<u32>() { set_pacing_trace(n); loaded += 1; },
             "hud_follow" => if let Ok(n) = val.parse::<u32>() { set_hud_follow(n); loaded += 1; },
@@ -2161,8 +2164,10 @@ pub fn set_native_output(n:u32, dlss:bool) {
 }
 pub(crate) fn native_selected() -> bool { stereo_mode() == DUAL_PASS }
 /// Whether Native Stereo chosen now only works fully after a restart: its
-/// RT histories and direct recording are fixed at the start.
-pub fn native_needs_restart() -> bool { !crate::xr::enabled_at_launch() || crate::list::thin_on() }
+/// RT histories and the way lists are recorded are fixed at the start.
+pub fn native_needs_restart() -> bool {
+    !crate::xr::enabled_at_launch() || crate::list::thin_on() && !crate::xr::native_deferred_at_launch()
+}
 pub fn native_stereo() -> bool { stereo_mode() == DUAL_PASS && !screen_view() }
 #[cfg(test)]
 pub(crate) fn simulate_native_screen(flat: bool) {

@@ -209,6 +209,7 @@ enum VrRow {
     OfxrMode,
     HairSync,
     AdaptiveLod,
+    NativeDeferLists,
     AdaptiveCrowd,
     PacingTrace,
     HudFollow,
@@ -340,6 +341,7 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::Vrs,
     VrRow::HairSync,
     VrRow::AdaptiveLod,
+    VrRow::NativeDeferLists,
     VrRow::AdaptiveCrowd,
     VrRow::RayTracing,
     VrRow::RtPerEye,
@@ -448,6 +450,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
             .copied()
             .filter(|row| match row {
                 VrRow::HybridFill => !hybrid && !osr && !alternate && !native,
+                VrRow::NativeDeferLists => native,
                 VrRow::CameraPrediction => !osr && !alternate && !native,
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
                 VrRow::AsymAer => larp_gpu::vr::stereo_mode() == 8,
@@ -603,7 +606,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
             "Depth ASW (No DLSS-FG)".into(),
             "ATW Only (No FG / ASW)".into(),
         ],
-        VrRow::HairSync => vec!["Off".into(), "On".into()],
+        VrRow::HairSync | VrRow::NativeDeferLists => vec!["Off".into(), "On".into()],
         VrRow::AdaptiveLod => vec!["Off".into(), "Grass and clutter".into(), "Grass, clutter + distance".into()],
         VrRow::AdaptiveCrowd => vec!["Off".into(), "Down to 70%".into(), "Down to 50%".into(), "Down to 30%".into()],
         VrRow::PacingTrace => vec!["Off".into(), "On".into()],
@@ -796,6 +799,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::NonlinearGaze => usize::from(launcher_env_i32("nonlinear_gaze", 0) != 0),
         VrRow::HairSync => usize::from(vr::hair_sync()),
         VrRow::AdaptiveLod => vr::adaptive_lod() as usize,
+        VrRow::NativeDeferLists => vr::native_defer_lists() as usize,
         VrRow::AdaptiveCrowd => vr::adaptive_crowd() as usize,
         VrRow::PacingTrace => vr::pacing_trace() as usize,
         VrRow::HudFollow => vr::hud_follow() as usize,
@@ -1088,6 +1092,10 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         }
         VrRow::HairSync => vr::set_hair_sync(idx == 1),
         VrRow::AdaptiveLod => vr::set_adaptive_lod(idx as u32),
+        VrRow::NativeDeferLists => {
+            vr::set_native_defer_lists(idx as u32);
+            s.menu.note = Some("Parallel Drawing saved. Restart the game to apply.".to_owned());
+        }
         VrRow::AdaptiveCrowd => vr::set_adaptive_crowd(idx as u32),
         VrRow::PacingTrace => vr::set_pacing_trace(idx as u32),
         VrRow::HudFollow => vr::set_hud_follow(idx as u32),
@@ -1306,6 +1314,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HairSync => ("Hair Synchronization", "Capture hair color data earlier to reduce color flashes. Applies to new uploads immediately. Does not change hair position."),
         VrRow::AdaptiveCrowd => ("Adaptive Crowd & Traffic", "When Adaptive LOD is not enough, thin out new pedestrians and vehicles in small steps, and bring them back slowly once the real frame rate holds."),
         VrRow::AdaptiveLod => ("Adaptive LOD", "Adjust grass and small objects to sustain the real frame rate. Uses the headset refresh and FPS divider. Manual graphics overrides win."),
+        VrRow::NativeDeferLists => ("Parallel Drawing", "Native Stereo only. Spreads the work of preparing both eyes over more CPU threads. Best with all CPU cores chosen in the launcher. Does not change the picture. Restart to apply."),
         VrRow::PacingTrace => ("Pacing diagnostics", "Log OpenXR timing, VR CPU work and OFA submission times."),
         VrRow::HudFollow => ("HUD follow", "Move the separate gameplay UI as you turn. Lazy follows large turns smoothly. Room uses the recentered direction."),
         VrRow::CameraPrediction => ("Camera Motion Prediction", "Experimental. Predict game camera movement for Hybrid and PureDark AFW with or without DLSS FG. Disable if you notice edge shimmer."),
@@ -2485,7 +2494,7 @@ fn show_controls(s: &State) {
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::AsymAer => ("restart", Tone::Dim),
+        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::AsymAer | VrRow::NativeDeferLists => ("restart", Tone::Dim),
         _ => ("now", Tone::Now),
     }
 }
@@ -3400,6 +3409,7 @@ mod tests {
             (VrRow::HairSync,"hair_sync",1),
             (VrRow::AdaptiveLod,"adaptive_lod",2),
             (VrRow::AdaptiveCrowd,"adaptive_crowd",3),
+            (VrRow::NativeDeferLists,"native_defer_lists",1),
             (VrRow::HudFollow,"hud_follow",2),
             (VrRow::PacingTrace,"pacing_trace",1),
             (VrRow::CameraPrediction,"camera_prediction",1),
