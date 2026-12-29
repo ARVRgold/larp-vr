@@ -2,12 +2,12 @@
 //! for the VR controllers as `vr_controller_pad` maps them to the pad: grips
 //! as the shoulders, triggers as the triggers, A, B, X and Y as themselves,
 //! the left menu button as Menu, and, as Touch controllers have no
-//! direction pad, the right thumbrest touched with the left stick as the
-//! direction pad.
+//! direction pad, the right thumbrest touched, or the right stick held in,
+//! with the left stick as the direction pad.
 //!
 //! The shoulders become tags reading LG and RG (grip), drawn as the
 //! PlayStation style draws its L1 and R1, and the direction pad four arrows
-//! round a T (thumbrest), the pressed ones bright and the others dim. A, B,
+//! round a T (thumbrest) or R (right stick), the pressed ones bright and the others dim. A, B,
 //! X and Y, the triggers, the sticks, their clicks, Menu and View keep the
 //! title's own pictures: they are the same controls on Touch (View has no
 //! Touch button), and the title's letters are already a plain black on a
@@ -125,7 +125,7 @@ fn redrawn(
             let half = DPAD_LETTER * cell / 2.0;
             let mut bright = arrows(true);
             bright
-                .extend(lettering("T", glyphs, [x - half, y - half, x + half, y + half])?.concat());
+                .extend(lettering(super::dpad_letter(), glyphs, [x - half, y - half, x + half, y + half])?.concat());
             let mut bodies = vec![gfx::shape(back, DPAD_IDLE, &rounded(&arrows(false)))?];
             bodies.extend(between()?);
             bodies.push(gfx::shape(front, DPAD_PRESSED, &rounded(&bright))?);
@@ -145,7 +145,7 @@ pub(crate) fn quest(
     glyph: &dyn Fn(char) -> Option<Glyph>,
 ) -> Result<Vec<u8>, Refusal> {
     let Icons { movie, icons } = read_icons(movie)?;
-    let glyphs: HashMap<char, Glyph> = "LGT"
+    let glyphs: HashMap<char, Glyph> = "LGRT"
         .chars()
         .filter_map(|character| Some((character, glyph(character)?)))
         .collect();
@@ -307,8 +307,10 @@ mod tests {
             let id = front(kept);
             assert_eq!(look(&redrawn, id), look(&movie, id), "{kept:?}");
         }
-        let grip = front(PadControl::LeftShoulder);
-        assert_ne!(look(&redrawn, grip), look(&movie, grip));
+        for grip in [PadControl::LeftShoulder, PadControl::RightShoulder] {
+            let id = front(grip);
+            assert_ne!(look(&redrawn, id), look(&movie, id), "{grip:?}");
+        }
     }
 
     #[test]

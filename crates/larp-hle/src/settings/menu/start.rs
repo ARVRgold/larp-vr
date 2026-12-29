@@ -381,6 +381,8 @@ fn view(s: &State, item: Item, selected: bool) -> View {
                 about: about.to_owned(),
                 effect: if listening {
                     ("Press a key or mouse button. Esc cancels, Delete clears.".to_owned(), Tone::Later)
+                } else if c == ControlRow::PromptStyle {
+                    ("Is saved to bindings.ini and changes when you restart the game.".to_owned(), Tone::Later)
                 } else {
                     ("For playing with mouse and keyboard. Is saved to bindings.ini.".to_owned(), Tone::Now)
                 },

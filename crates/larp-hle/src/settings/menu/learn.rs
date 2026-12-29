@@ -12,7 +12,7 @@ use larp_gpu::overlay::{self, Band, Panel, Row, Tone, pad};
 use larp_gpu::vr;
 
 use super::start::{Big, Item, Line};
-use super::{LEARN_PAGE, State, VrRow, close, row, rule, span, wrap};
+use super::{ControlRow, LEARN_PAGE, State, VrRow, close, row, rule, span, wrap};
 
 pub(super) const DOES_AT: u16 = 34;
 
@@ -150,12 +150,19 @@ pub(super) fn lines(s: &State) -> Vec<Line> {
         Some(_) => ("Stop practising", ["You can start again at any time.", ""]),
         None => ("Practise now", ["Shows one thing at a time while you play", "and goes on when you have done it."]),
     };
+    let pictures = Big { item: Item::Control(ControlRow::PromptStyle), name: "Buttons in the game's hints", about: ["quest shows the grips as LG and RG.", "Changes when you restart the game."] };
     let second = if s.menu.lesson.practice.is_some() {
         Big { item: Item::Skip, name: "Next step", about: ["Leaves out the step it shows now.", ""] }
     } else {
-        Big { item: Item::Vr(VrRow::DpadMod), name: "D-pad button", about: ["What you hold to use the left stick", "as the game's D-pad."] }
+        pictures
     };
-    let mut lines = vec![Line::Big(vec![Big { item: Item::Practice, name, about }, second])];
+    let mut lines = vec![
+        Line::Big(vec![Big { item: Item::Practice, name, about }, second]),
+        Line::Big(vec![
+            Big { item: Item::Vr(VrRow::DpadMod), name: "D-pad button", about: ["What you hold to use the left stick", "as the game's D-pad."] },
+            Big { item: Item::Vr(VrRow::PhoneControls), name: "Phone", about: ["B Opens: tap B for the phone and twice", "for the map; the right stick moves on it."] },
+        ]),
+    ];
     let mut at = 0;
     for (name, keys) in keys() {
         lines.push(Line::Head(name));

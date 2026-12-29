@@ -259,10 +259,17 @@ mod tests {
         }
         let count = rows(&s);
         assert_eq!((s.menu.top[VR_PAGE], s.menu.cursor[VR_PAGE]), (count - VISIBLE, count - 1));
-        // Another tab, and nothing below the list.
+        // Another tab, in the row below the title, and nothing below the list.
         let tab = tab_columns(VR_ADV_PAGE);
-        assert!(at(&mut s, 500, on(0, 0, tab.start + 1.0), 1.0, still) && s.menu.page == VR_ADV_PAGE);
+        assert!(!at(&mut s, 490, on(0, 0, tab.start + 1.0), 1.0, still) && !at(&mut s, 495, None, 0.0, still));
+        assert!(at(&mut s, 500, on(0, 1, tab.start + 1.0), 1.0, still) && s.menu.page == VR_ADV_PAGE);
         assert!(!at(&mut s, 510, on(2, 1, 5.0), 0.0, still) && !at(&mut s, 520, on(2, 1, 5.0), 1.0, still));
+        at(&mut s, 530, None, 0.0, still);
+        // The title's button closes, also while a value is being chosen.
+        s.menu.edit = Some(0);
+        assert!(at(&mut s, 540, on(0, 0, f32::from(CLOSE_AT) + 1.0), 0.0, still) && s.menu.open);
+        at(&mut s, 550, on(0, 0, f32::from(CLOSE_AT) + 1.0), 1.0, still);
+        assert!(!s.menu.open && s.menu.edit.is_none());
     }
 
     #[test]

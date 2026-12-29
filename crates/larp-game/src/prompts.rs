@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use larp_core::pad::{
     PadControl, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
@@ -61,6 +61,18 @@ impl Style {
             Self::Quest => quest::quest(movie, glyph),
         }
     }
+}
+
+/// The right stick held in is the VR controllers' direction pad, not the thumbrest.
+static DPAD_ON_STICK: AtomicBool = AtomicBool::new(false);
+
+/// Says so before the title loads its icons.
+pub fn dpad_on_right_stick(yes: bool) {
+    DPAD_ON_STICK.store(yes, Ordering::Relaxed);
+}
+
+fn dpad_letter() -> &'static str {
+    if DPAD_ON_STICK.load(Ordering::Relaxed) { "R" } else { "T" }
 }
 
 /// An offset from an image's base to an 8-byte pointer.

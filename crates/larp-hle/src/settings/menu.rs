@@ -2473,7 +2473,7 @@ fn control_row_view(s: &State, r: ControlRow) -> (&'static str, String, &'static
             "Button prompts",
             mnk::prompt_mode().as_str().to_owned(),
             "next start",
-            "On-screen icon style: auto (PC key caps with bindings.ini), keys, xbox, or playstation.",
+            "The pictures of the buttons in the game's hints. auto: those of what you play with. quest: also the grips of VR controllers as LG and RG, and the D-pad with T for the thumbrest or R for the right stick. keys, xbox, playstation: always those.",
         ),
         ControlRow::Bind(i) => {
             let m = mnk::CONTROLS[i];
