@@ -17,4 +17,6 @@ Use the pinned toolchain and locked dependencies. Add `--offline` when dependenc
 
 For a user-facing change walk the real interaction when authorized. Test keyboard, focus, persistence, localized layout and the next action after the change. Use an isolated test profile. For saves, preserve the previous committed version across injected failure and shutdown. For hardware-specific work, report adapters exercised and the limitations of synthetic tests.
 
+To see the player's own body in VR from outside, start with `LARP_VR_OUTSIDE=<file>`. While the file holds five numbers, "right ahead up" in metres and "yaw pitch" in degrees, the view stands that far from the eyes. The body stays where the headset and hands have it.
+
 A reviewer should be able to reproduce the claim from the PR alone. Include commands, before and after observations, evidence and a short account of what was not tested.

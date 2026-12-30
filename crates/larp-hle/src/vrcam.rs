@@ -373,6 +373,27 @@ fn a_camera_elsewhere_is_told_from_the_eyes_and_a_scope() {
     assert_eq!(run(&[(0.3, 55.0, false), (0.36, 55.0, false), (0.25, 55.0, false), (0.1, 55.0, false)]), [Eyes, Away, Away, Eyes]);
 }
 
+/// For checking the player's body: `LARP_VR_OUTSIDE=<file>` moves the view from the eyes by what
+/// the file says, "right ahead up" in metres and "yaw pitch" in degrees. The body stays where the
+/// headset has it. Nothing without the variable or the file.
+fn look_from_outside(f: &mut [[f32; 4]; 4]) {
+    static FILE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(file) = FILE.get_or_init(|| std::env::var("LARP_VR_OUTSIDE").ok()) else { return };
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let v: Vec<f32> = text.split_whitespace().filter_map(|x| x.parse().ok()).filter(|x: &f32| x.is_finite()).collect();
+    let &[right, ahead, up, yaw, pitch] = v.as_slice() else { return };
+    let (sy, cy) = yaw.to_radians().sin_cos();
+    let (sp, cp) = pitch.to_radians().sin_cos();
+    let [r, a, u, ..] = *f;
+    for i in 0..3 {
+        f[3][i] += r[i] * right + a[i] * ahead + u[i] * up;
+        let flat = cy * a[i] - sy * r[i];
+        f[0][i] = cy * r[i] + sy * a[i];
+        f[1][i] = cp * flat + sp * u[i];
+        f[2][i] = cp * u[i] - sp * flat;
+    }
+}
+
 unsafe extern "C" fn propagate_cam_frame_hook(
     frame: *mut [[f32; 4]; 4],
     cam: *mut u8,
@@ -743,6 +764,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         if !larp_gpu::vr::synced_freeze_active() && shot != Shot::Away {
             crate::arm_ik::camera(*f, total_delta);
         }
+        look_from_outside(f);
 
         // 3. True Geometric Stereo (AER / Synced Sequential) eye shift + bit-exact OpenXR pose
         //    tag stamped into `camFrame.near` bits `1..6` (64-slot ring) for ALL VR modes (Depth 3D,

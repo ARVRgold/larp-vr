@@ -13,7 +13,7 @@ use super::*;
 
 /// What a bone hangs on, and so what moves it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Part {
+pub(super) enum Part {
     /// Not under the pelvis: only goes along when the whole body does.
     Loose,
     Pelvis,
@@ -25,6 +25,8 @@ enum Part {
     /// The ball of the shoulder: the swing without the roll.
     Cap(usize),
     Upper(usize),
+    /// A sleeve around the elbow: between the upper arm and the forearm.
+    Elbow(usize),
     /// Takes the forearm's twist, by how far along it is.
     Twist(usize),
     Forearm(usize),
@@ -36,9 +38,21 @@ enum Part {
     Foot(usize),
 }
 
+impl Part {
+    /// Whose arm it is on.
+    fn arm(self) -> Option<usize> {
+        match self {
+            Part::Clavicle(s) | Part::Shoulder(s, _) | Part::Cap(s) | Part::Upper(s) | Part::Elbow(s) | Part::Twist(s) | Part::Forearm(s) | Part::Cuff(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Map {
     parts: Vec<Part>,
     rest: Vec<(Q, V)>,
+    /// The title's rest pose looked the other way.
+    turned: bool,
     pelvis: usize,
     spine: Vec<usize>,
     neck: usize,
@@ -123,19 +137,37 @@ fn find(names: &[String], parents: &[i16], rest: &[(Q, V)]) -> Option<Map> {
         .collect();
     // The title's rest pose looks the other way from its people: the left shoulder at +X.
     let mut rest = rest[..n].to_vec();
-    if rest[arms[0][1]].1[0] > rest[arms[1][1]].1[0] {
-        for (q, p) in &mut rest {
-            *q = qnorm(qmul([0.0, 0.0, 1.0, 0.0], *q));
-            *p = [-p[0], -p[1], p[2]];
-        }
+    let turned = rest[arms[0][1]].1[0] > rest[arms[1][1]].1[0];
+    if turned {
+        rest.iter_mut().for_each(|r| *r = about_face(*r));
     }
-    Some(Map { parts, rest, pelvis, spine, neck, arms, legs })
+    Some(Map { parts, rest, turned, pelvis, spine, neck, arms, legs })
+}
+
+fn about_face((q, p): (Q, V)) -> (Q, V) {
+    (qnorm(qmul([0.0, 0.0, 1.0, 0.0], q)), [-p[0], -p[1], p[2]])
 }
 
 impl Map {
     /// Whose shoulder it is: 0 the left, 1 the right.
     pub(super) fn side_of(&self, shoulder: usize) -> Option<usize> {
         self.arms.iter().position(|a| a[1] == shoulder)
+    }
+    /// What an outfit's bones on an arm go by. `first` is the number of the first of them, `parents`
+    /// counts the body's bones before it. The others go with their parent.
+    pub(super) fn clothes(&self, first: usize, names: &[String], parents: &[i16]) -> Vec<Option<Part>> {
+        let mut parts: Vec<Option<Part>> = Vec::with_capacity(names.len());
+        for (name, &parent) in names.iter().zip(parents) {
+            let parent = usize::try_from(parent).ok();
+            let on = parent.and_then(|p| if p < first { self.parts.get(p).copied() } else { parts.get(p - first).copied().flatten() });
+            let side = if name.contains("_l_") { Some(0) } else if name.contains("_r_") { Some(1) } else { None };
+            let has = |word: &str| side.filter(|_| name.contains(word));
+            let own = has("delt").map(|s| Part::Shoulder(s, 0.55));
+            let own = own.or_else(|| has("armpit").map(|s| Part::Shoulder(s, 0.25))).or_else(|| has("elbow").map(Part::Elbow));
+            let on = on.filter(|p| matches!(p, Part::Shoulder(..) | Part::Cap(_) | Part::Upper(_) | Part::Elbow(_) | Part::Twist(_) | Part::Forearm(_)));
+            parts.push(own.or(on));
+        }
+        parts
     }
     /// Of the torso and legs.
     pub(super) fn is_torso(&self, bone: usize) -> bool {
@@ -247,7 +279,7 @@ impl Joint {
 }
 
 /// The solved arm. Turns are from the rest pose.
-struct Limb {
+pub(super) struct Limb {
     joints: [V; 4],
     clavicle: Q,
     /// The shoulder with the clavicle only, then with the arm's swing, then with its roll.
@@ -267,6 +299,26 @@ pub(super) struct Posed {
     pub joints: [Option<[V; 3]>; 2],
     /// For what the title attaches to a bone: where the bone was, where it is, and its turn.
     pub moved: Vec<Option<(V, V, Q)>>,
+    limbs: [Option<Limb>; 2],
+    /// The arms as the title's animation has them.
+    own: [Option<Limb>; 2],
+}
+/// Where a bone of the clothes is: the turn from its rest pose, its place, and its own turn at rest.
+#[derive(Clone, Copy)]
+pub(super) struct OnArm {
+    pub turn: Q,
+    pub at: V,
+    pub rest: Q,
+}
+impl Posed {
+    /// Where a bone of the clothes at `rest`, as the title has it, goes on a tracked arm, and
+    /// where it would be on the title's.
+    pub(super) fn on_arm(&self, map: &Map, part: Part, rest: (Q, V)) -> Option<(OnArm, Option<OnArm>)> {
+        let side = part.arm()?;
+        let rest = if map.turned { about_face(rest) } else { rest };
+        let on = |limb: &Limb| limb.carry(map, part, rest.1, false).map(|(turn, at)| OnArm { turn, at, rest: rest.0 });
+        Some((on(self.limbs[side].as_ref()?)?, self.own[side].as_ref().and_then(on)))
+    }
 }
 
 fn smooth(v: f32, lo: f32, hi: f32) -> f32 {
@@ -463,13 +515,36 @@ fn limb(map: &Map, side: usize, chest: Joint, goal: Target, state: &mut ArmState
 }
 
 impl Limb {
-    /// Where a bone of the arm goes, from the rest pose.
-    fn place(&self, map: &Map, bone: usize, part: Part) -> Option<(Q, V)> {
-        let (q, p) = map.rest[bone];
-        let side = match part {
-            Part::Clavicle(s) | Part::Shoulder(s, _) | Part::Cap(s) | Part::Upper(s) | Part::Twist(s) | Part::Forearm(s) | Part::Cuff(s) => s,
-            _ => return None,
-        };
+    /// The arm in the title's own pose.
+    fn titles(map: &Map, side: usize, live: &impl Fn(usize) -> Option<(Q, V)>) -> Option<Self> {
+        let bones = map.arms[side];
+        let [Some(c), Some(u), Some(f), Some(h)] = bones.map(live) else { return None };
+        let rest = bones.map(|b| map.rest[b]);
+        let turn = |now: (Q, V), rest: (Q, V)| qnorm(qmul(now.0, conj(rest.0)));
+        let (up, down) = (unit(sub(f.1, u.1))?, unit(sub(h.1, f.1))?);
+        let carried = turn(c, rest[0]);
+        let swing = qnorm(qmul(qbetween(qrot(carried, unit(sub(rest[2].1, rest[1].1))?), up)?, carried));
+        let forearm = turn(f, rest[2]);
+        Some(Self {
+            joints: [c.1, u.1, f.1, h.1],
+            clavicle: carried,
+            carried,
+            swing,
+            roll: twist_of(qnorm(qmul(turn(u, rest[1]), conj(swing))), up),
+            forearm,
+            twist: twist_of(qnorm(qmul(turn(h, rest[3]), conj(forearm))), down),
+            axes: [up, down],
+            stretch: 1.0,
+        })
+    }
+
+    /// Where a bone of the arm goes, from its rest pose. `whole`: it is the upper arm itself.
+    fn place(&self, map: &Map, part: Part, (q, p): (Q, V), whole: bool) -> Option<(Q, V)> {
+        self.carry(map, part, p, whole).map(|(turn, at)| (qnorm(qmul(turn, q)), at))
+    }
+    /// How a bone at `p` in the rest pose is turned from there, and where it goes.
+    fn carry(&self, map: &Map, part: Part, p: V, whole: bool) -> Option<(Q, V)> {
+        let side = part.arm()?;
         let [_, ru, rf, rh] = map.arms[side].map(|b| map.rest[b].1);
         let [clavicle, shoulder, elbow, _] = self.joints;
         // Along the segment, as a share of it, and stretched with it.
@@ -484,8 +559,12 @@ impl Limb {
             Part::Cap(_) => (shoulder, self.swing, sub(p, ru)),
             Part::Upper(_) => {
                 let (share, off) = on(ru, rf);
-                let share = if bone == map.arms[side][1] { 1.0 } else { share.clamp(0.0, 1.0) };
+                let share = if whole { 1.0 } else { share.clamp(0.0, 1.0) };
                 (shoulder, qmul(about(self.axes[0], self.roll * share), self.swing), off)
+            }
+            Part::Elbow(_) => {
+                let upper = qmul(about(self.axes[0], self.roll), self.swing);
+                (elbow, qblend(upper, self.forearm, 0.5), sub(p, rf))
             }
             Part::Twist(_) => {
                 let (share, off) = on(rf, rh);
@@ -495,7 +574,7 @@ impl Limb {
             _ => (elbow, self.forearm, on(rf, rh).1),
         };
         // A bone whose rest place is not on the arm (a slot for props at the origin) has none.
-        (length(off) < 0.45 && off.iter().all(|x| x.is_finite())).then(|| (qnorm(qmul(turn, q)), add(from, qrot(turn, off))))
+        (length(off) < 0.45 && off.iter().all(|x| x.is_finite())).then(|| (qnorm(turn), add(from, qrot(turn, off))))
     }
 }
 
@@ -609,22 +688,19 @@ pub(super) fn pose(map: &Map, live: impl Fn(usize) -> Option<(Q, V)>, targets: [
     });
 
     let n = map.parts.len();
-    let mut out = Posed { bones: vec![None; n], joints: [None, None], moved: vec![None; n] };
+    let mut out = Posed { bones: vec![None; n], joints: [None, None], moved: vec![None; n], limbs: [None, None], own: [0, 1].map(|s| targets[s].and_then(|_| Limb::titles(map, s, &live))) };
     for (side, l) in limbs.iter().enumerate() {
         out.joints[side] = l.as_ref().map(|l| [l.joints[1], l.joints[2], l.joints[3]]);
     }
     for i in 0..n {
         let Some((q, at)) = live(i) else { continue };
         let part = map.parts[i];
-        let side = match part {
-            Part::Clavicle(s) | Part::Shoulder(s, _) | Part::Cap(s) | Part::Upper(s) | Part::Twist(s) | Part::Forearm(s) | Part::Cuff(s) | Part::Hand(s) => Some(s),
-            _ => None,
-        };
+        let side = if let Part::Hand(s) = part { Some(s) } else { part.arm() };
         let arm = side.and_then(|s| limbs[s].as_ref());
         if arm.is_some() && matches!(part, Part::Hand(_)) {
             continue;
         }
-        if let Some((q2, at2)) = arm.and_then(|l| l.place(map, i, part)) {
+        if let Some((q2, at2)) = arm.and_then(|l| l.place(map, part, map.rest[i], map.arms.iter().any(|a| a[1] == i))) {
             out.bones[i] = Some((q2, at2));
             out.moved[i] = Some((at, at2, qnorm(qmul(q2, conj(q)))));
             continue;
@@ -648,6 +724,7 @@ pub(super) fn pose(map: &Map, live: impl Fn(usize) -> Option<(Q, V)>, targets: [
         out.bones[i] = Some((q2, at2));
         out.moved[i] = Some((at, at2, joint.turn));
     }
+    out.limbs = limbs;
     Some(out)
 }
 
@@ -738,6 +815,37 @@ mod tests {
         };
         assert!(carried(None) > 0, "nothing of the body is near the hand");
         assert_eq!(carried(Some(map)), 0);
+    }
+
+    /// The rings of a sleeve stay around the arm in any pose, and those of the chest are not its.
+    #[test]
+    fn sleeves_stay_on_the_arm() {
+        let (map, rest) = person();
+        let first = rest.len();
+        let bone = |p: Part| map.parts.iter().position(|x| *x == p).unwrap() as i16;
+        let names = ["gm_u01_r_delt_o", "gm_u01_c_spine4_lb", "gm_u01_r_upperarm02_o", "gm_u01_r_elbow_o", "gm_u01_l_thigh01_o", "gm_u01_r_tip"].map(String::from);
+        let parents = [bone(Part::Clavicle(1)), bone(Part::Spine(3)), bone(Part::Upper(1)), bone(Part::Forearm(1)), bone(Part::Thigh(0)), first as i16 + 2];
+        let parts = map.clothes(first, &names, &parents);
+        assert_eq!(parts, [Some(Part::Shoulder(1, 0.55)), None, Some(Part::Upper(1)), Some(Part::Elbow(1)), None, Some(Part::Upper(1))]);
+        let [_, u, f, _] = map.arms[1].map(|b| map.rest[b].1);
+        // 7 cm above the arm, as the title has the rest pose.
+        let off = [0.0, 0.0, 0.07];
+        let middle = scale(add(u, f), 0.5);
+        for goal in [[0.25, 0.2, 0.75], [0.6, 0.1, 0.4], [-0.1, 0.35, 0.3], [0.25, 0.05, -0.1]] {
+            let posed = pose(&map, |i| Some(rest[i]), [None, Some(target(goal))], Some(&still()), Instant::now(), &mut State::default()).unwrap();
+            let [s, e, _] = posed.joints[1].unwrap();
+            let on = |part: Part, at: V| posed.on_arm(&map, part, about_face(([0.0, 0.0, 0.0, 1.0], add(at, off)))).unwrap().0.at;
+            assert!(map.turned);
+            let ring = on(Part::Upper(1), middle);
+            let line = unit(sub(e, s)).unwrap();
+            assert!((length(across(sub(ring, s), line)) - 0.07).abs() < 0.002, "{goal:?} {ring:?}");
+            assert!((dot(sub(ring, s), line) / length(sub(e, s)) - 0.5).abs() < 0.02);
+            assert!((length(sub(on(Part::Elbow(1), f), e)) - 0.07).abs() < 0.002);
+            assert!(posed.on_arm(&map, Part::Upper(0), rest[0]).is_none(), "the left arm is the title's");
+            // The title's own arm is at rest here.
+            let (_, own) = posed.on_arm(&map, Part::Upper(1), about_face(([0.0, 0.0, 0.0, 1.0], middle))).unwrap();
+            near(own.unwrap().at, middle, 1e-4);
+        }
     }
 
     #[test]

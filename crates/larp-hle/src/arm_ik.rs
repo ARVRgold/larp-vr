@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 pub mod gunplay;
 #[path = "body.rs"]
 mod body;
+#[path = "outfit.rs"]
+mod outfit;
 #[path = "facing.rs"]
 mod facing;
 #[path = "grab.rs"]
@@ -933,6 +935,16 @@ fn plan(
     plan_with_fists(rig, &[], poses, map, targets, [0.0, 0.0], None, None, &mut Watch::default(), wrists)
 }
 
+/// The clothes with the nearest part of the torso, when the title's own list of what they hang on
+/// is not known. Their bones come after the skeleton's.
+fn dress_by_place(body: &body::Map, posed: &body::Posed, poses: &[Bone], map: &[i16], changes: &mut Vec<(usize, Bone)>) {
+    let torso: Vec<_> = (0..posed.moved.len()).filter(|&i| body.is_torso(i)).filter_map(|i| posed.moved[i]).collect();
+    let first = map.iter().filter_map(|&i| usize::try_from(i).ok()).max().map_or(0, |last| last + 1);
+    let seen: std::collections::HashSet<usize> = changes.iter().map(|c| c.0).collect();
+    let clothes = (first..poses.len()).filter(|idx| !seen.contains(idx));
+    changes.extend(clothes.filter_map(|idx| Some((idx, worn(&torso, poses[idx])?))));
+}
+
 /// A bone of the clothes, moved with the nearest part of the torso (where it was, where it is, its
 /// turn). Left where the title has it, it tears the shirt when the body squats.
 fn worn(torso: &[(V, V, Q)], mut bone: Bone) -> Option<Bone> {
@@ -1284,24 +1296,6 @@ fn plan_with_fists(
             changes.push((idx, bone));
         }
     }
-    // The bones an outfit brings along come after the skeleton's, unnamed and not in `map`.
-    if let Some((body, p)) = posed {
-        let torso: Vec<_> = (0..p.moved.len())
-            .filter(|&i| body.is_torso(i))
-            .filter_map(|i| p.moved[i])
-            .collect();
-        let first = map
-            .iter()
-            .filter_map(|&i| usize::try_from(i).ok())
-            .max()
-            .map_or(0, |last| last + 1);
-        for idx in first..poses.len() {
-            if let Some(bone) = worn(&torso, poses[idx]).filter(|_| !seen[idx]) {
-                seen[idx] = true;
-                changes.push((idx, bone));
-            }
-        }
-    }
     (!changes.is_empty()).then_some(changes)
 }
 
@@ -1472,6 +1466,7 @@ struct Worn {
 static WORN: Mutex<Option<Worn>> = Mutex::new(None);
 static BODY: Mutex<Option<body::State>> = Mutex::new(None);
 static RIG: Mutex<Option<Cache>> = Mutex::new(None);
+static OUTFIT: Mutex<Option<outfit::Outfit>> = Mutex::new(None);
 static BUSY: [Mutex<()>; 32] = [const { Mutex::new(()) }; 32];
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -1508,6 +1503,7 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
     let parents = read::<usize>(data.checked_add(0x40)?)?;
     let first = buffer.checked_add(0x30 + m * 48)?;
     let table = first.checked_add(m * 48)?;
+    let total = outfit::Outfit::total(s, n, m).filter(|&total| region(table, 2 * total, false));
     if parents % 2 != 0
         || !region(parents, 2 * n, false)
         || !region(first, 48 * m, true)
@@ -1532,7 +1528,9 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
             last.poses.clear();
             last.poses.extend_from_slice(poses);
         }
-        plan_frame(&frame, data, p, poses, indices, true)?
+        // SAFETY: the same table, as long as the title says; the range is checked above.
+        let dressed = total.map(|total| (s, unsafe { std::slice::from_raw_parts(table as *const i16, total) }));
+        plan_frame(&frame, data, p, poses, indices, Some(dressed))?
     };
     let mut saved = Restore {
         entries: Vec::with_capacity(plan.changes.len()),
@@ -1586,7 +1584,7 @@ fn pose_ahead(frame: &Frame) -> bool {
     }) else {
         return false;
     };
-    let plan = plan_frame(frame, p.data, &p.parents, &p.poses, &p.indices, false);
+    let plan = plan_frame(frame, p.data, &p.parents, &p.poses, &p.indices, None);
     plan.is_some_and(|plan| {
         plan.publish(frame);
         true
@@ -1621,9 +1619,11 @@ impl Plan {
     }
 }
 
-/// `skinned`: for the skin itself, fingers and all.
-fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[i16], skinned: bool) -> Option<Plan> {
+/// `skin`: for the skin itself, fingers and all; with the outfit's owner and the place of every
+/// bone, the outfit's too, if it has any.
+fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[i16], skin: Option<Option<(usize, &[i16])>>) -> Option<Plan> {
     let (n, m) = (p.len(), poses.len());
+    let skinned = skin.is_some();
     let mut wrists = [None, None];
     let posed;
     let mut watch;
@@ -1724,6 +1724,18 @@ fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[
         if skinned {
             gunplay::change_over(&cache.fingers, hands, hands_changed_over(), index, &mut changes);
             gunplay::pose_fingers(&cache.fingers, hands, index, &mut changes);
+        }
+        // Last: the clothes go with all of these.
+        let body = cache.body.as_ref().zip(posed.as_ref());
+        let mut outfit = OUTFIT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((s, table)) = skin.flatten() {
+            outfit::Outfit::refresh(&mut outfit, s, n, table.len(), cache.body.as_ref());
+            if let Some(outfit) = outfit.as_mut() {
+                outfit.dress(body, poses, table, &mut changes);
+            }
+        }
+        if let (Some((body, posed)), None) = (body, outfit.as_ref()) {
+            dress_by_place(body, posed, poses, indices, &mut changes);
         }
         changes
     };
