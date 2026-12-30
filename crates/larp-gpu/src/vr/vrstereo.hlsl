@@ -103,6 +103,9 @@ static const uint F_LATE_FILL      = 1u << 21;
 // View Tilt (`view_tilt.rs`): `aim_shift` holds how far down the picture's camera was pitched
 // (radians). Only with F_AER or F_FLAT, never together with F_AFW.
 static const uint F_VIEW_TILT      = 1u << 22;
+// The interface plane is a fade to or from black (`cover.rs`): over the whole view, not on the
+// HUD's panel. Never together with F_AFW.
+static const uint F_VEIL           = 1u << 23;
 
 // Each eye's share of the disparity: +-0.5 normally; the aiming eye (VIVR) moves the split so one
 // eye gets 0 (the game's own camera, sights aligned) and the other the whole parallax.
@@ -149,6 +152,15 @@ bool hide_game_marker(float2 uv, float4 pixel)
     if (reticle_tx != -4096.0) return all(abs(uv - 0.5) < RETICLE_HALF);
     bool red = pixel.r > 2.0 * max(pixel.g, pixel.b);
     return !red && all(abs(uv - 0.5) < SPLIT_RETICLE_HALF);
+}
+
+// How much of the view the title's fade hides: what all corners of its plane have.
+float title_fade()
+{
+    if ((flags & (F_VEIL | F_AFW)) != F_VEIL)
+        return 0.0;
+    float2 a = float2(ui_tex.SampleLevel(lin_clamp, float2(0.04, 0.05), 0.0).a, ui_tex.SampleLevel(lin_clamp, float2(0.96, 0.95), 0.0).a);
+    return min(a.x, a.y);
 }
 
 // Probes 24 dense points (~24 px spacing at 4K) just outside the tight 138x138 px
@@ -931,7 +943,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
                 amb = hdr_to_sdr(amb);
             if (gamma_lift > 1.001)
                 amb = pow(max(amb, 0.0), 1.0 / gamma_lift);
-            amb = saturate(amb * atten);
+            amb = saturate(amb * atten) * (1.0 - title_fade());
             if ((flags & F_OUT_LINEAR) != 0u)
             {
                 amb = lerp(amb / 12.92, pow((amb + 0.055) / 1.055, 2.4), step(0.04045, amb));
@@ -1445,6 +1457,8 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         }
     }
 
+    c.rgb *= 1.0 - title_fade();
+
     // Stereo display marker, with a narrow dark outline.
     if ((flags & F_RETICLE) != 0u)
     {
@@ -1557,6 +1571,11 @@ void CS_HudQuad(uint3 tid : SV_DispatchThreadID)
 
     if (is_letterbox_bar(uv, h))
         h = 0.0;
+
+    // Only what stands on the veil is left here. Its colour is there already, black adds none.
+    float v = title_fade();
+    if (v > 0.0)
+        h.a = saturate(1.0 - (1.0 - h.a) / max(1.0 - v, 1e-3));
 
     if ((flags & F_OUT_LINEAR) != 0u && h.a > 1e-4)
     {

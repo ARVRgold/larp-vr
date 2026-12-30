@@ -78,6 +78,9 @@ pub(crate) const F_LATE_FILL: u32 = 1 << 21;
 /// View Tilt (`view_tilt.rs`): `aim_shift` holds how far down the picture's camera was pitched. Only
 /// with `F_AER` or `F_FLAT`, never together with `F_AFW` / `near_mm` (bits 17..31).
 pub(crate) const F_VIEW_TILT: u32 = 1 << 22;
+/// The interface plane (t2) is a black veil: it goes over the whole view, and is taken off the HUD's
+/// panel (`cover.rs`). Native Stereo only, never together with `F_AFW` / `near_mm` (bits 17..31).
+pub(crate) const F_VEIL: u32 = 1 << 23;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

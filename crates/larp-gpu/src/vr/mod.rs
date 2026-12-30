@@ -23,6 +23,7 @@ mod display_roll;
 pub mod aim_hud;
 mod reticle;
 pub mod vehicle_hud;
+mod cover;
 
 /// Starts compiling the headset's slow shaders in the background (see `stereo::kernels`).
 pub(crate) fn prewarm_shaders() {
@@ -3392,6 +3393,7 @@ const COPY_SLOTS: usize = 8;
 
 struct CopyRing {
     hud_probe: vehicle_hud::Probe,
+    cover: cover::Probe,
     ring: [Option<ID3D12Resource>; COPY_SLOTS],
     dims: (u32, u32, i32),
     ui_ring: [Option<ID3D12Resource>; COPY_SLOTS],
@@ -3576,6 +3578,7 @@ fn submit_frame_inner(
             }
             Ok(CopyRing {
                 hud_probe: vehicle_hud::Probe::default(),
+                cover: cover::Probe::default(),
                 ring: std::array::from_fn(|_| None),
                 dims: (0, 0, 0),
                 ui_ring: std::array::from_fn(|_| None),
@@ -3609,6 +3612,10 @@ fn submit_frame_inner(
     // Pick a slot whose previous copy has finished on GPU AND is not currently being read by `vr_queue`!
     let completed = unsafe { ring.mailbox.copy_fence.GetCompletedValue() };
     ring.hud_probe.retire(completed);
+    ring.cover.retire(completed);
+    if ui_plane.is_none() {
+        ring.cover.none();
+    }
     // Increment even on a skipped copy. Two consecutive fence values alone
     // would otherwise hide a gap between the alternating renders.
     ring.present_serial = ring.present_serial.wrapping_add(1);
@@ -3742,6 +3749,7 @@ fn submit_frame_inner(
                 list.CopyResource(udst, ui_src);
                 // Sample the separate UI in COPY_SOURCE before HUD composition or FG.
                 ring.hud_probe.record(&host.device, list, ui_src, ring.fence_val + 1);
+                ring.cover.record(&host.device, list, ui_src, ring.fence_val + 1);
             }
             // Optional one-shot lossless GPU frame dump (`LARP_VR_DUMP_PPM=<path>`,
             // `LARP_VR_DUMP_DELAY_S=78`) for offline visual quality verification.
@@ -3792,6 +3800,7 @@ fn submit_frame_inner(
     };
     if let Err(e) = rec {
         ring.hud_probe.cancel(ring.fence_val + 1);
+        ring.cover.cancel(ring.fence_val + 1);
         tracing::warn!(error = %e, "vr: copy list record failed");
         return;
     }
@@ -3809,6 +3818,7 @@ fn submit_frame_inner(
     let fval = ring.fence_val;
     if let Err(e) = host.run_own(list, &ring.mailbox.copy_fence, fval) {
         ring.hud_probe.cancel(fval);
+        ring.cover.cancel(fval);
         ring.held[slot].clear();
         tracing::warn!(error = %e, "vr: copy submit failed");
         return;
@@ -5703,16 +5713,18 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             // 2. Pause Menu / Main Menu / Pause Map (`want_menu_quad`): composites `src + ui_tex`
             //    at matching UV onto a gaze-anchored 4K 3D panel at 2.0 m (with 6DoF lean-in and
             //    clean dark surround behind it). 3D Cutscenes stay on the un-cropped 1.08:1 screen.
+            let covered = cover::covered() && ui_tex.is_some();
             let want_hud_quad = hud_quad_enabled
                 && !hud_quad_failed
                 && head_on
+                && !covered
                 && !overlay_open
                 && frame.orientation_valid
                 && ui_tex.is_some();
             let want_menu_quad = hud_quad_enabled
                 && !hud_quad_failed
-                && !head_on
-                && (!in_cutscene() || photo_open)
+                && (!head_on || covered)
+                && (!in_cutscene() || photo_open || covered)
                 && !overlay_open
                 && modes.display == 0
                 && frame.orientation_valid;
@@ -5736,6 +5748,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 }
                 if split_reticle {
                     hq_flags |= stereo::F_FOLLOW;
+                }
+                if native_selected() && cover::veiled() {
+                    hq_flags |= stereo::F_VEIL;
                 }
                 let udesc = unsafe { ui.GetDesc() };
                 let ui_w = (udesc.Width as u32).max(1);
@@ -5804,6 +5819,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 );
                 xr.set_hud_quad(true, quad_pose, quad_w, quad_h);
                 HUD_QUAD_ACTIVE.store(true, Ordering::Release);
+                if native_selected() && cover::veiled() {
+                    flags |= stereo::F_VEIL;
+                }
                 if split_reticle {
                     // `F_FOLLOW` without `F_HAS_UI` tells `CS_Warp` to composite ONLY the
                     // isolated center aiming reticle at `hud_scale()` pinpoint size, locked

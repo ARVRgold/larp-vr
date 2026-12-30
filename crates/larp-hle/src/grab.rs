@@ -78,9 +78,11 @@ struct Store {
     hand: [Hand; 2],
     near: [Option<Thing>; 2],
     was: [bool; 2],
-    /// How far the search is, what it has found, and how long it took.
+    /// How far the search is, what it has found, what the last one found, and how long it took.
     sweep: usize,
     found: Vec<Thing>,
+    around: Vec<Thing>,
+    looked: Option<Instant>,
     took: Duration,
     /// What did not move: its model, where it is, and when that was.
     fixed: Vec<(u64, V, Instant)>,
@@ -95,6 +97,8 @@ static STORE: Mutex<Store> = Mutex::new(Store {
     was: [false; 2],
     sweep: 0,
     found: Vec::new(),
+    around: Vec::new(),
+    looked: None,
     took: Duration::ZERO,
     fixed: Vec::new(),
     swing: [VecDeque::new(), VecDeque::new()],
@@ -239,7 +243,10 @@ struct Pool {
     live: u32,
 }
 /// How many slots are looked at in one tick.
-const PART: usize = 4096;
+const PART: usize = 1024;
+/// How near things are kept in mind, and how near they are asked for their box (m).
+const AROUND: f32 = 5.0;
+const CLOSE: f32 = 1.5;
 /// Which use of a slot it is.
 const USE_NO: u32 = 0x07FE_0000;
 
@@ -255,11 +262,11 @@ impl Pool {
     }
     /// Adds to `out` everything in these slots whose own point is this near to one of `points`.
     fn near(&self, slots: std::ops::Range<usize>, points: &[V], within: f32, out: &mut Vec<Thing>) {
-        let mut page = [0u32; 1024];
+        let mut page = [0u32; PART];
         let whole = self.slots.checked_mul(self.stride).is_some_and(|len| region(self.storage, len, false));
         let slots = slots.start..slots.end.min(self.slots);
-        for from in slots.clone().step_by(1024) {
-            let flags = &mut page[..(slots.end - from).min(1024)];
+        for from in slots.clone().step_by(PART) {
+            let flags = &mut page[..(slots.end - from).min(PART)];
             if !read_words(self.flags + from * 4, flags) {
                 continue;
             }
@@ -471,7 +478,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
                 _ => HOLDS[k].store(0, Release),
             }
         }
-        *s = Store { player, seen: [None; 2], hand: [Hand::Empty, Hand::Empty], near: [None; 2], was: [false; 2], sweep: 0, found: Vec::new(), took: Duration::ZERO, fixed: Vec::new(), swing: Default::default() };
+        *s = Store { player, seen: [None; 2], hand: [Hand::Empty, Hand::Empty], near: [None; 2], was: [false; 2], sweep: 0, found: Vec::new(), around: Vec::new(), looked: None, took: Duration::ZERO, fixed: Vec::new(), swing: Default::default() };
     }
     if player == 0 {
         return;
@@ -547,23 +554,27 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let began = Instant::now();
     let feet = frame.and_then(|_| read::<[f32; 4]>(player + 0x70)).map(world);
     let points: Vec<V> = (0..2).filter_map(|k| poses[k].map(|p| p.palm(k))).chain(feet).collect();
-    if !points.is_empty() {
-        pool.near(s.sweep..s.sweep + PART, &points, 1.5, &mut s.found);
+    if let Some(feet) = feet {
+        pool.near(s.sweep..s.sweep + PART, &[feet], AROUND, &mut s.found);
     }
     s.sweep += PART;
-    s.took = s.took.max(began.elapsed());
     if s.sweep >= pool.slots {
         s.sweep = 0;
-        let things = std::mem::take(&mut s.found);
+        s.around = std::mem::take(&mut s.found);
+    }
+    s.took = s.took.max(began.elapsed());
+    if s.looked.is_none_or(|at| now.saturating_duration_since(at) > Duration::from_millis(50)) {
+        s.looked = Some(now);
+        let close = |t: &&Thing| pool.alive(**t) && read::<[f32; 4]>(t.at + 0x70).map(world).is_some_and(|p| points.iter().any(|&q| length(sub(p, q)) < CLOSE));
+        let things = s.around.iter().filter(close).copied().collect();
         look(base, s, &pool, things, poses, closed, now);
     }
 }
 
 /// Finds what is in reach of the open hands among `things`.
-fn look(base: usize, s: &mut Store, pool: &Pool, mut things: Vec<Thing>, poses: [Option<Pose>; 2], closed: [bool; 2], now: Instant) {
+fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Option<Pose>; 2], closed: [bool; 2], now: Instant) {
     let seeks: [bool; 2] = std::array::from_fn(|k| poses[k].is_some() && !closed[k] && matches!(s.hand[k], Hand::Empty));
     let palms: Vec<V> = (0..2).filter(|&k| seeks[k]).filter_map(|k| poses[k].map(|p| p.palm(k))).collect();
-    things.retain(|t| pool.alive(*t));
     let took = std::mem::take(&mut s.took);
     PICKUP.store(things.iter().any(|t| read::<u32>(t.at + 0x9c).is_some_and(|id| is_pickup(base, id))), Release);
     // Each: how near its box is to a palm.
