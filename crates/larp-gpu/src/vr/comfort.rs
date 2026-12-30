@@ -60,6 +60,17 @@ option!(CONTROLS_LEARNED, controls_learned, set_controls_learned, 2);
 /// The phone in the hand: 0 as the title has it, 1 with the right stick as its D-pad, 2 also taken
 /// out with B.
 option!(PHONE_CONTROLS, phone_controls, set_phone_controls, 2);
+/// What the controllers' buttons do on foot and at the wheel: 0 as an Xbox pad has them, 1 one job
+/// per hand. The right hand holds the weapon (its grip is LB, B drops the magazine, the stick's
+/// click crouches and held takes cover); the left one is the D-pad while its grip is held, steers
+/// and holds the phone.
+option!(BUTTON_LAYOUT, button_layout, set_button_layout, 1, 1);
+pub fn one_job_per_hand() -> bool {
+    button_layout() == 1
+}
+/// Steering by moving the left hand while its grip is held: 0 off, then how far it has to move,
+/// 1 far, 2 middle, 3 little. Only with [`one_job_per_hand`].
+option!(HAND_STEERING, hand_steering, set_hand_steering, 3, 2);
 /// How much larger the phone is drawn, and further from the wrist: 10% each.
 option!(PHONE_LARGER, phone_larger, set_phone_larger, 5);
 pub fn phone_size() -> f32 {
