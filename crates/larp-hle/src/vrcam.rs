@@ -333,7 +333,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         // Safety net in case `look_pull` pauses while a radial wheel is open.
         larp_gpu::vr::mark_camera_hook_live();
     }
-    if !frame.is_null() && larp_gpu::vr::head_on_live() && !photo_mode {
+    if !frame.is_null() && larp_gpu::vr::head_on_live() && !in_cutscene && !photo_mode {
         let f = unsafe { &mut *frame };
         let game_camera = *f;
 
@@ -668,7 +668,6 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             // Roll the actual camera before separating the eyes, so the stereo
             // baseline is horizontal in render space at any head tilt.
             let eye_delta = stereo_eye::apply(f, hd.roll, eye_shift_m);
-            stereo_eye::cant_yaw(f, larp_gpu::vr::asym_aer_cant_rad(eye as usize));
             for i in 0..3 {
                 total_delta[i] += eye_delta[i];
             }
@@ -776,7 +775,82 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         larp_gpu::vr::set_cam_residual(0.0, 0.0);
     }
 
+    let asym_eye = if !frame.is_null() && larp_gpu::vr::head_on_live() && !in_cutscene && !photo_mode {
+        // Track whether this frame is an AER eye so we can apply native `grcViewport` off-axis
+        // shear (`+0x6F8/+0x6FC`) right after `orig(frame, cam, vp)` without rotating the camera.
+        let near_bits = unsafe { (frame as *const u8).add(0x54).cast::<f32>().read_unaligned().to_bits() };
+        Some((near_bits & 1) as usize)
+    } else {
+        None
+    };
+
     unsafe { orig(frame, cam, vp) };
+
+    // Native Parallel Off-Axis Asymmetric AER: write `(shift_x, shift_y)` directly into
+    // `CViewportGame`'s embedded `grcViewport` (`+0x6F8/+0x6FC`) and call `RegeneratePerspective`
+    // (`0x04FA_2370`) so all engine lighting/shadow/RT/Hi-Z CB builders use exact parallel
+    // off-axis rays with 0-deg camera cant (`z_L == z_R` everywhere).
+    let base = BASE.load(Ordering::Relaxed);
+    if base != 0 && !vp.is_null() {
+        const RVA_REGEN_PERSPECTIVE: usize = 0x04FA_2370;
+        const RVA_VP_REBUILD_DERIVED: usize = 0x0543_2220;
+        let vp_base = vp as usize;
+        // Locate embedded `grcViewport` inside `CViewportGame` (`+0x10` or `+0x0`).
+        let grc_vp = [vp_base + 0x10, vp_base].into_iter().find(|&cand| unsafe {
+            let vfov = *((cand + 0x6D8) as *const f32);
+            let aspect = *((cand + 0x6DC) as *const f32);
+            vfov.is_finite() && (20.0..=140.0).contains(&vfov) && aspect.is_finite() && (0.4..=3.5).contains(&aspect)
+        });
+        if let Some(gvp) = grc_vp {
+            // In Alternate AER, each frame's `prevProj` (`+0x700/+0x704`) must match the ACTUAL
+            // previous rendered frame's shear (`LAST_SHEAR`, i.e. the other eye `e^1`), so the
+            // engine's velocity buffer (`game_mv`) and `stereo_mvec`'s `m_aux` (`curr -> last_any`)
+            // cancel to 0.000 px on static geometry with zero ghostly double-image flickering!
+            static LAST_SHEAR: std::sync::Mutex<(f32, f32)> = std::sync::Mutex::new((0.0, 0.0));
+            let want = asym_eye.and_then(|e| {
+                let vfov = unsafe { *((gvp + 0x6D8) as *const f32) };
+                let aspect = unsafe { *((gvp + 0x6DC) as *const f32) };
+                let (sx, sy) = larp_gpu::vr::asym_aer_shear(e, aspect, vfov);
+                (sx.abs() > 1e-5 || sy.abs() > 1e-5).then_some((e, sx, sy))
+            });
+            let cur_sx = unsafe { *((gvp + 0x6F8) as *const f32) };
+            let cur_sy = unsafe { *((gvp + 0x6FC) as *const f32) };
+            let regen: unsafe extern "system" fn(usize) -> u8 =
+                unsafe { std::mem::transmute(base + RVA_REGEN_PERSPECTIVE) };
+            let rebuild_derived: unsafe extern "system" fn(usize) =
+                unsafe { std::mem::transmute(base + RVA_VP_REBUILD_DERIVED) };
+            if let Some((e, sx, sy)) = want {
+                let mut prev = LAST_SHEAR.lock().unwrap_or_else(|e| e.into_inner());
+                let (psx, psy) = *prev;
+                *prev = (sx, sy);
+                drop(prev);
+                unsafe {
+                    ((gvp + 0x6F8) as *mut f32).write_unaligned(sx);
+                    ((gvp + 0x6FC) as *mut f32).write_unaligned(sy);
+                    ((gvp + 0x700) as *mut f32).write_unaligned(psx);
+                    ((gvp + 0x704) as *mut f32).write_unaligned(psy);
+                    let _ = regen(gvp);
+                    rebuild_derived(gvp);
+                }
+                static LOGGED_SHEAR: AtomicBool = AtomicBool::new(false);
+                if !LOGGED_SHEAR.swap(true, Ordering::Relaxed) {
+                    larp_gpu::vr::log_msg(&format!(
+                        "vr: native parallel off-axis Asymmetric AER active (eye={e} shift=[{sx:+.4},{sy:+.4}] vp_off=+{:#x})",
+                        gvp - vp_base
+                    ));
+                }
+            } else if cur_sx.abs() > 1e-5 || cur_sy.abs() > 1e-5 {
+                unsafe {
+                    ((gvp + 0x6F8) as *mut f32).write_unaligned(0.0);
+                    ((gvp + 0x6FC) as *mut f32).write_unaligned(0.0);
+                    ((gvp + 0x700) as *mut f32).write_unaligned(0.0);
+                    ((gvp + 0x704) as *mut f32).write_unaligned(0.0);
+                    let _ = regen(gvp);
+                    rebuild_derived(gvp);
+                }
+            }
+        }
+    }
 }
 
 /// Installs the `CViewportGame::PropagateFromCamFrame` hook when `LARP_VR=1`.

@@ -196,6 +196,7 @@ enum VrRow {
     DisplayMode,
     ConsoleProfile,
     Resolution,
+    AutoResScale,
     StereoMode,
     StereoModeAdv,
     ReconstructionFramework,
@@ -336,6 +337,7 @@ const VR_ROWS: &[VrRow] = &[
 
 const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::Resolution,
+    VrRow::AutoResScale,
     VrRow::StereoModeAdv,
     VrRow::Vrs,
     VrRow::HairSync,
@@ -489,30 +491,30 @@ fn resolution_opt(s: &State) -> Option<usize> {
 }
 
 /// Indices into `resolution`'s `choices` that are VR resolutions:
-/// OpenXR Auto, 1.08:1 HMD-matched presets and 4:3 presets.
+/// OpenXR Auto (first), 1.08:1 HMD-matched presets and 4:3 presets.
 fn vr_resolution_indices(s: &State) -> Vec<usize> {
     let Some(o) = resolution_opt(s) else { return Vec::new() };
-    s.opts[o]
-        .def
-        .choices
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| {
-            if c.text == "auto" {
-                return Some(i);
-            }
-            let (ws, hs) = c.text.split_once('x')?;
-            let w: u64 = ws.parse().ok()?;
-            let h: u64 = hs.parse().ok()?;
-            if h == 0 {
-                return None;
-            }
-            let ratio_x100 = (w * 100) / h;
-            let is_hmd_108 = (106..=110).contains(&ratio_x100);
-            let is_4_3 = w * 3 == h * 4;
-            (is_hmd_108 || is_4_3).then_some(i)
-        })
-        .collect()
+    let mut out = Vec::new();
+    if let Some(auto_i) = s.opts[o].def.choices.iter().position(|c| c.text == "auto") {
+        out.push(auto_i);
+    }
+    for (i, c) in s.opts[o].def.choices.iter().enumerate() {
+        if c.text == "auto" {
+            continue;
+        }
+        let Some((ws, hs)) = c.text.split_once('x') else { continue };
+        let (Ok(w), Ok(h)) = (ws.parse::<u64>(), hs.parse::<u64>()) else { continue };
+        if h == 0 {
+            continue;
+        }
+        let ratio_x100 = (w * 100) / h;
+        let is_hmd_108 = (106..=110).contains(&ratio_x100);
+        let is_4_3 = w * 3 == h * 4;
+        if is_hmd_108 || is_4_3 {
+            out.push(i);
+        }
+    }
+    out
 }
 
 fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
@@ -548,6 +550,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
                 vec!["2688x2496".into()]
             }
         }
+        VrRow::AutoResScale => (1..=100).map(|n| format!("{n}%")).collect(),
         VrRow::StereoMode => {
             let mut m = vec![
                 "Alternate AER (OFXR)".into(),
@@ -739,7 +742,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
             let indices = vr_resolution_indices(s);
             let default_pos = indices
                 .iter()
-                .position(|&i| s.opts[o].def.choices[i].text == "2688x2496")
+                .position(|&i| s.opts[o].def.choices[i].text == "auto")
                 .unwrap_or(0);
             let opt = &s.opts[o];
             let selected = match &opt.env {
@@ -749,6 +752,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
             let Some(real_idx) = selected else { return default_pos };
             indices.iter().position(|&i| i == real_idx).unwrap_or(default_pos)
         }),
+        VrRow::AutoResScale => (vr::vr_auto_scale_pct().clamp(1, 100) - 1) as usize,
         VrRow::StereoMode => {
             let dp = vr::dual_pass_available();
             let dn = darner_native_available();
@@ -999,6 +1003,10 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
                 }
             }
             return;
+        }
+        VrRow::AutoResScale => {
+            vr::set_vr_auto_scale_pct((idx as u32 + 1).clamp(1, 100));
+            s.menu.note = Some("Auto Resolution Scale saved — takes effect on next restart.".to_owned());
         }
         VrRow::StereoMode => {
             let nl = nonlinear_available();
@@ -1286,6 +1294,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::DisplayMode => ("VR Display Mode", "VR (Head Tracked) is default, or choose a room-fixed 3D Screen (Small/Med/Large/IMAX)."),
         VrRow::ConsoleProfile => ("Console Profile", "Switch between Xbox Series X, Xbox Series S (lighter LODs for higher FPS), and PS5 Pro (VR-Tuned: higher textures/water/hair/shadows without heavy RR/RT/BVH)."),
         VrRow::Resolution => ("Resolution", "Output render resolution (takes effect on next start; saved to settings.ini)."),
+        VrRow::AutoResScale => ("Auto Resolution Scale", "Scales the headset's reported OpenXR resolution (1-100%, default 100%; takes effect on next start)."),
         VrRow::StereoMode if larp_gpu::vr::stereo_mode() == DUAL_PASS_MODE =>
             ("Stereo Projection", "Dual Pass renders both eyes from one game update. Hybrid inserts intermediate pairs between complete stereo frames."),
         VrRow::NativeOutput => ("Native Output", "Hybrid or DLSS FG with per-eye motion. DLSS FG 3x and 4x require MFG support."),
@@ -2486,7 +2495,7 @@ fn show_controls(s: &State) {
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye => ("restart", Tone::Dim),
+        VrRow::Resolution | VrRow::AutoResScale | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye => ("restart", Tone::Dim),
         _ => ("now", Tone::Now),
     }
 }

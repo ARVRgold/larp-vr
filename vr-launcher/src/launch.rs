@@ -154,9 +154,17 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
         let sharpen = format!("{:.2}", (cfg.sharpness_pct as f32 / 100.0).clamp(0.0, 1.0));
         apply_darner_vr_settings(&sharpen);
         let mut cmd = Command::new(&pc_exe);
+        let vr_res = cfg.vr_resolution.trim();
+        let darner_res = if vr_res.is_empty() || vr_res.eq_ignore_ascii_case("auto") {
+            "auto"
+        } else {
+            vr_res
+        };
         cmd.current_dir(&runtime)
             .env("DARNER_GAME_DIR", &game_dir)
             .env("LARP_VR", "1")
+            .env("LARP_VR_RESOLUTION", darner_res)
+            .env("LARP_VR_AUTO_SCALE_PCT", cfg.vr_auto_scale_pct.clamp(1, 100).to_string())
             .env("DARNER_MENU_FRAMEGEN", "0")
             .env("DARNER_MENU_FPS", "0")
             .env("DARNER_SKIP_BINK", "all")
@@ -278,6 +286,7 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
         cmd.env("LARP_VR_HEAD", "1");
         cmd.env("LARP_VR_MAX_EYE", "auto");
         cmd.env("LARP_VR_FOV", "auto");
+        cmd.env("LARP_VR_AUTO_SCALE_PCT", cfg.vr_auto_scale_pct.clamp(1, 100).to_string());
         cmd.env("LARP_VR_ROOMSTEP", if cfg.roomstep { "1" } else { "0" });
         cmd.env(
             "LARP_VR_VEH_TILT",
@@ -416,7 +425,6 @@ fn apply_darner_vr_settings(sharpen: &str) {
         ("DARNER_NO_HEAT_HAZE", "1"),
         ("DARNER_CUTSCENE_BARS", "0"),
         ("DARNER_SHARPEN", sharpen),
-        ("aspect_ratio", "4:3"),
     ];
     let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
     let mut seen = std::collections::BTreeSet::new();

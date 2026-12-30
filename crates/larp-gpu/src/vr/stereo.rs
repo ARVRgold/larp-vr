@@ -282,6 +282,7 @@ pub(crate) struct StereoResources {
     dmap: ID3D12Resource,
     land: ID3D12Resource,
     land_elems: u32,
+    splat_allocated: bool,
     aim_live: bool,
     dummy_tex: ID3D12Resource,
     /// Persistent UAV eye textures (resting in `COPY_SOURCE`). Reused on repeated OpenXR frames
@@ -325,12 +326,15 @@ impl StereoResources {
         need_staging: bool,
         eye_format: DXGI_FORMAT,
     ) -> Result<Self, String> {
+        // Lazily allocate the full Depth-3D `dmap` (rw*rh*4 B) and `land` (~80-100 MB) buffers
+        // only when Depth-3D `CS_Splat` actually runs. Alternate AER / Native Stereo / Synced
+        // never use `CS_Splat` and only need the 2-element `land[0..2]` aim-depth slot.
         let dmap = create_default_resource(
             device,
             &D3D12_RESOURCE_DESC {
                 Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                Width: rw.max(1) as u64,
-                Height: rh.max(1),
+                Width: 1,
+                Height: 1,
                 DepthOrArraySize: 1,
                 MipLevels: 1,
                 Format: DXGI_FORMAT_R32_FLOAT,
@@ -341,7 +345,7 @@ impl StereoResources {
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         )?;
 
-        let land_elems = 2u32 * eye_w * eye_h + 2; // aim depth and timestamp
+        let land_elems = 2u32; // aim depth and timestamp at land[0..2]
         let land = create_default_resource(
             device,
             &D3D12_RESOURCE_DESC {
@@ -410,15 +414,61 @@ impl StereoResources {
             dmap,
             land,
             land_elems,
+            splat_allocated: false,
             aim_live: false,
             dummy_tex,
             cache_eyes,
             hud_stage: None,
             tag: 1,
-            needs_clear: true,
+            needs_clear: false,
             last_splat_key: None,
             last_warp_key: None,
         })
+    }
+
+    fn ensure_splat_resources(&mut self, device: &ID3D12Device) -> Result<(), String> {
+        if self.splat_allocated {
+            return Ok(());
+        }
+        let dmap = create_default_resource(
+            device,
+            &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: self.rw as u64,
+                Height: self.rh,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_R32_FLOAT,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            },
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        )?;
+        let land_elems = 2u32 * self.eye_w * self.eye_h + 2;
+        let land = create_default_resource(
+            device,
+            &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: land_elems as u64 * 4,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_UNKNOWN,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            },
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        )?;
+        self.dmap = dmap;
+        self.land = land;
+        self.land_elems = land_elems;
+        self.splat_allocated = true;
+        self.needs_clear = true;
+        self.last_splat_key = None;
+        Ok(())
     }
 
     /// Records the 3-phase VIVR stereo warp into `list`, caching both `dmap`/`land` splats
@@ -477,6 +527,9 @@ impl StereoResources {
         let sh = shared(device)?;
 
         let want_splat = (constants.flags & (F_FLAT | F_AER)) == 0 && constants.k > 0.0 && depth.is_some();
+        if want_splat && !self.splat_allocated {
+            self.ensure_splat_resources(device)?;
+        }
         let splat_key = (
             depth_seq,
             constants.rw,
@@ -637,8 +690,8 @@ impl StereoResources {
             list.SetComputeRoot32BitConstants(0, CONSTANTS, std::ptr::from_ref(&constants).cast(), 0);
             list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu_base });
 
-            // Phase 2: Clear `land` if needed.
-            if self.needs_clear {
+            // Phase 2: Clear `land` if needed (only when full Depth-3D splat buffer is allocated).
+            if self.splat_allocated && self.needs_clear {
                 self.needs_clear = false;
                 list.SetPipelineState(&sh.pso_clear);
                 list.Dispatch((2 * self.eye_w).div_ceil(8), self.eye_h.div_ceil(8), 1);

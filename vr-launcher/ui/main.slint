@@ -183,6 +183,7 @@ export component MainWindow inherits Window {
     in-out property <int> framegen-multiplier-idx: 0; // 2x, 3x, 4x
     private property <bool> alternate-aer: root.stereo-mode == 9;
     private property <bool> native-stereo: root.stereo-mode == 10;
+    private property <bool> darner-native: root.stereo-mode == 11;
     in-out property <int> native-output-idx: 0;
     in-out property <int> alternate-output-idx: 0;
     in-out property <int> alternate-resolution-idx: 1;
@@ -226,7 +227,8 @@ export component MainWindow inherits Window {
     in-out property <bool> skip-intro: true;
 
     // Graphics & Advanced
-    in-out property <int> vr-resolution-idx: 7;
+    in-out property <int> vr-resolution-idx: 0;
+    in-out property <int> vr-auto-scale-pct: 100;
     in-out property <int> flat-resolution-idx: 3;
     in-out property <int> upscaler: 1;
     in-out property <int> upscaler-mode: 4;
@@ -589,7 +591,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        if root.alternate-aer : SettingRow {
+                        if root.alternate-aer || root.darner-native : SettingRow {
                             title: "AER Output";
                             subtitle: "2x fills the missing eye. 4x also inserts a stereo pair. DLSS FG 4x requires MFG support.";
                             ComboBox {
@@ -599,7 +601,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        if root.alternate-aer : SettingRow {
+                        if root.alternate-aer || root.darner-native : SettingRow {
                             title: "Asymmetric AER";
                             subtitle: "Cants each eye to match your headset's asymmetric FOV (~15% less wasted pixels = sharper image, zero extra VRAM, works with RT fix).";
                             CheckBox {
@@ -618,7 +620,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        if (root.alternate-aer && root.alternate-output-idx < 2) || (root.native-stereo && root.native-output-idx > 0 && root.native-output-idx < 4) : SettingRow {
+                        if ((root.alternate-aer || root.darner-native) && root.alternate-output-idx < 2) || (root.native-stereo && root.native-output-idx > 0 && root.native-output-idx < 4) : SettingRow {
                             title: "Hybrid Resolution";
                             subtitle: "Optical flow uses the Medium preset.";
                             ComboBox {
@@ -1254,6 +1256,7 @@ export component MainWindow inherits Window {
                             ComboBox {
                                 width: 250px;
                                 model: [
+                                    "Auto (OpenXR headset)",
                                     "Default (2688x2496 VR)",
                                     "1440x1080 (VR Ultra-Low 4:3)",
                                     "1600x1200 (VR Low 4:3)",
@@ -1270,10 +1273,21 @@ export component MainWindow inherits Window {
                                     "4608x4256 (VR SS 4.6K)",
                                     "4992x4608 (VR SS 5.0K)",
                                     "5376x4960 (VR SS 5.4K)",
-                                    "5760x5312 (VR Extreme 5.8K)",
-                                    "Auto (OpenXR headset)"
+                                    "5760x5312 (VR Extreme 5.8K)"
                                 ];
                                 current-index <=> root.vr-resolution-idx;
+                            }
+                        }
+
+                        if root.vr-resolution-idx == 0 : SettingRow {
+                            title: "Auto Resolution Scale (" + root.vr-auto-scale-pct + "%)";
+                            subtitle: "Scales the headset's reported OpenXR resolution (1–100%, default 100%).";
+                            Slider {
+                                width: 250px;
+                                minimum: 1;
+                                maximum: 100;
+                                value: root.vr-auto-scale-pct;
+                                changed(v) => { root.vr-auto-scale-pct = Math.max(1, Math.min(100, Math.round(v))); }
                             }
                         }
 

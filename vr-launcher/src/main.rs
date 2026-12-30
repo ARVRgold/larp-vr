@@ -218,12 +218,13 @@ fn sync_cfg_to_ui(cfg: &LauncherConfig, ui: &MainWindow) {
     let vr_res_idx = config::VR_RESOLUTIONS
         .iter()
         .position(|r| r.eq_ignore_ascii_case(cfg.vr_resolution.trim()))
-        .unwrap_or(7) as i32;
+        .unwrap_or(0) as i32;
     let flat_res_idx = config::FLAT_RESOLUTIONS
         .iter()
         .position(|r| r.eq_ignore_ascii_case(cfg.flat_resolution.trim()))
         .unwrap_or(3) as i32;
     ui.set_vr_resolution_idx(vr_res_idx);
+    ui.set_vr_auto_scale_pct(cfg.vr_auto_scale_pct.clamp(1, 100));
     ui.set_flat_resolution_idx(flat_res_idx);
     ui.set_upscaler(cfg.upscaler);
     ui.set_upscaler_mode(cfg.upscaler_mode);
@@ -333,6 +334,7 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
     let vr_idx = config::sync_vr_resolution(&cfg.vr_resolution, ui.get_vr_resolution_idx());
     cfg.vr_resolution = config::VR_RESOLUTIONS[vr_idx].to_owned();
     ui.set_vr_resolution_idx(vr_idx as i32);
+    cfg.vr_auto_scale_pct = ui.get_vr_auto_scale_pct().clamp(1, 100);
     cfg.flat_resolution = config::FLAT_RESOLUTIONS
         .get(ui.get_flat_resolution_idx() as usize)
         .copied()
@@ -367,7 +369,7 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
     }
     follow_game!(
         display_mode, vfov, sharpness_pct, skeletal_ik, first_person, asym_aer, motion_controls,
-        foveated_dlss_pct, cheeky_periph_dlaa, vrs_mode, adaptive_lod,
+        vr_auto_scale_pct, foveated_dlss_pct, cheeky_periph_dlaa, vrs_mode, adaptive_lod,
         adaptive_crowd, afw_near, afw_near_veh, hybrid_reflect, dlss_nr_mode,
         dlss_nr_style, rt_mode, console_profile, perf_overlay, ipd_mm, world_scale,
         nonlinear_outer, nonlinear_grid, nonlinear_gaze, flat_resolution,
@@ -959,7 +961,7 @@ fn game_exit_refreshes_f10_without_overwriting_launcher_edits() {
     assert_eq!(ui.get_adaptive_crowd(), 2);
     assert_eq!(ui.get_vfov(), 92);
     assert_eq!(ui.get_upscaler_mode(), 5);
-    assert_eq!(ui.get_vr_resolution_idx(), 5);
+    assert_eq!(ui.get_vr_resolution_idx(), 6);
     assert_eq!(ui.get_perf_overlay(), 2);
     assert!(ui.get_clarity_history());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), f10);

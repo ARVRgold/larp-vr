@@ -153,6 +153,7 @@ static MOTION_CONTROLS: AtomicBool = AtomicBool::new(true); // true = gun aim + 
 static CONTENT_FILTER: AtomicBool = AtomicBool::new(false); // true = real-time profanity audio filter
 static NO_NUDITY: AtomicBool = AtomicBool::new(false);      // true = in-engine CERO/JP+SA modesty filter
 static HUD_SCALE_X100: AtomicU32 = AtomicU32::new(40);      // 0.40x HUD scale pulls UI elements toward FOV center
+static VR_AUTO_SCALE_PCT: AtomicU32 = AtomicU32::new(100);  // 1..=100% scale for Auto (OpenXR) VR resolution
 static THROTTLE_DESKTOP_MIRROR: AtomicBool = AtomicBool::new(true); // throttle desktop mirror to 2Hz in VR to save GPU copy + DWM
 static LAST_DESKTOP_MIRROR_MS: AtomicU64 = AtomicU64::new(0);
 /// CheekyFoveated DLSS center subrect percentage (`100` = Off / Full, `75` = Quality, `65` = Balanced, `55` = Perf, `45` = Aggressive, `35` = Ultra, `25` = Extreme).
@@ -707,12 +708,12 @@ fn alternate_flat_generation_and_stereo_have_separate_cadence() {
                 assert_eq!(dlssfg::ask(2), 0, "no pre-generation in stereo");
                 assert_eq!(fps_lock_period(), Some(period * rate));
                 SCREEN_VIEW.store(true, Ordering::Release);
-                let native = pref <= 2;
-                assert_eq!(dlssfg::ask(2), u32::from(native), "flat uses at most one intermediate");
+                // Alternate AER / Native Stereo never spin up NGX DLSS-G (saves ~195-300 MB VRAM).
+                assert_eq!(dlssfg::ask(2), 0, "Alternate mode never allocates NGX DLSS-G");
                 assert!(framegen::status().is_none());
-                assert_eq!(fps_lock_period(), None, "no half-rate pacing during startup");
-                dlssfg::simulate_dlss_2x(native);
-                assert_eq!(fps_lock_period(), native.then_some(period * 2));
+                assert_eq!(fps_lock_period(), None, "no half-rate pacing during flat menus");
+                dlssfg::simulate_dlss_2x(false);
+                assert_eq!(fps_lock_period(), None);
                 assert!(alternate_input::flat_submit(true, true, None));
                 SCREEN_VIEW.store(false, Ordering::Release);
                 assert!(alternate_input::flat_submit(true, false, Some(0)), "late native real image");
@@ -855,8 +856,24 @@ pub fn asym_aer_cant_rad(eye: usize) -> f32 {
     if cant.is_finite() { cant.clamp(-0.26, 0.26) } else { 0.0 }
 }
 
-/// Exact minimum vertical FOV (degrees) needed to cover 100% of the headset's canted eye frustum
-/// at the current render aspect ratio (`w / h`). Returns `None` if unavailable.
+/// Computes the native `grcViewport` off-axis asymmetric shear `(shift_x, shift_y)` for `eye`
+/// (`0` = Left, `1` = Right) at the current render `(aspect, vfov_deg)`, keeping both eyes strictly
+/// parallel (`0 deg` cant, `z_L == z_R` everywhere) so shadow cascades and clustered lights match.
+pub fn asym_aer_shear(eye: usize, aspect: f32, vfov_deg: f32) -> (f32, f32) {
+    if !asym_aer_cant_active() || eye > 1 || !aspect.is_finite() || aspect < 0.25 || !vfov_deg.is_finite() || vfov_deg < 30.0 {
+        return (0.0, 0.0);
+    }
+    let Some(fovs) = xr_eye_fovs() else { return (0.0, 0.0) };
+    let [l, r, u, d] = fovs[eye];
+    let tan_v = (vfov_deg.to_radians() * 0.5).tan().max(1e-4);
+    let tan_h = (aspect * tan_v).max(1e-4);
+    let sx = (0.5 * (r.tan() + l.tan()) / tan_h).clamp(-0.6, 0.6);
+    let sy = (0.5 * (u.tan() + d.tan()) / tan_v).clamp(-0.6, 0.6);
+    if sx.is_finite() && sy.is_finite() { (sx, sy) } else { (0.0, 0.0) }
+}
+
+/// Exact minimum vertical FOV (degrees) needed to cover 100% of the headset's parallel off-axis
+/// asymmetric eye frustum at the current render aspect ratio (`w / h`). Returns `None` if unavailable.
 fn asym_aer_needed_vfov_deg(aspect: f32) -> Option<f32> {
     let fovs = xr_eye_fovs()?;
     if !aspect.is_finite() || aspect < 0.25 {
@@ -864,10 +881,9 @@ fn asym_aer_needed_vfov_deg(aspect: f32) -> Option<f32> {
     }
     let mut need_tan_v = 0.0f32;
     for [l, r, u, d] in fovs {
-        let half_h = (0.5 * (r - l)).abs().clamp(0.1, 1.35);
-        let tan_v_h = half_h.tan() / aspect;
-        let tan_v_e = u.abs().max(d.abs()).clamp(0.1, 1.35).tan();
-        need_tan_v = need_tan_v.max(tan_v_h).max(tan_v_e);
+        let half_tan_h = (0.5 * (r.tan() - l.tan())).abs().clamp(0.1, 3.0);
+        let half_tan_v = (0.5 * (u.tan() - d.tan())).abs().clamp(0.1, 3.0);
+        need_tan_v = need_tan_v.max(half_tan_v).max(half_tan_h / aspect);
     }
     Some((2.0 * need_tan_v.atan()).to_degrees().clamp(60.0, 115.0))
 }
@@ -1446,7 +1462,8 @@ pub fn save_settings() {
          rt_refl_history = {}\n\
          aim_eye = {}\n\
          hand_markers = {}\n\
-         menu_screen_deg = {}\n",
+         menu_screen_deg = {}\n\
+         vr_auto_scale_pct = {}\n",
         stereo_mode(),
         reconstruction_framework(),
         framegen::backend(),
@@ -1523,6 +1540,7 @@ pub fn save_settings() {
         aim_eye(),
         u8::from(hand_markers()),
         menu_screen_deg(),
+        vr_auto_scale_pct(),
     );
     let _ = std::fs::write(&path, body);
 }
@@ -1676,6 +1694,10 @@ fn load_saved_settings() {
                 set_menu_screen_deg(n);
                 loaded += 1;
             },
+            "vr_auto_scale_pct" => if let Ok(n) = val.parse::<u32>() {
+                set_vr_auto_scale_pct(n);
+                loaded += 1;
+            },
             _ => {}
         }
     }
@@ -1760,6 +1782,12 @@ pub fn rt_mode() -> u32 {
 }
 pub fn set_rt_mode(m: u32) {
     RT_MODE.store(m.min(3), Ordering::Relaxed);
+}
+pub fn vr_auto_scale_pct() -> u32 {
+    VR_AUTO_SCALE_PCT.load(Ordering::Relaxed).clamp(1, 100)
+}
+pub fn set_vr_auto_scale_pct(pct: u32) {
+    VR_AUTO_SCALE_PCT.store(pct.clamp(1, 100), Ordering::Relaxed);
 }
 pub fn pass1_reuse_mode() -> u32 {
     PASS1_REUSE_MODE.load(Ordering::Relaxed)
@@ -2269,10 +2297,11 @@ pub fn set_ofxr_mode(mode: u32) {
 /// Whether DLSS Frame Generation should run in the current VR OFXR mode (consistent across ALL
 /// VR stereo modes: Depth 3D, True Stereo AER, Synced Sequential, and Mono 2D VR).
 pub fn ofxr_allow_dlssfg() -> bool {
-    // Alternate owns stereo interpolation only. A flat cutscene or menu
-    // has one image and no per-eye DLSS-G contexts to keep resident.
+    // Alternate AER / Native Stereo own frame generation via `ofxr_ofa`. Never spin up
+    // NGX DLSS-G even during flat startup/menus/cutscenes, because `nvngx_dlssg.dll`
+    // permanently retains its ~195-300 MB GPU heap for the lifetime of the process.
     if alternate_selected() {
-        return screen_view() && matches!(ofxr_mode(), 0 | 1 | 2);
+        return false;
     }
     // 20 GB+ cards (RTX 5090/4090/3090) have room for the title's DLSS-G next to the two idle
     // per-eye post-FG features, so cutscenes get frame generation in AFW/Hybrid + DLSS FG too.
@@ -3883,6 +3912,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut hold_pos: [f32; 3] = [0.0; 3];
     let mut last_ypr: Option<(f32, f32)> = None;
     let mut aim_anchor_head_yp: Option<(f32, f32)> = None;
+    let mut last_veh_aim_yp: Option<(f32, f32)> = None;
     let mut was_head_on = false;
     let mut swing_melee = SwingMelee::new();
     // Motion aim: when LT went down (`elapsed_ms`), and the last game aim sample used.
@@ -4411,6 +4441,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         let panel_cutscene = in_cutscene();
         let stereo_on = camera_recent
             && !panel_menu
+            && !panel_cutscene
             && !photo_open
             && !overlay_open;
         let head_on = modes.display == 0 && stereo_on;
@@ -4481,6 +4512,13 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 && !external_arms()
                 && cs.right_aim_valid
                 && weapon_out;
+            // Right-Hand Point-to-Shoot Drive-By: inside a vehicle with motion controls,
+            // holding Left Grip (LB, native drive-by aim/fire) steers the drive-by reticle
+            // directly from the right VR controller while RT stays Gas and head look stays free.
+            let veh_hand_aiming = in_veh
+                && motion_controls()
+                && cs.right_aim_valid
+                && (cs.left_grip || cs.left_bumper);
             let mut dy_head = 0.0f32;
             let mut dp_head = 0.0f32;
             if let Some((ly, lp)) = last_ypr {
@@ -4499,6 +4537,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let tp_aiming = !in_veh && third_person_active() && gamepad_aiming && !gun_aiming;
             THIRD_PERSON_AIMING.store(tp_aiming, Ordering::Relaxed);
             let (dy_add, mut dp_add) = if gun_aiming {
+                last_veh_aim_yp = None;
                 // Match the drawn attachment when present. Keep the original
                 // controller mapping for sessions without skeletal tracking.
                 let started = *aim_start_ms.get_or_insert(now_ms);
@@ -4561,7 +4600,28 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 } else {
                     (d_aim_y * gain, d_aim_p * gain)
                 }
+            } else if veh_hand_aiming {
+                // Right-Hand Point-to-Shoot Drive-By: feed right controller angular delta into
+                // the game's drive-by aim while keeping the head view decoupled so you can
+                // watch the road and point out the window independently.
+                aim_start_ms = None;
+                AIM_RETICLE_ACTIVE.store(false, Ordering::Release);
+                let (ay, ap, _) = quat_to_ypr(q_norm(cs.right_aim_quat));
+                let (d_aim_y, d_aim_p) = if let Some((lay, lap)) = last_veh_aim_yp {
+                    (wrap_pi(ay - lay).clamp(-0.35, 0.35), (ap - lap).clamp(-0.35, 0.35))
+                } else {
+                    (0.0, 0.0)
+                };
+                last_veh_aim_yp = Some((ay, ap));
+                let (hy0, hp0) = *aim_anchor_head_yp.get_or_insert((yaw, pitch));
+                let rel_hy = wrap_pi(yaw - hy0);
+                let rel_hp = (pitch - hp0).clamp(-1.35, 1.35);
+                VIEW_DECOUPLE_YAW_URAD.store((rel_hy * 1e6).round() as i32, Ordering::Relaxed);
+                VIEW_DECOUPLE_PITCH_URAD.store((rel_hp * 1e6).round() as i32, Ordering::Relaxed);
+                GUN_AIM_DECOUPLED.store(true, Ordering::Release);
+                (d_aim_y * gain, d_aim_p * gain)
             } else if third_person_active() && !tp_aiming && !vehicle_aim {
+                last_veh_aim_yp = None;
                 // Third-Person VR (exploring): do NOT pump head rotation into `mousehook` (which
                 // orbits the camera on a boom arm like stick rotation). Instead, `vrcam` rotates
                 // the camera IN PLACE by exact 1:1 head `(yaw, pitch)`, keeping the right stick
@@ -4575,6 +4635,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 VIEW_DECOUPLE_PITCH_URAD.store(0, Ordering::Relaxed);
                 (0.0, 0.0)
             } else if tp_aiming || vehicle_aim {
+                last_veh_aim_yp = None;
                 aim_start_ms = None;
                 aim_anchor_head_yp = None;
                 GUN_AIM_DECOUPLED.store(false, Ordering::Release);
@@ -4583,6 +4644,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 VIEW_DECOUPLE_PITCH_URAD.store(0, Ordering::Relaxed);
                 (dy_head * gain, dp_head * gain)
             } else {
+                last_veh_aim_yp = None;
                 // First-Person VR: `vrcam` locks `camFrame[0..3]` directly to exact 1:1 OpenXR
                 // `(anchor_yaw + hd.yaw, hd.pitch)` (native VR zero-lag turning) and publishes
                 // the closed-loop body-catchup residual to `mousehook` via `set_cam_residual`.

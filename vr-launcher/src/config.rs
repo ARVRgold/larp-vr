@@ -207,6 +207,7 @@ pub struct LauncherConfig {
 
     // data/*/settings.ini & launcher_env.ini resolutions
     pub vr_resolution: String,
+    pub vr_auto_scale_pct: i32, // 1..=100% scale when vr_resolution == "auto"
     pub flat_resolution: String,
     pub upscaler: i32,      // 0=default, 1=dlss, 2=fsr, 3=off
     pub upscaler_mode: i32, // 0=default, 1=native, 2=ultra quality, 3=quality, 4=balanced, 5=performance, 6=ultra performance
@@ -284,7 +285,8 @@ impl Default for LauncherConfig {
             perf_overlay: 1,
             ipd_mm: 63.0,
             world_scale: 1.0,
-            vr_resolution: "3072x2848".to_string(),
+            vr_resolution: "auto".to_string(),
+            vr_auto_scale_pct: 100,
             flat_resolution: "2560x1440".to_string(),
             upscaler: 1,
             upscaler_mode: 4,
@@ -446,6 +448,7 @@ fn update_ini_preserving(path: &Path, section_if_new: Option<&str>, updates: &[(
 }
 
 pub const VR_RESOLUTIONS: [&str; 18] = [
+    "auto",
     "default",
     "1440x1080",
     "1600x1200",
@@ -463,19 +466,21 @@ pub const VR_RESOLUTIONS: [&str; 18] = [
     "4992x4608",
     "5376x4960",
     "5760x5312",
-    "auto",
 ];
 
 // "default" is shared with flatscreen. Only a VR-specific preset in the
 // game's settings can supersede the launcher's last VR selection.
 fn picture_vr_index(picture: Option<&str>) -> Option<usize> {
     let value = picture?.trim();
-    VR_RESOLUTIONS.iter().position(|r| r.eq_ignore_ascii_case(value)).filter(|&idx| idx != 0)
+    VR_RESOLUTIONS
+        .iter()
+        .position(|r| r.eq_ignore_ascii_case(value))
+        .filter(|&idx| VR_RESOLUTIONS[idx] != "default")
 }
 
 fn resolution_on_save(previous: &str, selected: i32, picture: Option<&str>) -> usize {
     let index = |s: &str| VR_RESOLUTIONS.iter().position(|r| r.eq_ignore_ascii_case(s.trim()));
-    let old = index(previous).unwrap_or_else(|| index("3072x2848").unwrap());
+    let old = index(previous).unwrap_or(0);
     let selected = usize::try_from(selected).ok().filter(|&i| i < VR_RESOLUTIONS.len()).unwrap_or(old);
     if selected != old { return selected; }
     picture_vr_index(picture).unwrap_or(selected)
@@ -847,6 +852,7 @@ impl LauncherConfig {
         cfg.perf_overlay = get_i32(&vr, "perf_overlay", cfg.perf_overlay).clamp(0, 2);
         cfg.ipd_mm = get_f32(&vr, "ipd_mm", cfg.ipd_mm).clamp(50.0, 78.0);
         cfg.world_scale = get_f32(&vr, "world_scale", cfg.world_scale).clamp(0.5, 2.0);
+        cfg.vr_auto_scale_pct = get_i32(&vr, "vr_auto_scale_pct", cfg.vr_auto_scale_pct).clamp(1, 100);
 
         // data/*/settings.ini
         let pic = parse_ini_map(&find_settings_ini());
@@ -1082,6 +1088,7 @@ impl LauncherConfig {
                 ("perf_overlay", self.perf_overlay.to_string()),
                 ("ipd_mm", format!("{:.1}", self.ipd_mm)),
                 ("world_scale", format!("{:.2}", self.world_scale)),
+                ("vr_auto_scale_pct", self.vr_auto_scale_pct.clamp(1, 100).to_string()),
         ];
         for ((key, _, max), value) in HANDLING.into_iter().zip(self.handling) {
             vr_updates.push((key, value.clamp(0, max).to_string()));
@@ -1093,18 +1100,24 @@ impl LauncherConfig {
                 ("aer_cabin_sr", saved_flag("aer_cabin_sr")),
             ]);
         }
-        if self.stereo_mode == ALTERNATE_AER_INDEX || restore_alternate {
+        let darner_mode = self.stereo_mode == 11;
+        if self.stereo_mode == ALTERNATE_AER_INDEX || darner_mode || restore_alternate {
             vr_updates.extend([
                 ("alternate_output", self.alternate.output.to_string()),
                 ("alternate_hybrid", "1".into()), // Older players only support guided Hybrid here.
                 ("alternate_dlss", i32::from(!self.alternate.hybrid).to_string()),
             ]);
+            if darner_mode {
+                let mult = if self.alternate.output >= 2 { 4 } else { 2 };
+                vr_updates.push(("framegen_multiplier", mult.to_string()));
+                vr_updates.push(("ofa_resolution", self.alternate.resolution.to_string()));
+            }
         }
         if native || restore_alternate {
             vr_updates.push(("native_rate", self.native_rate.clamp(1, 4).to_string()));
             vr_updates.push(("native_dlss", i32::from(self.native_dlss).to_string()));
         }
-        if native || self.stereo_mode == ALTERNATE_AER_INDEX || restore_alternate {
+        if native || self.stereo_mode == ALTERNATE_AER_INDEX || darner_mode || restore_alternate {
             vr_updates.push(("alternate_resolution", self.alternate.resolution.to_string()));
         }
         update_ini_preserving(&vr_path, None, &vr_updates)?;

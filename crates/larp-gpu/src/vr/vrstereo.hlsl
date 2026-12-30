@@ -198,7 +198,7 @@ bool is_letterbox_bar(float2 ui_uv, float4 h)
 
 uint land_index(int e, int col, int row)
 {
-    return (uint)row * (2u * eye_w) + (uint)e * eye_w + (uint)col;
+    return 2u + (uint)row * (2u * eye_w) + (uint)e * eye_w + (uint)col;
 }
 
 float2 baseline_vec()
@@ -619,7 +619,7 @@ float2 aim_intercept(float2 axis)
 [numthreads(1,1,1)]
 void CS_Aim(uint3 tid:SV_DispatchThreadID)
 {
-    uint slot = 2u*eye_w*eye_h;
+    uint slot = 0u;
     float2 axis=float2(reticle_tx,reticle_ty);
     float sourceX = ((hand_l1 & 1u)==0u ? -0.5 : 0.5)*abs(afw_baseline);
     float2 offset=aim_intercept(axis)-float2(sourceX,0);
@@ -688,18 +688,6 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
     {
         wr = q_rotate(float4(asw_qr_x, asw_qr_y, asw_qr_z, asw_qr_w), wr);
     }
-    // Canted Asymmetric AER: each eye rendered a symmetric frustum yawed outward to the center of
-    // its OpenXR asymmetric FOV (`cant = 0.5 * (atan(right_t) - atan(left_t))`). Un-rotate the
-    // head-space ray into the eye's canted camera frame so every pixel maps 1:1 with zero stretch
-    // while keeping the game's projection matrix 100% symmetric (compatible with `rt_per_eye`).
-    if ((flags & (F_AER | F_ASYM_CANT)) == (F_AER | F_ASYM_CANT))
-    {
-        float cant = 0.5 * (atan(right_t) - atan(left_t));
-        float sc, cc;
-        sincos(cant, sc, cc);
-        wr = float3(cc * wr.x + sc * wr.z, wr.y, cc * wr.z - sc * wr.x);
-    }
-
     if (wr.z > -1e-4)
     {
         write_eye(e, op, float4(0.0, 0.0, 0.0, 1.0));
@@ -713,6 +701,14 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         wr += float3(-wr.z * delta.xy, dot(wr.xy,delta.xy));
     }
     float2 t = float2(wr.x, -wr.y) / max(-wr.z, 1e-6);
+    // Native Parallel Off-Axis Asymmetric AER: `grcViewport` rendered each eye with 0-deg cant
+    // (`z_L == z_R` everywhere so shadow cascades & clustered lights match) and off-axis shear
+    // centered on the eye's OpenXR asymmetric tangent box. Shift `t` into the rendered center.
+    if ((flags & (F_AER | F_ASYM_CANT)) == (F_AER | F_ASYM_CANT))
+    {
+        t.x -= 0.5 * (right_t - left_t);
+        t.y -= 0.5 * (bot_t - top_t);
+    }
     float eff_tw = (clamp_tw > 0.01) ? min(tw, clamp_tw) : tw;
     float eff_th = (clamp_th > 0.01) ? min(th, clamp_th) : th;
     if (abs(t.x) >= eff_tw || abs(t.y) >= eff_th)
@@ -1132,7 +1128,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         bool placed = false;
         [branch] if (use_aim_hud())
         {
-            float inv = asfloat(land[2u * eye_w * eye_h]);
+            float inv = asfloat(land[0]);
             if (inv >= 0.0)
             {
                 float2 axis = float2(reticle_tx, reticle_ty);
@@ -1272,7 +1268,7 @@ void CS_Clear(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= 2u * eye_w || tid.y >= eye_h)
         return;
-    land[tid.y * (2u * eye_w) + tid.x] = 0u;
+    land[2u + tid.y * (2u * eye_w) + tid.x] = 0u;
 }
 
 // ---------------------------------------------------------------------------
