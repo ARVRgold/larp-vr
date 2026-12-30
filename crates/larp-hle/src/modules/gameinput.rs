@@ -3183,7 +3183,7 @@ mod host {
         let swings = ((fist_mode && !crate::arm_ik::strike::on()) || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
         use larp_gpu::vr::{Presses, pressed as by_hand};
         for (on, button) in [
-            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y),
+            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y), (place == Place::Wheel && by_hand(Presses::Horn), LEFT_STICK),
             (vr.dpad_up, UP), (vr.dpad_down, DOWN), (vr.dpad_left, LEFT), (vr.dpad_right, RIGHT),
             (vr.view, VIEW), (vr.menu || (both && vr.a), MENU),
             (air_pad && vr.left_y > 0.45, UP), (air_pad && vr.left_y < -0.45, DOWN),

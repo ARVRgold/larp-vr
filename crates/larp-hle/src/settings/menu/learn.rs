@@ -313,7 +313,11 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
     }
     wheel.extend([
         key("A", "Handbrake", pad::A, "For tight turns."),
-        key("Left stick click", "Horn", pad::LEFT_CLICK, "Sounds the horn. Cars with nitrous use it here too."),
+        key("Left stick click", "Horn", pad::LEFT_CLICK, if vr::vehicle_hands() != 0 {
+            "Sounds the horn. So does a free hand that you push onto the middle of the steering wheel. Cars with nitrous use the click too."
+        } else {
+            "Sounds the horn. Cars with nitrous use it here too."
+        }),
         key("B", "Headlights, duck, map", pad::B, "Tap it for the lights, hold it to duck, tap it twice for the map."),
         key("X", "Camera", pad::X, "What the game has on X: another view from the vehicle."),
         key("Left grip + left stick up", "Phone, driving", LEFT_HAND, if phone_on_b() {

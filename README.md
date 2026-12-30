@@ -15,7 +15,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Quest button names** in the game's hints: LG and RG for the grips (*Buttons in the Game's Hints*).
 - **One job per hand:** the right hand has the weapons, the left hand the phone, the D-pad and the magazines. A short squeeze of the right grip draws or puts away, holding it opens the weapon wheel. The right stick click crouches, held it takes cover. *Classic* keeps the earlier buttons, with their own choices for the phone and the D-pad.
 - *Phone:* in the left hand, on the left grip and stick, whose click selects as A does, or in the right hand, opened with B.
-- **In a car, on a motorcycle or in a boat** your hands are free. Close a grip at the wheel or the handlebar and that hand holds it, turns with it and steers. Closed anywhere else, the left one is the phone and the right one the weapon. The left stick drives and steers too, so the right trigger can shoot. The view turns to the front when you get in.
+- **In a car, on a motorcycle or in a boat** your hands are free. Close a grip at the wheel or the handlebar and that hand holds it, turns with it and steers. Push a free hand onto the middle of the wheel to honk. Closed anywhere else, the left one is the phone and the right one the weapon. The left stick drives and steers too, so the right trigger can shoot. The view turns to the front when you get in.
 - **Weapon wheel:** point at a weapon with a laser from your hand, or use the stick.
 - *Holsters:* each weapon has its own place: pistols at the hips, long guns behind the shoulders, knives and grenades at the chest. Close the right grip there to draw one or put it away. *Last Weapon* has the right hip and shoulder only.
 

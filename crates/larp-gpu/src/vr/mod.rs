@@ -1158,8 +1158,10 @@ pub enum Presses {
     Trigger,
     /// RB: a bite of the food in the hand.
     Eats,
+    /// The click of the left stick: a hand on the middle of the steering wheel.
+    Horn,
 }
-static PRESSED_UNTIL_MS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static PRESSED_UNTIL_MS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 /// Holds it for so long from now, whatever was said before; 0 lets go of it.
 pub fn press(which: Presses, ms: u64) {
     PRESSED_UNTIL_MS[which as usize].store(if ms == 0 { 0 } else { elapsed_ms() + ms }, Ordering::Relaxed);

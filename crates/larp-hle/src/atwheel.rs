@@ -31,6 +31,17 @@ const TAP: Duration = Duration::from_millis(180);
 const THERE: f32 = 0.12;
 const BACK: f32 = 0.18;
 
+/// A free hand that is pushed onto the middle of the wheel sounds the horn: no farther out than this
+/// (of the rim), and as near as this before the wheel (m). Back out by that much more it stops.
+const PAD: f32 = 0.62;
+const TOUCHES: f32 = 0.03;
+const LEAVES: f32 = 0.025;
+/// Deeper than this, or farther before the wheel, a hand is not on its way to it (m).
+const THROUGH: f32 = 0.20;
+const BEFORE: f32 = 0.30;
+/// From the palm to the fingertips (m).
+const TIPS: f32 = 0.085;
+
 /// The title's command that tells whether a vehicle's engine runs, and the one that starts it
 /// (1.0.2.1; viper-community/viper, GPL-3.0-or-later).
 const RUNS: (u64, usize) = (0xD336_13CF_E552_CF8A, 0x04A8_39C0);
@@ -231,6 +242,42 @@ impl Spot {
     }
 }
 
+/// How deep the palm or the fingertips of a hand are in the middle of the wheel, seen from the
+/// driver, if they are over it (m; less than 0 is before it).
+fn pushes(helm: &Helm, rim: f32, side: usize, hand: &Target) -> Option<f32> {
+    if helm.shape != Shape::Wheel {
+        return None;
+    }
+    let palm = palm(hand, side);
+    [palm, add(palm, qrot(hand.rotation, [TIPS, 0.0, 0.0]))]
+        .into_iter()
+        .map(|p| on_wheel(helm, p))
+        .filter(|[x, _, z]| x.hypot(*z) < rim * PAD)
+        .map(|p| p[1])
+        .reduce(f32::max)
+        .filter(|deep| (-BEFORE..THROUGH).contains(deep))
+}
+
+/// A hand at the horn: nowhere near, before it, or on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Horn {
+    Away,
+    Before,
+    On,
+}
+impl Horn {
+    /// Only a push from the front sounds it, not a hand that comes from the lap or along the rim.
+    fn step(self, deep: Option<f32>) -> Self {
+        match (self, deep) {
+            (_, None) => Self::Away,
+            (Self::On, Some(deep)) if deep > -TOUCHES - LEAVES => Self::On,
+            (Self::Before, Some(deep)) if deep > -TOUCHES => Self::On,
+            (_, Some(deep)) if deep <= -TOUCHES => Self::Before,
+            _ => Self::Away,
+        }
+    }
+}
+
 /// The rim's direction there, as it counts: up on the right, to the left at the top.
 fn along_rim(helm: &Helm, turn: f32) -> V {
     sub(scale(helm.axes[2], turn.cos()), scale(helm.axes[0], turn.sin()))
@@ -240,16 +287,20 @@ fn along_rim(helm: &Helm, turn: f32) -> V {
 struct Hand {
     spot: Option<Spot>,
     part: f32,
+    horn: Horn,
+}
+impl Hand {
+    const NONE: Self = Self { spot: None, part: 0.0, horn: Horn::Away };
 }
 
 /// Puts the hands that hold the wheel on it. `size`: as the player is drawn.
 pub(super) fn hands(targets: &mut [Option<Target>; 2], player: usize, size: f32, body: Matrix) {
-    static HANDS: Mutex<([Hand; 2], Option<Instant>)> = Mutex::new(([const { Hand { spot: None, part: 0.0 } }; 2], None));
+    static HANDS: Mutex<([Hand; 2], Option<Instant>)> = Mutex::new(([const { Hand::NONE }; 2], None));
     let mut state = HANDS.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if !drives() || !on() {
         seen.at = [None; 2];
-        state.0.iter_mut().for_each(|h| *h = Hand { spot: None, part: 0.0 });
+        state.0.iter_mut().for_each(|h| *h = Hand::NONE);
         NEAR.iter().chain(&HOLDS).for_each(|on| on.store(false, Release));
         return;
     }
@@ -257,6 +308,9 @@ pub(super) fn hands(targets: &mut [Option<Target>; 2], player: usize, size: f32,
     let passed = state.1.replace(now).map_or(0.0, |was| now.saturating_duration_since(was).as_secs_f32().min(0.1));
     let at = if seen.player == player { seen.at } else { [None; 2] }.map(|t| t.map(|t| Target { wrist: scale(t.wrist, size), ..t }));
     let elsewhere = elsewhere();
+    // The player's own hands: the weapon in the right one, the phone where they want it.
+    let phone = phone_out().then(|| usize::from(!vr::phone_in_left_hand()));
+    let busy = [phone == Some(0), phone == Some(1) || weapon_out_in_vehicle()];
     let helm = helm::from(body);
     if let Some(helm) = helm.filter(|h| h.shape == Shape::Wheel && seen.rim.1 < 60) {
         for (side, at) in at.iter().enumerate().filter(|(side, _)| !elsewhere[*side]) {
@@ -276,7 +330,7 @@ pub(super) fn hands(targets: &mut [Option<Target>; 2], player: usize, size: f32,
         NEAR[side].store(there, Release);
         let hand = &mut state.0[side];
         let Some(helm) = helm else {
-            *hand = Hand { spot: None, part: 0.0 };
+            *hand = Hand::NONE;
             if held {
                 *target = at[side].filter(|_| elsewhere[side]);
             }
@@ -286,6 +340,19 @@ pub(super) fn hands(targets: &mut [Option<Target>; 2], player: usize, size: f32,
             hand.spot = target.as_ref().map(|t| Spot::new(&helm, side, t));
         }
         hand.part = if held { hand.part + passed / THERE } else { hand.part - passed / BACK }.clamp(0.0, 1.0);
+        // A hand with something in it is not free, and one that just let go of the rim neither.
+        let deep = target.as_ref().filter(|_| hand.part <= 0.0 && !busy[side]).and_then(|t| pushes(&helm, rim, side, t));
+        let was = hand.horn;
+        hand.horn = was.step(deep);
+        if let (Horn::On, Some(deep), Some(t)) = (hand.horn, deep, target.as_mut()) {
+            vr::press(vr::Presses::Horn, 80);
+            // The drawn hand stays on the wheel.
+            t.wrist = sub(t.wrist, scale(helm.axes[1], (deep + TOUCHES).max(0.0)));
+            if was != Horn::On {
+                vr::pulse(side, 0.45, 40);
+                vr::log_msg("vr: at the wheel: horn");
+            }
+        }
         let on = hand.spot.and_then(|spot| spot.hold(&helm, rim, side, target.as_ref()));
         if hand.part <= 0.0 && !held {
             hand.spot = None;
@@ -397,6 +464,30 @@ mod tests {
         let turned = Helm { axes: [scale(CAR.axes[2], -1.0), CAR.axes[1], CAR.axes[0]], ..CAR };
         let top = palm(&spot.hold(&turned, RIM, 0, Some(&left)).unwrap(), 0);
         assert!(top[2] > CAR.at[2] + 0.15 && top[0].abs() < 0.05, "{top:?}");
+    }
+
+    #[test]
+    fn a_push_on_the_middle_of_the_wheel_sounds_the_horn() {
+        // Along the column, `deep` from the wheel, for the palm.
+        let at = |deep: f32, up: f32| {
+            let palm = add(add(CAR.at, scale(CAR.axes[1], deep)), scale(CAR.axes[2], up));
+            let mut hand = hand([0.0; 3]);
+            // Flat against it, fingers up.
+            hand.rotation = qfrom_columns(CAR.axes[2], [1.0, 0.0, 0.0], cross(CAR.axes[2], [1.0, 0.0, 0.0]));
+            hand.wrist = sub(palm, qrot(hand.rotation, PALM[1]));
+            pushes(&CAR, RIM, 1, &hand)
+        };
+        assert!(at(-0.10, -0.03).is_some_and(|d| (d + 0.10).abs() < 0.01) && at(-0.10, 0.30).is_none());
+        let mut horn = Horn::Away;
+        let mut go = |deep| {
+            horn = horn.step(deep);
+            horn == Horn::On
+        };
+        assert_eq!([Some(-0.15), Some(-0.05), Some(-0.02), Some(0.03), Some(-0.05), Some(-0.07)].map(&mut go), [false, false, true, true, true, false]);
+        // From the side or from below into it: nothing, until it comes from the front.
+        assert_eq!([None, Some(0.01), Some(-0.01), Some(-0.06), Some(0.0)].map(&mut go), [false, false, false, false, true]);
+        // A motorcycle has no such place.
+        assert!(pushes(&MOTORCYCLE, RIM, 0, &hand([0.0, 0.6, 0.2])).is_none());
     }
 
     #[test]
