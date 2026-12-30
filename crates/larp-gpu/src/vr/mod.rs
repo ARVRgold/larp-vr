@@ -4441,10 +4441,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         let panel_cutscene = in_cutscene();
         let stereo_on = camera_recent
             && !panel_menu
-            && !panel_cutscene
             && !photo_open
             && !overlay_open;
-        let head_on = modes.display == 0 && stereo_on;
+        let head_on = modes.display == 0 && stereo_on && !panel_cutscene;
         if head_on != was_head_on && vivr::selected() {
             static TRANSITIONS: AtomicU32 = AtomicU32::new(0);
             let n = TRANSITIONS.fetch_add(1, Ordering::Relaxed);

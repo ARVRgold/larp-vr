@@ -202,6 +202,7 @@ fn sync_cfg_to_ui(cfg: &LauncherConfig, ui: &MainWindow) {
     ui.set_dlss_nr_mode(cfg.dlss_nr_mode);
     ui.set_dlss_nr_style(cfg.dlss_nr_style);
     ui.set_rt_mode(cfg.rt_mode);
+    ui.set_eh_texture_detail(cfg.eh_texture_detail);
     ui.set_hair_sync(cfg.hair_sync);
     ui.set_rt_per_eye(cfg.rt_per_eye);
     ui.set_console_profile(cfg.console_profile);
@@ -320,6 +321,7 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
     cfg.dlss_nr_mode = ui.get_dlss_nr_mode();
     cfg.dlss_nr_style = ui.get_dlss_nr_style();
     cfg.rt_mode = ui.get_rt_mode();
+    cfg.eh_texture_detail = ui.get_eh_texture_detail();
     cfg.console_profile = ui.get_console_profile();
     cfg.perf_overlay = ui.get_perf_overlay();
     cfg.ipd_mm = ui.get_ipd_tenths() as f32 / 10.0;
@@ -371,7 +373,7 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
         display_mode, vfov, sharpness_pct, skeletal_ik, first_person, asym_aer, motion_controls,
         vr_auto_scale_pct, foveated_dlss_pct, cheeky_periph_dlaa, vrs_mode, adaptive_lod,
         adaptive_crowd, afw_near, afw_near_veh, hybrid_reflect, dlss_nr_mode,
-        dlss_nr_style, rt_mode, console_profile, perf_overlay, ipd_mm, world_scale,
+        dlss_nr_style, rt_mode, eh_texture_detail, console_profile, perf_overlay, ipd_mm, world_scale,
         nonlinear_outer, nonlinear_grid, nonlinear_gaze, flat_resolution,
         upscaler, upscaler_mode, upscaler_sharpening, texture_detail,
         texture_distance, object_detail_distance, heat_haze, frame_rate,
