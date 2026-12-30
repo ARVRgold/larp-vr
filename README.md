@@ -88,7 +88,7 @@ These controls come from [Rivas1985's LarpCity VR 0.9.340 beta](https://github.c
   - **Revolvers:** all rounds together, or one by one (*Revolver Reload*).
   - **Pump shotguns:** shells one by one, and you work the pump after each shot (*Shotgun Pump*).
   - **Break-open shotguns:** lift the barrels with your left hand to close them.
-- **Shots leave the barrel**, so you can aim with the iron sights. The red dot can be turned off (*Aim Dot*).
+- **Shots leave the barrel**, so you can aim with the iron sights. The red crosshair sits on what you aim at, for both eyes; under *Crosshair* you can make it larger, smaller or turn it off.
 - **Recoil** in your hands, steadier with both (*Weapon Recoil*: Off, Light, Medium, Strong).
 - **Finger poses** for 53 weapons.
 - **Weapon calibration** (F10 > VR > Weapon Calibration): position and rotation per weapon, for each hand, saved in `weapon_calibration.ini`.
@@ -103,7 +103,7 @@ These controls come from [Rivas1985's LarpCity VR 0.9.340 beta](https://github.c
 - **Knives and clubs:** hold the right trigger and swing. The game has no command to throw knives.
 - **Both triggers with empty hands** make fists and no longer draw a weapon.
 
-In **F10 > VR**, *Manual Reload*, *Shotgun Pump*, *Shots From Barrel* and *Weapon Recoil* start off. *Body Model* starts on *Old Arms*. Weapon Sync, Aim Dot and Weapon Fingers start on.
+In **F10 > VR**, *Manual Reload*, *Shotgun Pump*, *Shots From Barrel* and *Weapon Recoil* start off. *Body Model* starts on *Old Arms*. Weapon Sync, the Crosshair and Weapon Fingers start on.
 
 ### Known limits
 - **Only a few weapons are calibrated so far** (9, among them the Duke 556, Kozlov KZ-59, Girardi ES9, Scorpio Akulus, Fortune & Son Gorse 425 and Shrewsbury Drifter). The others may sit a little off, with a finger through the weapon. **You can adjust any weapon yourself in the mod's menu:** hold it, open **F10 > VR > Weapon Calibration**, move it until it fits your hand and choose Save.

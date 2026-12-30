@@ -1459,16 +1459,28 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
 
     c.rgb *= 1.0 - title_fade();
 
-    // Stereo display marker, with a narrow dark outline.
+    // The crosshair, at the distance of what is aimed at: a red dot and four marks, with a dark
+    // outline. `how` is one over that distance, plus 4 for the large one, negative for a dot alone.
     if ((flags & F_RETICLE) != 0u)
     {
-        float eye_conv = (e == 0 ? 0.0026 : -0.0026);
-        float2 dp = float2(t.x, -t.y) - float2(reticle_tx + eye_conv, reticle_ty);
-        float r = length(dp);
-        if (r < 0.0018)
-            c.rgb = float3(1.0, 0.025, 0.025);
-        else if (r < 0.0026)
-            c.rgb *= 0.20;
+        float how = unpack_h2(hand_l1).y;
+        bool large = how > 3.0;
+        float size = large ? 1.8 : 1.2;
+        float eye_conv = eye_half * (abs(how) - (large ? 4.0 : 0.0));
+        float2 dp = abs(float2(t.x, -t.y) - float2(reticle_tx + (e == 0 ? eye_conv : -eye_conv), reticle_ty)) / size;
+        if (max(dp.x, dp.y) < 0.024)
+        {
+            float px = (left_t + right_t) / ((float)eye_w * size);
+            float off = length(dp) - 0.0022;
+            if (how >= 0.0)
+            {
+                float2 m = dp.x > dp.y ? dp : dp.yx; // along the mark, across it
+                float2 o = float2(abs(m.x - 0.0145) - 0.0045, m.y - 0.0010);
+                off = min(off, length(max(o, 0.0)) + min(max(o.x, o.y), 0.0));
+            }
+            c.rgb *= 1.0 - 0.75 * saturate((0.0012 - off) / px + 0.5);
+            c.rgb = lerp(c.rgb, float3(1.0, 0.025, 0.025), saturate(0.5 - off / px));
+        }
     }
 
     if ((flags & F_OUT_LINEAR) != 0u)

@@ -394,6 +394,112 @@ fn look_from_outside(f: &mut [[f32; 4]; 4]) {
     }
 }
 
+/// Whether the player has just got into a vehicle, or a game was loaded in one. The seat also is
+/// `None` while the title is not in play, so on foot counts after a moment.
+struct Boards {
+    foot: Option<std::time::Instant>,
+    loaded: bool,
+}
+
+impl Boards {
+    const NEW: Self = Self { foot: None, loaded: true };
+
+    /// `eyes`: the view is the player's own. A loaded game shows its own camera first.
+    fn step(&mut self, seated: bool, play: bool, eyes: bool, now: std::time::Instant) -> bool {
+        if !play {
+            return false;
+        }
+        let stood = |since| now.saturating_duration_since(since) > std::time::Duration::from_millis(700);
+        if !seated {
+            self.loaded &= !stood(*self.foot.get_or_insert(now));
+            return false;
+        }
+        self.foot.take().is_some_and(stood) || (eyes && std::mem::take(&mut self.loaded))
+    }
+}
+
+#[test]
+fn the_view_is_centred_once_when_getting_in() {
+    let t0 = std::time::Instant::now();
+    let ms = |ms| t0 + std::time::Duration::from_millis(ms);
+    let mut boards = Boards::NEW;
+    let mut at = |t, seated, play| boards.step(seated, play, true, ms(t));
+    assert_eq!([at(0, false, true), at(900, false, true), at(1000, true, true), at(1010, true, true)], [false, false, true, false]);
+    // The pause menu in the car, and a frame in which the two do not agree.
+    assert_eq!([at(2000, false, false), at(9000, false, true), at(9020, true, true)], [false, false, false]);
+    // A game that was saved at the wheel.
+    let mut boards = Boards::NEW;
+    let mut at = |t, play, eyes| boards.step(t > 100, play, eyes, ms(t));
+    assert_eq!([at(0, false, false), at(100, true, false), at(200, true, false), at(300, true, true), at(400, true, true)], [false, false, false, true, false]);
+}
+
+/// The turn left from the camera `f` to the way the vehicle's `rows` point, left and up, in radians.
+fn to_ahead(f: &[[f32; 4]; 4], rows: &[[f32; 4]; 4]) -> Option<(f32, f32)> {
+    let [r, a, u] = [norm3(f[0])?, norm3(f[1])?, norm3(f[2])?];
+    let ahead = norm3(rows[1])?;
+    let up = dot3(ahead, u).clamp(-1.0, 1.0).asin();
+    Some(((-dot3(ahead, r)).atan2(dot3(ahead, a)), up)).filter(|t| t.0.is_finite() && t.1.is_finite())
+}
+
+/// Turns the title's camera, which keeps the direction it had on foot, to the front of a vehicle the
+/// player has got into. The view is there at once, the title's camera follows.
+#[derive(Default)]
+struct Settle {
+    since: Option<std::time::Instant>,
+    calm: Option<std::time::Instant>,
+}
+
+impl Settle {
+    /// `eyes`: the view is the player's own. While it is not, it waits.
+    fn turn(&mut self, left: Option<(f32, f32)>, eyes: bool, takes_over: bool, now: std::time::Instant) -> Option<(f32, f32)> {
+        let since = self.since?;
+        if !eyes {
+            *self = Self { since: Some(now), calm: None };
+            return None;
+        }
+        let near = left.is_some_and(|(y, p)| y.abs() < 0.02 && p.abs() < 0.05);
+        let calm = near.then(|| *self.calm.get_or_insert(now));
+        self.calm = calm;
+        let done = calm.is_some_and(|t| now.saturating_duration_since(t).as_millis() > 1000);
+        if takes_over || done || now.saturating_duration_since(since).as_secs() >= 6 {
+            *self = Self::default();
+            return None;
+        }
+        left
+    }
+}
+
+#[test]
+fn the_view_turns_to_the_front_of_the_vehicle() {
+    let turned = |deg: f32| {
+        let (s, c) = deg.to_radians().sin_cos();
+        [[c, s, 0.0, 0.0], [-s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0; 4]]
+    };
+    // Left is counter-clockwise from above, as a head's yaw is.
+    let (left, up) = to_ahead(&turned(-60.0), &turned(0.0)).unwrap();
+    assert!((left.to_degrees() - 60.0).abs() < 0.01 && up.abs() < 1e-5);
+    let seen = vehicle_basis(&turned(-60.0), left, up, 1.0).unwrap();
+    assert!((seen[1][1] - 1.0).abs() < 1e-4, "{seen:?}");
+
+    let t0 = std::time::Instant::now();
+    let at = |ms| t0 + std::time::Duration::from_millis(ms);
+    let mut s = Settle { since: Some(t0), calm: None };
+    assert_eq!(s.turn(Some((1.0, 0.0)), true, false, at(10)), Some((1.0, 0.0)));
+    assert_eq!(s.turn(Some((0.01, 0.0)), true, false, at(500)), Some((0.01, 0.0)));
+    // The title turned its camera once more while the player sat down.
+    assert_eq!(s.turn(Some((0.4, 0.0)), true, false, at(900)), Some((0.4, 0.0)));
+    assert!(s.turn(Some((0.01, 0.0)), true, false, at(1000)).is_some());
+    assert_eq!(s.turn(Some((0.01, 0.0)), true, false, at(2100)), None);
+    assert_eq!(s.turn(Some((1.0, 0.0)), true, false, at(2200)), None, "only once");
+    let mut s = Settle { since: Some(t0), calm: None };
+    assert_eq!(s.turn(Some((1.0, 0.0)), true, true, at(10)), None, "the right stick or a weapon");
+    let mut s = Settle { since: Some(t0), calm: None };
+    assert_eq!(s.turn(Some((1.0, 0.0)), true, false, at(6100)), None, "a camera that will not turn");
+    // A loaded game shows its own camera once more.
+    let mut s = Settle { since: Some(t0), calm: None };
+    assert_eq!([(false, 10), (false, 7000), (true, 7100)].map(|(eyes, t)| s.turn(Some((1.0, 0.0)), eyes, false, at(t))), [None, None, Some((1.0, 0.0))]);
+}
+
 unsafe extern "C" fn propagate_cam_frame_hook(
     frame: *mut [[f32; 4]; 4],
     cam: *mut u8,
@@ -458,6 +564,15 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         let in_vehicle = seat != crate::vehicle::Seat::None;
         larp_gpu::vr::set_third_person_active(is_third_person);
         larp_gpu::vr::set_in_vehicle(in_vehicle);
+        static BOARDS: Mutex<Boards> = Mutex::new(Boards::NEW);
+        static SETTLE: Mutex<Settle> = Mutex::new(Settle { since: None, calm: None });
+        let play = crate::modules::gameinput::in_play();
+        let now = std::time::Instant::now();
+        if BOARDS.lock().unwrap_or_else(|e| e.into_inner()).step(in_vehicle, play, !is_third_person && !in_cutscene, now) && larp_gpu::vr::vehicle_forward() != 0 {
+            larp_gpu::vr::log_msg("vr: in a vehicle: the way the player looks is its ahead");
+            larp_gpu::vr::recenter();
+            *SETTLE.lock().unwrap_or_else(|e| e.into_inner()) = Settle { since: Some(now), calm: None };
+        }
         larp_gpu::vr::vehicle_hud::seat(seat as u64);
         let vehicle_aim = in_vehicle && larp_gpu::vr::vehicle_hud::active();
         let (mut hd, six_dof_off, vehicle_aim) = if larp_gpu::vr::stereo_synced() && larp_gpu::vr::synced_freeze_active() {
@@ -482,9 +597,23 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             // `LAST_DECOUPLED_YAW` stays: with a weapon out the title's camera looks along its
             // barrel, and the new centre is where the player looks.
         }
+        let settle = {
+            let mut s = SETTLE.lock().unwrap_or_else(|e| e.into_inner());
+            if !in_vehicle {
+                *s = Settle::default();
+            }
+            let left = s.since.and_then(|_| crate::vehicle::vehicle()).and_then(|v| crate::arm_ik::read::<[[f32; 4]; 4]>(v + 0x40)).and_then(|rows| to_ahead(f, &rows));
+            let takes_over = hd.right_stick_active || vehicle_aim;
+            let was = s.since.is_some();
+            let turn = s.turn(left, !is_third_person && !in_cutscene, takes_over, now);
+            if was && turn.is_none() && s.since.is_none() {
+                larp_gpu::vr::log_msg(&format!("vr: in a vehicle: the title's camera is {:.1?} from its ahead, the player turned it: {takes_over}", left.map(|t| [t.0.to_degrees(), t.1.to_degrees()])));
+            }
+            turn.unwrap_or_default()
+        };
         let tp_in_place_basis = |f: &[[f32; 4]; 4]| -> Option<[[f32; 4]; 3]> {
             if in_vehicle {
-                return vehicle_basis(f, hd.yaw, hd.pitch, veh_tilt());
+                return vehicle_basis(f, hd.yaw + settle.0, hd.pitch + settle.1, veh_tilt());
             }
             let fx = f[1][0];
             let fy = f[1][1];
@@ -603,7 +732,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             if is_third_person || in_vehicle {
                 *FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                larp_gpu::vr::set_cam_residual(0.0, 0.0);
+                larp_gpu::vr::set_cam_residual(settle.0, settle.1);
                 // In Third-Person VR (when NOT aiming) OR First-Person inside a vehicle:
                 // rotate the title's camera basis IN PLACE around its own vantage point `f[3]` by exact
                 // 1:1 head `(yaw, pitch)`. In vehicles, the title's native cockpit camera turns with the

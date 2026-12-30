@@ -23,6 +23,8 @@ const LIMB: f32 = 0.08;
 const STANDS: f32 = 0.12;
 const LIES: f32 = 0.32;
 const ON_SHOULDER: f32 = 0.18;
+/// Above who lies there distances count this much: nobody has to stoop down to the ground.
+const STOOP: f32 = 0.65;
 /// How near they are kept in mind (m), how many, and how often looked for.
 const AROUND: f32 = 2.2;
 const MOST: usize = 4;
@@ -122,6 +124,10 @@ impl Body {
             Is::Up => STANDS,
             Is::Lying => LIES,
             Is::Carried => ON_SHOULDER,
+        };
+        let palm = match self.joints[0] {
+            Some(hips) if self.is == Is::Lying && palm[2] > hips[2] => [palm[0], palm[1], hips[2] + (palm[2] - hips[2]) * STOOP],
+            _ => palm,
         };
         let parts = PARTS.iter().filter_map(|&(a, b, thick)| Some(distance(palm, self.joints[a]?, self.joints[b]?) - thick - more));
         parts.filter(|d| d.is_finite()).fold(f32::INFINITY, f32::min)
@@ -413,7 +419,9 @@ mod tests {
         // On a towel in the sun.
         assert!(Body::new(flat, [10.8, 20.0, 3.62], me, false).is_none());
         // A hand of somebody who bends down a little.
-        assert!(b.away([10.7, 20.2, 4.05]) < 0.0 && b.away([10.7, 20.2, 4.4]) > 0.0);
+        assert!(b.away([10.7, 20.2, 4.3]) < 0.0 && b.away([10.4, 20.2, 4.2]) > 0.0);
+        // Arms hanging down beside them are not on them.
+        assert!(b.away([10.7, 20.2, 4.45]) > 0.0 && b.away([10.3, 20.2, 4.0]) > 0.0);
         let sits = body([10.8, 20.0, 3.65], [10.8, 20.1, 4.1], [10.8, 20.1, 4.3], [[10.8, 20.0, 4.0]; 3]);
         assert_eq!(Body::new(sits, [10.8, 20.0, 4.5], me, false).unwrap().is, Is::Up);
         assert_eq!(Body::new(flat, [10.0, 19.88, 5.11], me, true).unwrap().is, Is::Carried);

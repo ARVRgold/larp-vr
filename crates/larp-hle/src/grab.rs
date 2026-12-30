@@ -182,6 +182,14 @@ fn known(base: usize) -> bool {
     })
 }
 
+/// Whether all of these commands are where they were: each has its hash near its start.
+pub(super) fn there(base: usize, commands: &[(u64, usize)]) -> bool {
+    commands.iter().all(|(hash, rva)| {
+        // SAFETY: only read, where the memory is.
+        region(base + rva, 0x100, false) && unsafe { ((base + rva) as *const [u8; 0x100]).read() }.windows(8).any(|w| w == hash.to_le_bytes())
+    })
+}
+
 /// The argument slots of a command: numbers take one, vectors and entities two.
 #[derive(Default)]
 pub(super) struct Args(Vec<u64>);
@@ -193,7 +201,7 @@ impl Args {
     pub(super) fn yes(self, v: bool) -> Self {
         self.slot(u64::from(v))
     }
-    fn vector(self, v: V) -> Self {
+    pub(super) fn vector(self, v: V) -> Self {
         self.slot(u64::from(v[0].to_bits()) | u64::from(v[1].to_bits()) << 32).slot(u64::from(v[2].to_bits()))
     }
     pub(super) fn entity(self, h: [u64; 2]) -> Self {

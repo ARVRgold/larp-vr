@@ -41,7 +41,9 @@ option!(SHOTGUN_PUMP, shotgun_pump, set_shotgun_pump, 1);
 option!(WEAPON_SYNC, weapon_sync, set_weapon_sync, 1, 1);
 /// How hard a shot throws the weapon in the hands: 0 not at all, 1 light, 2 medium, 3 strong.
 option!(WEAPON_RECOIL, weapon_recoil, set_weapon_recoil, 3);
-/// The red dot where the weapon points, and shots that start at the muzzle along the barrel.
+/// The red crosshair where the weapon points: 0 a dot alone, 1 four marks round it, 2 larger.
+option!(CROSSHAIR, crosshair, set_crosshair, 2, 1);
+/// Whether it is shown, and shots that start at the muzzle along the barrel.
 option!(AIM_DOT, aim_dot, set_aim_dot, 1, 1);
 option!(BARREL_SHOTS, barrel_shots, set_barrel_shots, 1);
 /// The player's body around the hands: 0 the old arms, 1 new arms, 2 new arms and body.
@@ -71,6 +73,18 @@ option!(HAND_GRAB, hand_grab, set_hand_grab, 1, 1);
 option!(HAND_DOORS, hand_doors, set_hand_doors, 1, 1);
 /// A grip closed on somebody holds them, with nothing in the hands. As above.
 option!(HAND_PEOPLE, hand_people, set_hand_people, 1, 1);
+/// The performance panel and the practice board are a layer of their own that keeps still before
+/// the eyes; 0: drawn into the title's picture.
+option!(HEAD_PANELS, head_panels, set_head_panels, 1, 1);
+/// The right controller points at the slots of the title's weapon wheel.
+option!(WHEEL_LASER, wheel_laser, set_wheel_laser, 1, 1);
+/// Getting into a vehicle, the way the player looks then becomes the vehicle's ahead.
+option!(VEHICLE_FORWARD, vehicle_forward, set_vehicle_forward, 1, 1);
+/// In a vehicle the hands follow the controllers, and hold the wheel from a grip that closes there; 0:
+/// they are on the wheel until the phone or a weapon is out. Only with [`one_job_per_hand`].
+option!(VEHICLE_HANDS, vehicle_hands, set_vehicle_hands, 1, 1);
+/// The left stick is gas and brake, too. Only with [`one_job_per_hand`].
+option!(STICK_DRIVES, stick_drives, set_stick_drives, 1, 1);
 /// Ladders are climbed with the hands, and food is eaten at the mouth. As above.
 option!(HAND_CLIMB, hand_climb, set_hand_climb, 1, 1);
 option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);
@@ -78,6 +92,8 @@ option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);
 option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
 /// How far the player is with the controls: 0 never told where to learn them, 1 told, 2 practised.
 option!(CONTROLS_LEARNED, controls_learned, set_controls_learned, 2);
+/// How often the player was told what the triggers do with a weapon at the wheel.
+option!(VEHICLE_HINT, vehicle_hint, set_vehicle_hint, 3);
 /// The phone in the hand: 0 as the title has it, 1 with the right stick as its D-pad, 2 also taken
 /// out with B.
 option!(PHONE_CONTROLS, phone_controls, set_phone_controls, 2);

@@ -198,6 +198,11 @@ impl KeroseneOverlayState {
         self.visible && self.width > 0 && self.height > 0
     }
 
+    /// A picture of our own to upload: BGRA, colours times alpha.
+    pub(super) fn hold(&mut self, width: u32, height: u32, bgra: Vec<u8>) {
+        (self.width, self.height, self.bgra) = (width, height, bgra);
+    }
+
     pub fn dims(&self) -> (u32, u32) {
         (self.width, self.height)
     }

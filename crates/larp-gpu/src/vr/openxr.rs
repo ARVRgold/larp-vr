@@ -1057,7 +1057,9 @@ pub struct OpenXrSession {
     /// Optional lazily-allocated BGRA8 swapchain used to display ViceHook/Kerosene in VR.
     quad: Option<EyeSwapchain>,
     quad_visible: bool,
-    quad_aspect: f32,
+    /// Where it hangs before the eyes and its size (m).
+    quad_at: [f32; 3],
+    quad_size: [f32; 2],
     /// Optional lazily-allocated RGBA8/BGRA8 swapchain for the 3D world-space gameplay HUD quad.
     hud_quad: Option<EyeSwapchain>,
     hud_quad_rt_state: bool,
@@ -1584,7 +1586,8 @@ impl OpenXrSession {
             eyes: [left, right],
             quad: None,
             quad_visible: false,
-            quad_aspect: 16.0 / 9.0,
+            quad_at: [0.0, 0.0, -1.35],
+            quad_size: [1.45, 0.82],
             hud_quad: None,
             hud_quad_rt_state: false,
             hud_quad_visible: false,
@@ -1997,9 +2000,15 @@ impl OpenXrSession {
     }
 
     pub fn set_quad_visible(&mut self, visible: bool, aspect: f32) {
-        self.quad_visible = visible;
-        if aspect.is_finite() && aspect > 0.2 && aspect < 5.0 {
-            self.quad_aspect = aspect;
+        let aspect = if aspect.is_finite() { aspect.max(0.5) } else { 16.0 / 9.0 };
+        self.hang_quad(visible, [0.0, 0.0, -1.35], [1.45, (1.45 / aspect).clamp(0.4, 1.45)]);
+    }
+
+    /// The same quad at another place before the eyes, its middle and size in metres.
+    pub fn hang_quad(&mut self, visible: bool, at: [f32; 3], size: [f32; 2]) {
+        self.quad_visible = visible && at.iter().all(|v| v.is_finite()) && size.iter().all(|v| (0.01..10.0).contains(v));
+        if self.quad_visible {
+            (self.quad_at, self.quad_size) = (at, size);
         }
     }
 
@@ -2237,8 +2246,7 @@ impl OpenXrSession {
             size: self.hud_quad_size,
         });
         let quad_layer = self.quad.as_ref().map(|q| {
-            let w = 1.45f32;
-            let h = (w / self.quad_aspect.max(0.5)).clamp(0.4, 1.45);
+            let ([x, y, z], [w, h]) = (self.quad_at, self.quad_size);
             XrCompositionLayerQuad {
                 ty: XR_TYPE_COMPOSITION_LAYER_QUAD,
                 next: ptr::null(),
@@ -2255,7 +2263,7 @@ impl OpenXrSession {
                 },
                 pose: XrPosef {
                     orientation: XrQuaternionf::IDENTITY,
-                    position: XrVector3f { x: 0.0, y: 0.0, z: -1.35 },
+                    position: XrVector3f { x, y, z },
                 },
                 size: XrExtent2Df { width: w, height: h },
             }

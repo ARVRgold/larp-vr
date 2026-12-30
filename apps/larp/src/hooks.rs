@@ -1597,6 +1597,10 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     let lookup = PROP_LOOKUP.load(Ordering::Acquire);
     if lookup != 0 && !(synced_live && larp_gpu::vr::synced_freeze_active()) {
         larp_hle::arm_ik::arsenal::tick();
+        larp_hle::arm_ik::aim::tick();
+        larp_hle::arm_ik::atwheel::tick();
+        #[cfg(feature = "lab")]
+        larp_hle::arm_ik::lab::tick();
         // SAFETY: the title's own lookup, checked when it was stored.
         larp_hle::arm_ik::grab::tick(unsafe { std::mem::transmute::<usize, extern "system" fn(u32) -> usize>(lookup) });
     }

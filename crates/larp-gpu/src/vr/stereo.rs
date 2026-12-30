@@ -653,7 +653,7 @@ impl StereoResources {
                 && (constants.flags & (F_HAS_UI | F_FOLLOW)) != 0
                 && constants.flags & (F_HANDS | F_RETICLE | F_AER | F_FLAT | F_HIDE_UI_CENTER) == F_AER
                 && depth.is_some();
-            if !aim && constants.flags & F_HANDS == 0 {
+            if !aim && constants.flags & (F_HANDS | F_RETICLE) == 0 {
                 constants.hand_l[1] = 0;
             }
             if aim && !self.aim_live { constants.hand_l[1] |= 8; }

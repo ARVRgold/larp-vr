@@ -41,6 +41,10 @@ pub use late_warp::{late_warp, set_late_warp};
 mod view_tilt;
 pub use view_tilt::{set_view_tilt, view_tilt, view_tilt_rad, view_tilt_size};
 mod comfort;
+mod crosshair;
+mod wheel_pointer;
+pub use wheel_pointer::wheel_pointed;
+pub use crosshair::{crosshair_choice, set_aim_distance, set_aim_line, set_crosshair_choice};
 mod weapon_calib;
 pub use weapon_calib::{note_weapon_in_hand, note_tool, note_gun, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
 mod center;
@@ -50,7 +54,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_climb, set_hand_climb, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
+pub use comfort::{crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_climb, set_hand_climb, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
 mod pd;
 mod holster;
 pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
@@ -370,33 +374,6 @@ pub fn attachment_axis() -> Option<[f32;3]> {
         .map(|(_,axis)|axis)
 }
 
-/// The muzzle from the view, along its right, forward and up, while shots start there.
-static MUZZLE_IN_VIEW: Mutex<Option<(std::time::Instant,[f32;3])>> = Mutex::new(None);
-pub fn set_muzzle_in_view(at:Option<[f32;3]>) {
-    *MUZZLE_IN_VIEW.lock().unwrap_or_else(|e|e.into_inner()) = at.map(|a|(std::time::Instant::now(),a));
-}
-fn muzzle_in_view() -> Option<[f32;3]> {
-    (*MUZZLE_IN_VIEW.lock().unwrap_or_else(|e|e.into_inner()))
-        .filter(|(at,_)|at.elapsed()<std::time::Duration::from_millis(160))
-        .map(|(_,a)|a)
-}
-
-/// Where a shot from `muzzle` along the direction `(tx, ty)` is seen from the view, at a usual
-/// distance: the barrel is beside the eye, so its line and the eye's part up close.
-fn seen_from_view(tx:f32, ty:f32, muzzle:Option<[f32;3]>) -> (f32,f32) {
-    const FAR:f32 = 15.0;
-    match muzzle {
-        Some([r,f,u]) if f.abs()<2.0 && r.abs()<2.0 && u.abs()<2.0 => ((r+tx*FAR)/(f+FAR),(u+ty*FAR)/(f+FAR)),
-        _ => (tx,ty),
-    }
-}
-
-#[test]
-fn the_dot_is_where_the_barrel_points_at_a_distance() {
-    assert_eq!(seen_from_view(0.1,-0.2,None),(0.1,-0.2));
-    let (x,y) = seen_from_view(0.,0.,Some([0.3,0.,-0.15]));
-    assert!((x-0.02).abs()<1e-6 && (y+0.01).abs()<1e-6);
-}
 
 fn look_target(axis:Option<[f32;3]>, raw:[f32;3]) -> Option<[f32;2]> {
     match axis {
@@ -437,6 +414,11 @@ fn display_requires_game_sample_and_keeps_idle_mask() {
     assert_eq!(marker_flags(true,false,false),0);
 }
 
+/// Where the title aims, in the camera last drawn: tangents to the right and up.
+pub fn aim_reticle() -> Option<(f32, f32)> {
+    AIM_RETICLE_ACTIVE.load(Ordering::Acquire).then(||
+        (AIM_RETICLE_TX_1E6.load(Ordering::Relaxed) as f32 * 1e-6, AIM_RETICLE_TY_1E6.load(Ordering::Relaxed) as f32 * 1e-6))
+}
 pub fn set_aim_reticle(pos: Option<(f32, f32)>) {
     match pos {
         Some((tx, ty)) if tx.is_finite() && ty.is_finite() => {
@@ -1570,6 +1552,7 @@ pub fn save_settings() {
          hand_fingers = {}\n\
          pistol_spin = {}\n\
          aim_dot = {}\n\
+         crosshair = {}\n\
          barrel_shots = {}\n\
          body_ik = {}\n\
          body_turn = {}\n\
@@ -1582,9 +1565,15 @@ pub fn save_settings() {
          hand_doors = {}\n\
          hand_people = {}\n\
          hand_climb = {}\n\
+         wheel_laser = {}\n\
+         vehicle_forward = {}\n\
+         vehicle_hands = {}\n\
+         stick_drives = {}\n\
+         head_panels = {}\n\
          hand_food = {}\n\
          laser_menu = {}\n\
          controls_learned = {}\n\
+         vehicle_hint = {}\n\
          phone_controls = {}\n\
          button_layout = {}\n\
          hand_steering = {}\n\
@@ -1674,6 +1663,7 @@ pub fn save_settings() {
         hand_fingers(),
         pistol_spin(),
         aim_dot(),
+        crosshair(),
         barrel_shots(),
         body_ik(),
         body_turn(),
@@ -1686,9 +1676,15 @@ pub fn save_settings() {
         hand_doors(),
         hand_people(),
         hand_climb(),
+        wheel_laser(),
+        vehicle_forward(),
+        vehicle_hands(),
+        stick_drives(),
+        head_panels(),
         hand_food(),
         laser_menu(),
         controls_learned(),
+        vehicle_hint(),
         phone_controls(),
         button_layout(),
         hand_steering(),
@@ -1837,6 +1833,7 @@ fn load_saved_settings() {
             "hand_fingers" => if let Ok(n) = val.parse::<u32>() { set_hand_fingers(n); loaded += 1; },
             "pistol_spin" => if let Ok(n) = val.parse::<u32>() { set_pistol_spin(n); loaded += 1; },
             "aim_dot" => if let Ok(n) = val.parse::<u32>() { set_aim_dot(n); loaded += 1; },
+            "crosshair" => if let Ok(n) = val.parse::<u32>() { set_crosshair(n); loaded += 1; },
             "barrel_shots" => if let Ok(n) = val.parse::<u32>() { set_barrel_shots(n); loaded += 1; },
             "body_ik" => if let Ok(n) = val.parse::<u32>() { set_body_ik(n); loaded += 1; },
             "weapon_seat" => if let Ok(n) = val.parse::<u32>() { set_weapon_seat(n); loaded += 1; },
@@ -1846,11 +1843,17 @@ fn load_saved_settings() {
             "hand_doors" => if let Ok(n) = val.parse::<u32>() { set_hand_doors(n); loaded += 1; },
             "hand_people" => if let Ok(n) = val.parse::<u32>() { set_hand_people(n); loaded += 1; },
             "hand_climb" => if let Ok(n) = val.parse::<u32>() { set_hand_climb(n); loaded += 1; },
+            "wheel_laser" => if let Ok(n) = val.parse::<u32>() { set_wheel_laser(n); loaded += 1; },
+            "vehicle_forward" => if let Ok(n) = val.parse::<u32>() { set_vehicle_forward(n); loaded += 1; },
+            "vehicle_hands" => if let Ok(n) = val.parse::<u32>() { set_vehicle_hands(n); loaded += 1; },
+            "stick_drives" => if let Ok(n) = val.parse::<u32>() { set_stick_drives(n); loaded += 1; },
+            "head_panels" => if let Ok(n) = val.parse::<u32>() { set_head_panels(n); loaded += 1; },
             "hand_food" => if let Ok(n) = val.parse::<u32>() { set_hand_food(n); loaded += 1; },
             "holsters" => if let Ok(n) = val.parse::<u32>() { set_holsters(n); loaded += 1; },
             "holster_places" => { holster::read_kept(val); loaded += 1; },
             "laser_menu" => if let Ok(n) = val.parse::<u32>() { set_laser_menu(n); loaded += 1; },
             "controls_learned" => if let Ok(n) = val.parse::<u32>() { set_controls_learned(n); loaded += 1; },
+            "vehicle_hint" => if let Ok(n) = val.parse::<u32>() { set_vehicle_hint(n); loaded += 1; },
             "phone_controls" => if let Ok(n) = val.parse::<u32>() { set_phone_controls(n); loaded += 1; },
             "button_layout" => if let Ok(n) = val.parse::<u32>() { set_button_layout(n); loaded += 1; },
             "cutscene_view" => if let Ok(n) = val.parse::<u32>() { set_cutscene_view(n); loaded += 1; },
@@ -4187,6 +4190,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let (mut stall_logged_ms, mut stalls_unlogged) = (0u64, 0u32);
     let mut follow = comfort::Follow::default();
     let hud_quad_enabled = parse_bool_env("LARP_VR_HUD_QUAD", true);
+    let mut wheel_pointer = wheel_pointer::WheelPointer::default();
     let mut hud_quad_failed = false;
     let mut last_hud_quad_key: Option<(u64, u32, u32, u32)> = None;
     let mut menu_anchor: Option<(u32, [f32; 3], f32, f32)> = None;
@@ -4232,6 +4236,10 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut warp_cache_hits: u64 = 0;
     let mut last_actions = None;
     let mut kerosene = kerosene_overlay::KeroseneOverlayState::default();
+    // Our own panels take the same quad while that menu is closed.
+    let mut sheet = crate::overlay::HeadSheet::default();
+    let mut sheet_pixels = kerosene_overlay::KeroseneOverlayState::default();
+    let (mut sheet_ready, mut sheet_failed) = (false, false);
 
     loop {
         if xr.exit_requested {
@@ -4396,8 +4404,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let hand = (holsters() != 0 && base_armed && cs.right_pos_valid && frame.position_valid)
                 .then(|| [cs.right_pos.x - raw_head_pos[0], cs.right_pos.y - raw_head_pos[1], cs.right_pos.z - raw_head_pos[2]]);
             r_amp = r_amp.max(reach.step(hand, head_q, now_ms));
-            let hand = cs.left_pos_valid.then_some([cs.left_pos.x, cs.left_pos.y, cs.left_pos.z]);
-            l_amp = l_amp.max(wheel.step(cs.active && cs.left_grip && !menu_open, hand, seat_q, now_ms));
+            let buzz = wheel.step([cs.left_grip, cs.right_grip].map(|grip| cs.active && grip && !menu_open), hands, seat_q, now_ms);
+            (l_amp, r_amp) = (l_amp.max(buzz[0]), r_amp.max(buzz[1]));
             if cs.active && !menu_open {
                 (l_amp, r_amp) = (l_amp.max(pulsing(0)), r_amp.max(pulsing(1)));
             }
@@ -5853,6 +5861,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             }
 
             let mut ui_scale = 1.0;
+            let mut wheel_quad = None;
             if hud_quad_ready {
                 let (quad_pose, quad_w, quad_h, _) = hud_quad_pose_and_size(
                     head_pos,
@@ -5862,6 +5871,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     ui_aspect.unwrap_or(16.0 / 9.0),
                 );
                 xr.set_hud_quad(true, quad_pose, quad_w, quad_h);
+                wheel_quad = Some((quad_pose, quad_w, quad_h));
                 HUD_QUAD_ACTIVE.store(true, Ordering::Release);
                 if native_selected() && cover::veiled() {
                     flags |= stereo::F_VEIL;
@@ -5954,7 +5964,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 (AIM_RETICLE_TX_1E6.load(Ordering::Relaxed) as f32 * 1e-6,
                  AIM_RETICLE_TY_1E6.load(Ordering::Relaxed) as f32 * 1e-6)
             };
-            let (reticle_tx,reticle_ty) = seen_from_view(reticle_tx,reticle_ty,muzzle_in_view());
+            let (reticle_tx, reticle_ty, reticle_depth) = crosshair::place((reticle_tx, reticle_ty));
             // The controller feedback loop uses the level camera. Rotate
             // only its display marker into the rendered eye basis.
             let (reticle_tx, reticle_ty) = if use_aer && flags & F_RETICLE != 0 {
@@ -6050,6 +6060,22 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 hand_r = [pack_f16x2(hand[0], hand[1]), pack_f16x2(hand[2], spot[0]), pack_f16x2(spot[1], spot[2])];
                 hand_l = [pack_f16x2(spot[0], spot[1]), pack_f16x2(spot[2], 0.0)];
                 flags |= F_HANDS;
+            }
+            // And the one on the weapon wheel.
+            let points = head_on && !overlay_open && wheel_laser() != 0 && radial_wheel_open()
+                && cs.active && cs.right_aim_valid && cs.right_pos_valid && frame.orientation_valid;
+            let hand = [cs.right_pos.x, cs.right_pos.y, cs.right_pos.z];
+            if let Some(spot) = wheel_pointer.step(hand, cs.right_aim_quat, wheel_quad.filter(|_| points)) {
+                let [a, b] = [0, 1].map(|i| frame.views[i].pose.position);
+                let eyes = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5];
+                let head = if late_guides.is_some() { head_q } else { atw_render_q };
+                let [hand, spot] = [hand, spot].map(|p| wheel_pointer::in_head(p, eyes, head));
+                hand_r = [pack_f16x2(hand[0], hand[1]), pack_f16x2(hand[2], spot[0]), pack_f16x2(spot[1], spot[2])];
+                hand_l = [pack_f16x2(spot[0], spot[1]), pack_f16x2(spot[2], 0.0)];
+                flags |= F_HANDS;
+            }
+            if flags & F_RETICLE != 0 {
+                hand_l[1] = hand_l[1] & 0xffff | f16_bits(crosshair::packed(reticle_depth)) << 16;
             }
             // Suppress sub-0.17 deg IMU roll jitter on repeated game frames so `StereoResources`
             // hits its cached eye textures and skips redundant 72/90Hz `CS_Splat` + `CS_Warp`!
@@ -6149,6 +6175,37 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             } else {
                 xr.set_quad_visible(false, 1.0);
             }
+            let mut sheet_upload = None;
+            if kerosene.visible() || !head_on || overlay_open || sheet_failed || head_panels() == 0 {
+                // Another picture may have been on the quad since.
+                (sheet, sheet_ready) = (crate::overlay::HeadSheet::default(), false);
+            } else {
+                use crate::overlay::SheetNow;
+                match sheet.step((src_w, src_h), format) {
+                    SheetNow::Empty => sheet_ready = false,
+                    SheetNow::Same => {}
+                    SheetNow::New(pixels) => {
+                        let [_, _, w, h] = sheet.at;
+                        sheet_pixels.hold(w, h, pixels);
+                        match xr.acquire_quad_image(w, h) {
+                            Ok(image) => sheet_upload = Some(image),
+                            Err(e) => {
+                                (sheet_failed, sheet_ready) = (true, false);
+                                vr_log(&format!("vr: panels stay in the picture: {e}"));
+                            }
+                        }
+                    }
+                }
+            }
+            if sheet_ready || sheet_upload.is_some() {
+                // As large as in the title's picture, and as far off its middle.
+                const FAR: f32 = 1.6;
+                let [x, y, w, h] = sheet.at.map(|v| v as f32);
+                let (a, b) = (2.0 * tw * FAR / src_w.max(1) as f32, 2.0 * th * FAR / src_h.max(1) as f32);
+                let middle = [(x + w * 0.5 - src_w as f32 * 0.5) * a, (src_h as f32 * 0.5 - y - h * 0.5) * b, -FAR];
+                xr.hang_quad(true, middle, [w * a, h * b]);
+            }
+            crate::overlay::sheet_shows(sheet_ready);
 
             stages.mark("menu_capture");
             let xr_eye_l = &xr.eyes[0].images[frame.image_indices[0] as usize];
@@ -6466,6 +6523,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 {
                     vr_log(&format!("vr: Kerosene overlay upload failed: {e}"));
                 }
+                if let Some((ref q_tex, q_fmt)) = sheet_upload {
+                    sheet_pixels.upload_to(&device, &list, q_tex, q_fmt)?;
+                }
                 unsafe { list.Close().map_err(|e| format!("list close: {e}"))? };
                 Ok(hit)
             })();
@@ -6499,6 +6559,14 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             if kerosene_upload.is_some() {
                 xr.release_quad_image();
                 if rec.is_err() { xr.set_quad_visible(false, 1.0); }
+            }
+            if sheet_upload.is_some() {
+                xr.release_quad_image();
+                sheet_ready = rec.is_ok();
+                if !sheet_ready {
+                    xr.set_quad_visible(false, 1.0);
+                    sheet = crate::overlay::HeadSheet::default();
+                }
             }
             stages.mark("framegen_warp");
 

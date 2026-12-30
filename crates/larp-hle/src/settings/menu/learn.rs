@@ -93,6 +93,7 @@ pub(super) fn button(key: &str) -> Option<String> {
         "AircraftPitchForward" => "Left stick up",
         "AircraftPitchBack" => "Left stick down",
         "QuickThrow" | "Dive" if by_hand => "Left grip",
+        "VehicleAim" if by_hand && vr::vehicle_hands() != 0 => "Right trigger, weapon in hand",
         "VehicleAim" if by_hand => "Right grip + right trigger",
         "QuickThrow" | "Dive" | "VehicleAim" => "Right grip",
         "RightStickMouse" => "Right stick",
@@ -233,9 +234,10 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
     } else {
         vec![
             key("Left grip + left stick up", "Phone", LEFT_HAND, "Hold the left grip and push the left stick up. The phone comes out in your left hand."),
-            key("Left grip + left stick", "Move on the phone", LEFT_HAND, "While the phone is out: keep the left grip held, and each push goes to the next app. Without the grip you walk."),
-            key("X, Y", "Phone: select, back", pad::X | pad::Y, "While the phone is out: X opens what is marked. Y goes back, and at the end puts the phone away."),
-            key("A, B", "Phone: more in an app", pad::A | pad::B, "While the phone is out: what else an app offers, such as Reminders. A is the first, B the second."),
+            key("Left grip + left stick", "Move on the phone", LEFT_HAND, "While the phone is out: keep the left grip held, and each push goes to the next app. Without the grip you walk or drive."),
+            key("Left grip + stick click, or A", "Phone: select", pad::LEFT_GRIP | pad::LEFT_CLICK | pad::A, "While the phone is out: keep the left grip held and press the left stick in to open what is marked. A does the same."),
+            key("Y or B", "Phone: back", pad::Y | pad::B, "While the phone is out: goes back, and at the end puts the phone away."),
+            key("X", "Phone: more in an app", pad::X, "While the phone is out: what else an app offers, such as Reminders."),
         ]
     };
     phone.extend([
@@ -253,7 +255,7 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
     weapons.extend(holster());
     weapons.extend([
         key("Right grip", "Draw, put away, pick up", pad::RIGHT_GRIP, "A short squeeze draws your weapon, puts it away, or picks up what lies in front of you."),
-        key("Hold right grip + right stick", "Weapon wheel", pad::RIGHT_GRIP | pad::RIGHT_STICK, "Hold the right grip, choose with the right stick and let go. The left grip changes between weapons and items. B drops what you chose!"),
+        key("Hold right grip + right stick", "Weapon wheel", pad::RIGHT_GRIP | pad::RIGHT_STICK, "Hold the right grip, point at a weapon or push the right stick to it, and let go. The left grip changes between weapons and items. B drops what you chose!"),
         key("Hold left trigger", "Aim", pad::LEFT_TRIGGER, "Hold it and point your right hand. With binoculars it looks through them."),
         key("Right trigger", "Shoot", pad::RIGHT_TRIGGER, "Shoots at where the weapon points."),
         if vr::manual_reload() != 0 {
@@ -268,15 +270,34 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
     if vr::pistol_spin() != 0 {
         weapons.push(key("Flick your wrist", "Spin your pistol", pad::RIGHT_GRIP | pad::RIGHT_TRIGGER, "With a pistol in your hand, flick your wrist up or down: it comes loose and spins on your finger. Keep it going with your wrist. The grip or the trigger catches it."));
     }
+    let (own, stick) = (vr::vehicle_hands() != 0, vr::stick_drives() != 0);
     let mut wheel = vec![
-        key("Right trigger", "Drive", pad::RIGHT_TRIGGER, "The further you pull it, the faster you go."),
-        key("Left trigger", "Brake, reverse", pad::LEFT_TRIGGER, "Brakes, and drives backwards once you stand still."),
-        key("Left stick", "Steer", pad::LEFT_STICK, "Steers to the left and right."),
-        key("Hold right grip + right stick", "Weapon wheel, driving", pad::RIGHT_GRIP | pad::RIGHT_STICK, "Hold the right grip for a moment, choose with the right stick and let go. A short squeeze draws the weapon or puts it away."),
-        key("Hold right grip + right trigger", "Shoot, driving", pad::RIGHT_GRIP | pad::RIGHT_TRIGGER, "The weapon is in your right hand and shoots where it points. Hold the right grip, let go of the trigger and pull it: each pull shoots. The vehicle keeps its speed until you brake or let go of the grip."),
+        if stick {
+            key("Left stick", "Drive, brake, steer", pad::LEFT_STICK, "Forward drives, back brakes and reverses, to the sides steers. It always does, also with a weapon in your hand.")
+        } else {
+            key("Left stick", "Steer", pad::LEFT_STICK, "Steers to the left and right.")
+        },
+        key("Right trigger", "Drive", pad::RIGHT_TRIGGER, if own { "The further you pull it, the faster you go. With a weapon in your hand it shoots instead." } else { "The further you pull it, the faster you go." }),
+        key("Left trigger", "Brake, reverse", pad::LEFT_TRIGGER, if own { "Brakes, and drives backwards once you stand still. With a weapon in your hand it aims instead, and binoculars look through it." } else { "Brakes, and drives backwards once you stand still." }),
     ];
     if vr::hand_steering() != 0 {
-        wheel.push(key("Hold left grip, move your hand", "Steer by hand", pad::LEFT_GRIP, "Forward or up steers right, back or down steers left. Let go of the grip to drive straight."));
+        wheel.push(if own {
+            key("Grip at the steering wheel", "Steer by hand", BOTH, "Reach for the wheel and close either grip there: your hand holds it. The left hand steers right when it goes forward or up, and left when it goes back or down. The right hand does the opposite. Open it to let go.")
+        } else {
+            key("Hold left grip, move your hand", "Steer by hand", pad::LEFT_GRIP, "Forward or up steers right, back or down steers left. Let go of the grip to drive straight.")
+        });
+    }
+    if own {
+        wheel.extend([
+            key("Squeeze right grip briefly", "Draw, put away, driving", pad::RIGHT_GRIP, "A short squeeze takes your weapon in the right hand or puts it away, also with the hand at the steering wheel."),
+            key("Hold right grip + right stick", "Weapon wheel, driving", pad::RIGHT_GRIP | pad::RIGHT_STICK, "With the hand away from the steering wheel: hold the right grip for a moment, point at a weapon or push the right stick to it, and let go."),
+            key("Right trigger, weapon in hand", "Shoot, driving", pad::RIGHT_TRIGGER, "Shoots where the weapon points. The left stick drives meanwhile. A trigger that you still hold from driving stays the gas until you let go of it."),
+        ]);
+    } else {
+        wheel.extend([
+            key("Hold right grip + right stick", "Weapon wheel, driving", pad::RIGHT_GRIP | pad::RIGHT_STICK, "Hold the right grip for a moment, choose with the right stick and let go. A short squeeze draws the weapon or puts it away."),
+            key("Hold right grip + right trigger", "Shoot, driving", pad::RIGHT_GRIP | pad::RIGHT_TRIGGER, "The weapon is in your right hand and shoots where it points. Hold the right grip, let go of the trigger and pull it: each pull shoots. The vehicle keeps its speed until you brake or let go of the grip."),
+        ]);
     }
     wheel.extend([
         key("A", "Handbrake", pad::A, "For tight turns."),
@@ -286,7 +307,7 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         key("Left grip + left stick up", "Phone, driving", LEFT_HAND, if phone_on_b() {
             "The phone comes out in your right hand. The right stick moves on it, A selects and B puts it away."
         } else {
-            "The phone comes out in your left hand. Keep the grip held to move on it with the stick. X selects and Y puts it away."
+            "With the hand away from the steering wheel. Keep the grip held: the stick moves on the phone and a click of it selects. Y or B puts it away. Without the grip the stick drives."
         }),
         key("Right stick click", "Look behind", pad::RIGHT_CLICK, "Shows what is behind the vehicle."),
         key("Y", "Get out", pad::Y, "Stops and gets out."),
@@ -353,7 +374,7 @@ pub(super) fn lines(s: &State) -> Vec<Line> {
     };
     let own = if vr::one_job_per_hand() {
         vec![
-            Big { item: Item::Vr(VrRow::HandSteering), name: "Steering by hand", about: ["Hold the left grip in a car and move your hand.", "Less: calmer. More: a small move is enough."] },
+            Big { item: Item::Vr(VrRow::HandSteering), name: "Steering by hand", about: ["Hold the steering wheel with a grip and move it.", "Less: calmer. More: a small move is enough."] },
             Big { item: Item::Vr(VrRow::PhoneHand), name: "Phone", about: ["Left hand: left grip + left stick up.", "Right hand: B, and the right stick moves on it."] },
         ]
     } else {
@@ -429,6 +450,9 @@ struct Now {
     menu: bool,
     /// A hand has a thing it picked up.
     holds: bool,
+    /// A hand is on the steering wheel, and a weapon is out there.
+    steers: bool,
+    gun: bool,
 }
 
 impl Now {
@@ -444,6 +468,8 @@ impl Now {
             wheel: vr::radial_wheel_open(),
             menu,
             holds: (0..2).any(crate::arm_ik::grab::holds),
+            steers: crate::arm_ik::atwheel::holds(),
+            gun: crate::arm_ik::weapon_out_in_vehicle(),
         }
     }
 
@@ -521,16 +547,17 @@ fn steps() -> Vec<Step> {
         all.push(step("B", "Puts the phone away.", pad::B, 400, |n| n.play && !n.phone));
     } else if by_hand {
         all.extend([
-            after(FOOT, step("Left grip + left stick up", "Takes out the phone, in your left hand.", LEFT_HAND, 0, |n| n.phone)),
-            after((|n| n.phone, "Take out the phone: left grip + left stick up"), step("Left grip + left stick", "Moves on the phone while the grip is held. X opens an app.", LEFT_HAND | pad::X, 300, |n| n.phone && n.dpad())),
-            step("Y", "Goes back, and at the end puts the phone away.", pad::Y, 400, |n| n.play && !n.phone),
+            after(FOOT, step("Hold left grip + left stick", "While you hold it, the stick is the D-pad. Push it down: your task and the small map.", LEFT_HAND, 0, Now::dpad)),
+            after(FOOT, step("Hold left grip + left stick up", "The phone comes out in your left hand.", LEFT_HAND, 0, |n| n.phone)),
+            after((|n| n.phone, "Take out the phone: left grip + left stick up"), step("Left grip + left stick", "Moves on the phone while the grip is held. Press the stick in to open an app.", LEFT_HAND | pad::LEFT_CLICK, 300, |n| n.phone && n.dpad())),
+            step("Y or B", "Goes back. Press it until the phone is gone: that puts it away.", pad::Y | pad::B, 400, |n| n.play && !n.phone),
         ]);
     }
     if by_hand {
-        all.extend([
-            after(if vr::manual_reload() != 0 || phone_on_b() { EMPTY } else { FOOT }, step("B twice, quickly", "Opens the map. B closes it again.", pad::B, 0, |n| n.map)),
-            after(FOOT, step("Left grip + left stick", "The D-pad. Down: your task and the small map. Right: partner. Left: radio.", LEFT_HAND, 0, Now::dpad)),
-        ]);
+        all.push(after(if vr::manual_reload() != 0 || phone_on_b() { EMPTY } else { FOOT }, step("B twice, quickly", "Opens the map. B closes it again.", pad::B, 0, |n| n.map)));
+        if phone_on_b() {
+            all.push(after(FOOT, step("Hold left grip + left stick", "While you hold it, the stick is the D-pad. Push it down: your task and the small map.", LEFT_HAND, 0, Now::dpad)));
+        }
     } else if phone_on_b() {
         all.push(after(EMPTY, step("B twice, quickly", "Opens the map. B closes it again.", pad::B, 0, |n| n.map)));
     } else {
@@ -542,7 +569,12 @@ fn steps() -> Vec<Step> {
     }
     let (wheel, wheel_lit) = if by_hand { ("Hold right grip + right stick", pad::RIGHT_GRIP) } else { ("Hold left grip + right stick", pad::LEFT_GRIP) };
     all.extend([
-        after(FOOT, step(wheel, "The weapon wheel: push the stick to a weapon and let go of the grip.", wheel_lit | pad::RIGHT_STICK, 0, |n| n.wheel && n.stick())),
+        after(FOOT, if vr::wheel_laser() != 0 {
+            step(if by_hand { "Hold right grip and point" } else { "Hold left grip and point" }, "The weapon wheel: point your right hand at a weapon and let go of the grip. The right stick works too.", wheel_lit, 0,
+                |n| n.wheel && (n.stick() || vr::wheel_pointed().is_some()))
+        } else {
+            step(wheel, "The weapon wheel: push the stick to a weapon and let go of the grip.", wheel_lit | pad::RIGHT_STICK, 0, |n| n.wheel && n.stick())
+        }),
         after(ARMED, step("Hold left trigger", "Aims: point your right hand at something.", pad::LEFT_TRIGGER, 900, |n| n.armed && n.pad.left_trigger > 0.6)),
         after(ARMED, step("Right trigger", "Shoots. Point at the ground: people call the police.", pad::RIGHT_TRIGGER, 0, |n| n.armed && n.pad.right_trigger > 0.6)),
     ]);
@@ -571,7 +603,9 @@ fn steps() -> Vec<Step> {
     } else {
         all.push(after(ARMED, step("X", "Reloads.", pad::X, 0, |n| n.armed && n.pad.x && !n.both())));
     }
-    let (how, away) = if vr::holsters() != 0 {
+    let (how, away) = if vr::holsters() == 2 {
+        (("Right grip at your body", pad::RIGHT_GRIP), "Pistols at the hips, long guns behind the shoulders, the rest at the chest. Squeeze where it buzzes.")
+    } else if vr::holsters() != 0 {
         (("Right grip at your hip", pad::RIGHT_GRIP), "Reach to your right hip. When it buzzes, squeeze: the weapon goes there.")
     } else if by_hand {
         (("Right grip", pad::RIGHT_GRIP), "A short squeeze puts the weapon away.")
@@ -585,13 +619,30 @@ fn steps() -> Vec<Step> {
     all.extend([
         after(FOOT, step(how.0, "The same again takes it out.", how.1, 300, |n| n.armed)),
         after(FOOT, step("Y", "Stand next to a car and press it to get in.", pad::Y, 0, |n| n.play && !n.foot)),
-        after(SEATED, step("Right trigger", "Drives. The left stick steers.", pad::RIGHT_TRIGGER | pad::LEFT_STICK, 1200, |n| !n.foot && n.pad.right_trigger > 0.3)),
-        after(SEATED, step("Left trigger", "Brakes, and drives backwards.", pad::LEFT_TRIGGER, 300, |n| !n.foot && n.pad.left_trigger > 0.5)),
     ]);
-    if by_hand && vr::hand_steering() != 0 {
+    let own = by_hand && vr::vehicle_hands() != 0;
+    all.extend(if by_hand && vr::stick_drives() != 0 {
+        [
+            after(SEATED, step("Left stick", "Forward drives, back brakes and reverses, to the sides steers.", pad::LEFT_STICK, 1200, |n| !n.foot && n.pad.left_y > 0.4)),
+            after(SEATED, step("Right or left trigger", "Drives and brakes, too, while no weapon is in your hand.", pad::RIGHT_TRIGGER | pad::LEFT_TRIGGER, 300, |n| !n.foot && n.pad.left_trigger.max(n.pad.right_trigger) > 0.3)),
+        ]
+    } else {
+        [
+            after(SEATED, step("Right trigger", "Drives. The left stick steers.", pad::RIGHT_TRIGGER | pad::LEFT_STICK, 1200, |n| !n.foot && n.pad.right_trigger > 0.3)),
+            after(SEATED, step("Left trigger", "Brakes, and drives backwards.", pad::LEFT_TRIGGER, 300, |n| !n.foot && n.pad.left_trigger > 0.5)),
+        ]
+    });
+    if own && vr::hand_steering() != 0 {
+        all.push(after(SEATED, step("Grip at the steering wheel", "Reach for it and close a grip: your hand holds it. Left hand up steers right, down left.", BOTH, 1500, |n| !n.foot && n.steers)));
+    } else if by_hand && vr::hand_steering() != 0 {
         all.push(after(SEATED, step("Hold left grip, move your hand", "Forward or up steers right, back or down steers left. Let go: straight on.", pad::LEFT_GRIP, 1500, |n| !n.foot && n.pad.left_grip && !n.pad.right_grip)));
     }
-    if by_hand {
+    if own {
+        all.extend([
+            after(SEATED, step("Squeeze right grip briefly", "That draws your weapon. Now the right trigger shoots, and the left stick drives.", pad::RIGHT_GRIP, 700, |n| !n.foot && n.gun)),
+            after(SEATED, step("Squeeze right grip briefly", "The same again puts it away. Held, it is the weapon wheel.", pad::RIGHT_GRIP, 700, |n| !n.foot && !n.gun)),
+        ]);
+    } else if by_hand {
         all.push(after(SEATED, step("Hold right grip + right stick", "The weapon wheel. Hold the grip and pull the trigger to shoot; the car keeps its speed.", pad::RIGHT_GRIP | pad::RIGHT_STICK | pad::RIGHT_TRIGGER, 0, |n| !n.foot && n.wheel)));
     }
     all.extend([
@@ -678,7 +729,7 @@ impl Practice {
 
 const BOARD: u16 = 64;
 /// Its top, in hundredths of the view's height: below what is ahead, where the eyes rest.
-const BOARD_AT: u32 = 44;
+const BOARD_AT: u32 = 36;
 
 fn board(title: Vec<super::Span>, lit: u32, lines: Vec<super::Span>, foot: &'static str) -> Panel {
     // The empty line keeps the tops of the controllers clear of the title.
@@ -692,6 +743,8 @@ pub(super) struct Lesson {
     pub(super) practice: Option<Practice>,
     /// Since when a new player could be told where to learn the controls, and told them.
     new: Option<Instant>,
+    /// Since when a weapon is out at the wheel, and when it was last seen.
+    armed: Option<(Instant, Instant)>,
     /// What stands over the view: the step, whether it is done, and what comes before it.
     drawn: Option<(usize, bool, Option<&'static str>)>,
     next: Option<Instant>,
@@ -700,6 +753,11 @@ pub(super) struct Lesson {
 /// In play for this long before a new player is told, and told for this long.
 const SETTLE: Duration = Duration::from_secs(8);
 const TELL: Duration = Duration::from_secs(30);
+/// How often it is told what the triggers do with a weapon at the wheel, and for how long.
+const HINTS: u32 = 3;
+const HINT: Duration = Duration::from_secs(5);
+/// A weapon is put away when it was not seen for this long: a long frame is no reason to tell again.
+const AWAY: Duration = Duration::from_secs(2);
 const EVERY: Duration = Duration::from_millis(25);
 
 /// Both grips and B are for the practice now, not for the title.
@@ -712,7 +770,8 @@ pub(crate) fn practising() -> bool {
 /// Follows the practice and draws it when it changed.
 pub(super) fn poll(s: &mut State, now: Instant) {
     PRACTISING.store(s.menu.lesson.practice.is_some(), Ordering::Relaxed);
-    let idle = s.menu.lesson.practice.is_none() && s.menu.lesson.drawn.is_none() && vr::controls_learned() != 0;
+    let hint = vr::vehicle_hint() < HINTS && vr::in_vehicle();
+    let idle = s.menu.lesson.practice.is_none() && s.menu.lesson.drawn.is_none() && vr::controls_learned() != 0 && !hint;
     if idle || !vr::active() || s.menu.lesson.next.is_some_and(|at| now < at) {
         return;
     }
@@ -738,7 +797,7 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
                 s.menu.note = Some("That was the last step. Here you can look up every button.".to_owned());
                 super::show(s);
             }
-        } else if n.play && !n.menu && n.pad.active {
+        } else if n.play && !n.menu && n.pad.active && !vr::radial_wheel_open() {
             let blocked = practice.blocked(n);
             want = Some((practice.at, practice.done.is_some(), blocked));
             panel = (want != lesson.drawn).then(|| practice.panel(blocked));
@@ -760,6 +819,23 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
                 panel = (want != lesson.drawn).then(welcome);
             }
         }
+    } else if vr::vehicle_hint() < HINTS {
+        // The first times a weapon is out at the wheel.
+        let armed = n.gun && n.play && !n.menu && n.pad.active && crate::arm_ik::atwheel::on() && vr::in_vehicle();
+        let past = |t| now.saturating_duration_since(t);
+        lesson.armed = lesson.armed.filter(|(_, seen)| armed || past(*seen) < AWAY);
+        if armed {
+            lesson.armed.get_or_insert((now, now)).1 = now;
+        }
+        if let Some((since, seen)) = lesson.armed {
+            if past(since) < HINT {
+                want = (!n.menu && past(seen) < AWAY / 4).then_some((usize::MAX - 1, false, None));
+                panel = (want.is_some() && want != lesson.drawn).then(armed_at_the_wheel);
+            } else if lesson.drawn.is_some() {
+                vr::set_vehicle_hint(vr::vehicle_hint() + 1);
+                vr::save_settings();
+            }
+        }
     }
     let lesson = &mut s.menu.lesson;
     if let Some(panel) = panel {
@@ -768,6 +844,16 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
         overlay::hide_in_view();
     }
     lesson.drawn = want;
+}
+
+fn armed_at_the_wheel() -> Panel {
+    let (lit, drives) = if vr::stick_drives() != 0 {
+        (pad::LEFT_STICK, "The left stick drives and brakes.")
+    } else {
+        (pad::RIGHT_GRIP, "Put it away to drive on: a short squeeze.")
+    };
+    let lines = vec![span(1, "Right trigger", Tone::Heading), span(1, "shoots now.", Tone::Text), span(1, drives, Tone::Text)];
+    board(vec![span(1, "Weapon in hand", Tone::Heading)], pad::RIGHT_TRIGGER | lit, lines, "A short squeeze of the right grip puts it away.")
 }
 
 fn welcome() -> Panel {
@@ -786,6 +872,8 @@ mod tests {
 
     fn every_way(mut check: impl FnMut()) {
         for way in 0..6 * 3 * 2 * 2 * 2 * 2 * 4 * 2 {
+            vr::set_vehicle_hands(way / 2 % 2);
+            vr::set_stick_drives(way / 8 % 2);
             vr::set_dpad_mod_mode(way % 6);
             vr::set_phone_controls(way / 6 % 3);
             vr::set_holsters(way / 18 % 2 * (1 + way / 72 % 2));
@@ -823,6 +911,7 @@ mod tests {
         practice.done = Some(Instant::now());
         start::tests::draw_panel(&practice.panel(None), "practice-done");
         start::tests::draw_panel(&welcome(), "welcome");
+        start::tests::draw_panel(&armed_at_the_wheel(), "armed");
     }
 
     #[test]
@@ -886,8 +975,11 @@ mod tests {
             assert_eq!([has("Crouches"), has("Talks"), has("Hits"), has("Recenters")], [1; 4]);
             assert_eq!(has("Opens the map") + has("Opens the game's menu"), 1);
             assert_eq!([has("Drops the magazine"), has("Takes a new magazine"), has("Only when the gun was empty")], [vr::manual_reload() as usize; 3]);
-            assert_eq!(has("Forward or up steers right"), usize::from(by_hand && by_steering));
-            assert_eq!((has("Takes out the phone"), has("Tap it to take out the phone")), (usize::from(by_hand && !phone_on_b()), usize::from(phone_on_b())));
+            let own = vr::vehicle_hands() != 0;
+            assert_eq!((has("Forward or up steers right"), has("Reach for it and close a grip")), (usize::from(by_hand && by_steering && !own), usize::from(by_hand && by_steering && own)));
+            assert_eq!((has("That draws your weapon"), has("The same again puts it away")), (usize::from(by_hand && own), usize::from(by_hand && own)));
+            assert_eq!(has("Forward drives"), usize::from(by_hand && vr::stick_drives() != 0));
+            assert_eq!((has("The phone comes out"), has("Tap it to take out the phone")), (usize::from(by_hand && !phone_on_b()), usize::from(phone_on_b())));
         });
     }
 

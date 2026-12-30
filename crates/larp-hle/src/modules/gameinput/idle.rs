@@ -10,11 +10,12 @@ const PUSH: f32 = 0.5;
 
 pub(super) struct Awake {
     since: Option<Instant>,
+    tapped: Option<Instant>,
 }
 
 impl Awake {
     pub(super) const fn new() -> Self {
-        Self { since: None }
+        Self { since: None, tapped: None }
     }
 
     /// Taps the stick when nothing else has been pressed for a while. `play`: the title is in play
@@ -23,14 +24,16 @@ impl Awake {
         let still = *pad == PadState::default();
         let since = *self.since.get_or_insert(now);
         if !play || !still {
-            self.since = Some(now);
+            (self.since, self.tapped) = (Some(now), None);
             return;
         }
-        let idle = now.saturating_duration_since(since);
-        if idle >= EVERY + TAP {
-            self.since = Some(now);
-        } else if idle >= EVERY {
-            pad.right_y = PUSH;
+        // From the first time the title asks: a long frame just then must not swallow the tap.
+        if now.saturating_duration_since(since) >= EVERY {
+            if now.saturating_duration_since(*self.tapped.get_or_insert(now)) < TAP {
+                pad.right_y = PUSH;
+            } else {
+                (self.since, self.tapped) = (Some(now), None);
+            }
         }
     }
 }
@@ -48,4 +51,6 @@ fn a_tap_follows_only_a_long_rest() {
     // Counted from the last button, and not in the title's menus.
     assert_eq!([at(39_000, 1, true), at(41_000, 0, true), at(59_010, 0, true)], [0.0, 0.0, PUSH]);
     assert_eq!([at(59_030, 0, false), at(79_000, 0, true), at(79_040, 0, true)], [0.0, 0.0, PUSH]);
+    // A long frame in between: still a tap.
+    assert_eq!([at(79_200, 0, true), at(99_700, 0, true), at(99_720, 0, true), at(99_780, 0, true)], [0.0, PUSH, PUSH, 0.0]);
 }

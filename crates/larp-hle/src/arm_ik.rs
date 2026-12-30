@@ -36,8 +36,17 @@ mod food;
 mod fingers;
 #[path = "spin.rs"]
 pub mod spin;
+#[path = "aim.rs"]
+pub mod aim;
 #[path = "arsenal.rs"]
 pub mod arsenal;
+#[path = "atwheel.rs"]
+pub mod atwheel;
+#[path = "helm.rs"]
+mod helm;
+#[cfg(feature = "lab")]
+#[path = "lab.rs"]
+pub mod lab;
 #[path = "mirrors.rs"]
 pub mod mirrors;
 use facing::{Facing, Follow};
@@ -56,7 +65,7 @@ pub fn enable_for_title(base: usize) {
     BASE.store(base, Release);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Target {
     wrist: V,
     rotation: Q,
@@ -113,7 +122,7 @@ fn convert(camera: Matrix, player: Matrix, grip: GripSample) -> Option<Target> {
 
 // Copy only simple numeric types from our own mapped title. A stale player
 // during a scene transition should skip this frame, not fault the camera.
-fn read<T: Copy + Default>(at: usize) -> Option<T> {
+pub(crate) fn read<T: Copy + Default>(at: usize) -> Option<T> {
     use windows_sys::Win32::System::{
         Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess,
     };
@@ -172,6 +181,8 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     }
     let body = read::<Matrix>(player.checked_add(0x40)?)?;
     let mut targets = hands.map(|h| h.and_then(|g| convert(cam, body, g)));
+    let seen = targets.iter().any(Option::is_some);
+    atwheel::hands(&mut targets, player, body_size(player), body);
     let stance = basis(body).map(|axes| Stance { axes });
     let carried = (*HOLD.lock().unwrap_or_else(|e| e.into_inner())).filter(|c| c.still(player));
     let axes = basis(body);
@@ -193,7 +204,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     if let Some(c) = &carried {
         gunplay::recoil(&mut targets, c.hold.turn, supported);
     }
-    gunplay::note_muzzle(player, carried.as_ref(), targets[1], body, cam);
+    gunplay::note_muzzle(player, carried.as_ref(), targets[1], body, cam, moved);
     // The aim follows the weapon in the hand also while the title does not draw it.
     if let Some((c, right)) = carried.zip(targets[1]).filter(|(c, _)| c.drawn.elapsed() > Duration::from_millis(60)) {
         let muzzle = qrot(right.rotation, qrot(c.hold.turn, [1.0, 0.0, 0.0]));
@@ -217,7 +228,8 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         let by = Follow::step(&mut follow, player, posture.yaw, limit, Instant::now());
         to_body(moved).map_or(Facing::NONE, |moved| Facing { by, about: sub(head, moved) })
     });
-    targets.iter().any(Option::is_some).then_some(Frame {
+    // Also with both hands on the wheel.
+    seen.then_some(Frame {
         player,
         instance,
         facing,
@@ -1741,6 +1753,9 @@ fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[
             hands[side.unwrap_or(usize::from(shoulder.is_some_and(|b| b[4] > 0.0)))] = arm.joints[2];
         }
         let index = |i: usize| indices.get(i).and_then(|&v| usize::try_from(v).ok());
+        if skinned && vr::in_vehicle() {
+            atwheel::note(frame.player, hands.map(|joint| live(joint).map(|(rotation, wrist)| Target { wrist, rotation })));
+        }
         if skinned {
             gunplay::change_over(&cache.fingers, hands, hands_changed_over(), index, &mut changes);
             gunplay::pose_fingers(&cache.fingers, hands, index, &mut changes);
@@ -3554,11 +3569,12 @@ pub fn weapon_out_in_vehicle() -> bool {
     vr::in_vehicle() && seen != 0 && now_ms().saturating_sub(seen) < 300
 }
 
-/// In a vehicle the arms are the title's, on the wheel, until the phone or a weapon is out: then
-/// the hands have what the player set, whichever the title gave it.
+/// In an aircraft the arms are the title's. In other vehicles they are too, on the wheel, without
+/// `vehicle_hands`, until the phone or a weapon is out: then the hands have what the player set,
+/// whichever the title gave it.
 fn arms_are_the_titles() -> bool {
-    vr::in_vehicle()
-        && !(vr::one_job_per_hand() && (phone_out() || weapon_out_in_vehicle()) && crate::vehicle::seat() != crate::vehicle::Seat::AircraftPilot)
+    let own = || vr::vehicle_hands() != 0 || phone_out() || weapon_out_in_vehicle();
+    vr::in_vehicle() && !(vr::one_job_per_hand() && own() && crate::vehicle::seat() != crate::vehicle::Seat::AircraftPilot)
 }
 
 /// Finds the phone or a weapon in the player's hand in a vehicle, also while the arms are the title's.

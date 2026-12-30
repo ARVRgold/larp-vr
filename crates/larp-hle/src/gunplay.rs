@@ -1177,8 +1177,19 @@ pub(super) fn recoil(targets: &mut [Option<Target>; 2], turn: Q, both: bool) {
     }
 }
 
+/// How often the player has fired, each pellet for one.
+static FIRED: AtomicUsize = AtomicUsize::new(0);
+
+pub fn shots() -> u32 {
+    FIRED.load(Relaxed) as u32
+}
+
 /// Called before the title fires `weapon`: a shot of ours strikes the springs, all its pellets once.
 pub fn fired(weapon: usize, shot: usize) {
+    let player = BASE.load(Acquire).checked_add(PLAYER_SLOT).filter(|&at| at > PLAYER_SLOT).and_then(read::<usize>);
+    if player.is_some_and(|p| p >= 65536 && read::<usize>(shot + 0x50) == Some(p)) {
+        FIRED.fetch_add(1, Relaxed);
+    }
     if vr::weapon_recoil() == 0 || !vr::larp_arms() || weapon < 65536 {
         return;
     }
@@ -1218,8 +1229,9 @@ fn by_barrel() -> bool {
     vr::barrel_shots() != 0 || vr::in_vehicle()
 }
 
-/// Keeps the barrel of the weapon in hand, once per camera.
-pub(super) fn note_muzzle(player: usize, carried: Option<&Carried>, right: Option<Target>, body: Matrix, cam: Matrix) {
+/// Keeps the barrel of the weapon in hand, once per camera, and the line of its shots. `moved`: how
+/// far the headset took the camera from the title's own, where the shots start otherwise.
+pub(super) fn note_muzzle(player: usize, carried: Option<&Carried>, right: Option<Target>, body: Matrix, cam: Matrix, moved: V) {
     let muzzle = GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| {
         carried.filter(|c| c.handle == g.handle)?;
         Some((g.muzzle?, g.hash.and_then(spec).is_some_and(|s| s.shotgun)))
@@ -1239,11 +1251,16 @@ pub(super) fn note_muzzle(player: usize, carried: Option<&Carried>, right: Optio
             when: Instant::now(),
         }
     });
-    let seen = barrel.filter(|_| by_barrel()).zip(basis(cam)).map(|(b, view)| {
-        let from = sub(b.at, world(cam[3]));
-        view.map(|a| dot(a, from))
+    let eye = world(cam[3]);
+    let line = barrel.zip(basis(cam)).and_then(|(b, view)| {
+        if by_barrel() {
+            return Some((b.at, b.ahead, view));
+        }
+        let (x, y) = vr::aim_reticle()?;
+        Some((sub(eye, moved), add(add(scale(view[0], x), view[1]), scale(view[2], y)), view))
     });
-    vr::set_muzzle_in_view(seen);
+    vr::set_aim_line(line.map(|(from, way, view)| (view.map(|a| dot(a, sub(from, eye))), view.map(|a| dot(a, way)))));
+    aim::set(line.map(|(from, way, _)| (from, way)));
     *BARREL.lock().unwrap_or_else(|e| e.into_inner()) = barrel;
 }
 
@@ -1647,9 +1664,15 @@ pub(super) fn hold_pose(carried: Option<&Carried>, [supported, loads]: [bool; 2]
             let title = phone && phone_side == side;
             (!full[side] && !title).then(|| {
                 let trigger = [cs.left_trigger, cs.right_trigger][side];
-                let steers = vr::in_vehicle() && [cs.left_grip, cs.right_grip][side];
+                // Without the hands of `vehicle_hands` a closed grip is on the wheel.
+                let steers = if super::atwheel::on() { super::atwheel::holding(side) } else { vr::in_vehicle() && [cs.left_grip, cs.right_grip][side] };
+                let mut touch = cs.touch[side];
+                if steers {
+                    // The thumb goes round it, wherever it is on the controller.
+                    touch.thumb = None;
+                }
                 let holds = steers || super::grab::holds(side);
-                fingers::free(&fingers::Controller { touch: cs.touch[side], trigger, squeeze: cs.squeeze[side], holds, fist: fists[side] })
+                fingers::free(&fingers::Controller { touch, trigger, squeeze: cs.squeeze[side], holds, fist: fists[side] })
             })
         });
         let mut hands = HANDS.lock().unwrap_or_else(|e| e.into_inner());

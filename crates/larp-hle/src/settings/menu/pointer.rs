@@ -319,7 +319,7 @@ mod tests {
             (s.menu.top[VR_PAGE], s.menu.cursor[VR_PAGE]) = (row, row);
             vr_current_idx(s, vr_rows_shown(s, VR_PAGE)[row])
         };
-        row_of(&mut s, |r| matches!(r, VrRow::AimDot));
+        row_of(&mut s, |r| matches!(r, VrRow::BarrelShots));
         assert!(switches(&s));
         let was = row_of(&mut s, |r| matches!(r, VrRow::PhoneSize));
         assert!(!switches(&s));

@@ -1,0 +1,95 @@
+//! For finding out what the title's commands and functions do: `LARP_LAB_CALL=<file>` runs the lines
+//! of that file on the title's own thread, once, and writes what each gave to `<file>.out`. Only in a
+//! build with the feature `lab`.
+//!
+//! `cmd HASH RVA RESULTS ARGS...` a script command, `fn RVA ARGS...` a function of up to six numbers.
+//! Arguments: `ped` and `veh` the player and their vehicle as commands know them, `ped*` and `veh*`
+//! where they are, `ped#` and `veh#` their numbers, `@NAME` the hash of a name, `1.5f`, `0x10`, `-3`,
+//! `v1,2,3` a vector, `out` 256 bytes for an answer, which is written as well.
+use super::*;
+
+
+fn joaat(name: &str) -> u32 {
+    let mut h = name.bytes().map(|b| b.to_ascii_lowercase()).fold(0u32, |h, b| {
+        let h = h.wrapping_add(u32::from(b));
+        let h = h.wrapping_add(h << 10);
+        h ^ (h >> 6)
+    });
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+fn number(t: &str) -> Option<u64> {
+    let (minus, t) = t.strip_prefix('-').map_or((false, t), |t| (true, t));
+    let v = t.strip_prefix("0x").map_or_else(|| t.parse().ok(), |t| u64::from_str_radix(t, 16).ok())?;
+    Some(if minus { v.wrapping_neg() } else { v })
+}
+
+fn line(base: usize, player: usize, line: &str) -> Option<String> {
+    let mut words = line.split_whitespace();
+    let kind = words.next()?;
+    let hash = if kind == "cmd" { number(words.next()?)? } else { 0 };
+    let rva = usize::try_from(number(words.next()?)?).ok()?;
+    let results = if kind == "cmd" { u32::try_from(number(words.next()?)?).ok()? } else { 0 };
+    let vehicle = crate::vehicle::vehicle().unwrap_or(0);
+    let mut out = Box::new([0u64; 32]);
+    let mut args = grab::Args::default();
+    let mut plain = Vec::new();
+    for word in words {
+        let entity = match &word[..3.min(word.len())] {
+            "ped" => player,
+            "veh" => vehicle,
+            _ => 0,
+        };
+        if entity >= 65536 && word.len() == 3 {
+            args = args.entity(grab::handle(base, entity));
+            continue;
+        }
+        if let Some(v) = word.strip_prefix('v').filter(|v| v.contains(',')) {
+            let v: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+            args = args.vector([*v.first()?, *v.get(1)?, *v.get(2)?]);
+            continue;
+        }
+        let value = if entity >= 65536 && word.ends_with('*') {
+            entity as u64
+        } else if entity >= 65536 && word.ends_with('#') {
+            u64::from(read::<u32>(entity + 0x9c)?)
+        } else if let Some(name) = word.strip_prefix('@') {
+            u64::from(joaat(name))
+        } else if word == "out" {
+            out.as_mut_ptr() as u64
+        } else if let Some(f) = word.strip_suffix('f').filter(|_| !word.starts_with("0x")) {
+            u64::from(f.parse::<f32>().ok()?.to_bits())
+        } else {
+            number(word)?
+        };
+        plain.push(value);
+        args = args.slot(value);
+    }
+    let result = if kind == "cmd" {
+        // SAFETY: a developer's own request; nothing here checks what it does.
+        unsafe { grab::run(base, (hash, rva), args, results) }
+    } else {
+        plain.resize(6, 0);
+        // SAFETY: as above.
+        let f: extern "system" fn(u64, u64, u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(base + rva) };
+        f(plain[0], plain[1], plain[2], plain[3], plain[4], plain[5])
+    };
+    let filled = out.iter().rposition(|&v| v != 0).map_or(0, |n| n + 1);
+    Some(format!("{result:#x} f32={} out={:x?}", f32::from_bits(result as u32), &out[..filled]))
+}
+
+/// After the title's own tick, on its thread.
+pub fn tick() {
+    static FILE: OnceLock<Option<String>> = OnceLock::new();
+    let Some(file) = FILE.get_or_init(|| std::env::var("LARP_LAB_CALL").ok()) else { return };
+    let Ok(text) = std::fs::read_to_string(file) else { return };
+    let base = BASE.load(Acquire);
+    if base == 0 || std::fs::remove_file(file).is_err() {
+        return;
+    }
+    let player = read::<usize>(base + PLAYER_SLOT).unwrap_or(0);
+    let gave: Vec<String> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("{l} -> {}", line(base, player, l).unwrap_or_else(|| "?".to_owned()))).collect();
+    let _ = std::fs::write(format!("{file}.out"), gave.join("\n"));
+}

@@ -970,7 +970,7 @@ fn squeeze_of(_width: u32, _height: u32) -> (u32, u32) {
     (4096, 4096)
 }
 
-pub(crate) use copy::{record, record_vr_hud, record_vr_screen};
+pub(crate) use copy::{HeadSheet, SheetNow, record, record_vr_hud, record_vr_screen, sheet_shows};
 
 /// A painted picture blended over the back buffer by each pixel's alpha:
 /// one triangle whose pixel shader reads the picture from an upload
@@ -1348,7 +1348,7 @@ mod copy {
         let texel = texel(format)?;
         let buffers: Vec<ID3D12Resource> = [Place::Corner, Place::Top, Place::View]
             .iter()
-            .filter(|&&place| !(on_screen && place == Place::Top))
+            .filter(|&&place| !(on_screen && place == Place::Top) && !(place != Place::Top && SHEET.load(std::sync::atomic::Ordering::Acquire)))
             .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
             .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place, true))
             .collect();
@@ -1366,6 +1366,149 @@ mod copy {
         height: u32,
     ) -> Option<ID3D12Resource> {
         record_one(host, list, back, format, texel(format)?, width, height, Place::Screen, true)
+    }
+
+    /// The panels over the live view hang on a sheet of their own ([`HeadSheet`]) and are not drawn
+    /// into the title's picture.
+    static SHEET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub(crate) fn sheet_shows(on: bool) {
+        SHEET.store(on, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The performance panel and the one in the view, together on one clear picture for a layer that
+    /// keeps still before the eyes: in the title's picture the in-between frames tear them.
+    #[derive(Default)]
+    pub(crate) struct HeadSheet {
+        kept: [Option<(u64, Picture, u32)>; 2],
+        key: Option<([u64; 2], (u32, u32), u32, u32)>,
+        /// Where the sheet is in the title's picture, in its pixels: left, top, width, height.
+        pub at: [u32; 4],
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub(crate) enum SheetNow {
+        /// No panel is shown.
+        Empty,
+        /// As it was.
+        Same,
+        /// To be shown from now on: BGRA, each colour already times its alpha.
+        New(Vec<u8>),
+    }
+
+    impl HeadSheet {
+        /// `size`: the title's picture, in which the panels keep the places they had.
+        pub(crate) fn step(&mut self, size: (u32, u32), format: DXGI_FORMAT) -> SheetNow {
+            const PLACES: [Place; 2] = [Place::Corner, Place::View];
+            let numbers = PLACES.map(|place| {
+                let slot = &SLOTS[place as usize];
+                let shown = slot.shown.load(std::sync::atomic::Ordering::Acquire);
+                if shown { slot.panel.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |p| p.0) } else { 0 }
+            });
+            if numbers == [0; 2] {
+                self.key = None;
+                return SheetNow::Empty;
+            }
+            let key = (numbers, size, super::VIEW_AT.load(super::Ordering::Relaxed), (crate::vr::hud_scale() * 100.0) as u32);
+            if self.key == Some(key) {
+                return SheetNow::Same;
+            }
+            let same_size = self.key.is_some_and(|k| k.1 == size);
+            self.key = Some(key);
+            for (i, place) in PLACES.into_iter().enumerate() {
+                if numbers[i] == 0 {
+                    self.kept[i] = None;
+                    continue;
+                }
+                let was = self.kept[i].as_ref().filter(|_| same_size).map_or(0, |k| k.0);
+                if let Some(new) = picture(place, was, size, (1.0, 1.0), |panel| draw_panel(panel, place, size, format)) {
+                    self.kept[i] = Some(new);
+                }
+            }
+            let placed: Vec<([u32; 2], &Picture)> = PLACES.into_iter().zip(&self.kept)
+                .filter_map(|(place, kept)| {
+                    let (_, p, inset) = kept.as_ref()?;
+                    let inset = if p.rgba.is_some() { (14 * size.1).div_ceil(941) } else { *inset };
+                    let at = vr_place(place, (p.width, p.height), size, inset);
+                    (p.width <= size.0 && p.height <= size.1).then_some(([at.0, at.1], p))
+                })
+                .collect();
+            let Some((at, pixels)) = sheet(&placed, self.at) else {
+                self.key = None;
+                return SheetNow::Empty;
+            };
+            self.at = at;
+            SheetNow::New(pixels)
+        }
+    }
+
+    /// `panels` with their left top corners on one sheet that holds them all: where it is, and its
+    /// pixels. It keeps the size it `was` while that is enough: another one means new images.
+    fn sheet(panels: &[([u32; 2], &Picture)], was: [u32; 4]) -> Option<([u32; 4], Vec<u8>)> {
+        let least = |k: usize| panels.iter().map(|p| p.0[k]).min();
+        let most = |k: usize| panels.iter().map(|p| p.0[k] + [p.1.width, p.1.height][k]).max();
+        let (left, top, right, bottom) = (least(0)?, least(1)?, most(0)?, most(1)?);
+        let fit = |need: u32, was: u32| if (need..need * 2).contains(&was) { was } else { need.next_multiple_of(64) };
+        let (w, h) = (fit(right - left, was[2]), fit(bottom - top, was[3]));
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        // The layer is blended in linear light: what is stored is the colour times its alpha there.
+        let part: [f32; 256] = std::array::from_fn(|a| (a as f32 / 255.0).powf(1.0 / 2.2));
+        for ([x, y], p) in panels {
+            for row in 0..p.height {
+                let to = (((y - top + row) * w + x - left) * 4) as usize;
+                let from = (row * p.width) as usize;
+                for i in 0..p.width as usize {
+                    let ([r, g, b], a) = match &p.rgba {
+                        Some(rgba) => { let [r, g, b, a] = rgba[from + i]; ([r, g, b], a) }
+                        None => (p.pixels[from + i], 255),
+                    };
+                    let k = part[usize::from(a)];
+                    let c = [b, g, r].map(|v| (f32::from(v) * k).round() as u8);
+                    out[to + i * 4..to + i * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], a]);
+                }
+            }
+        }
+        Some(([left, top, w, h], out))
+    }
+
+    #[test]
+    fn a_sheet_holds_its_panels_where_they_were() {
+        let solid = Picture { width: 3, height: 2, pixels: vec![[10, 20, 30]; 6], rgba: None };
+        let clear = Picture { width: 1, height: 1, pixels: vec![[200; 3]], rgba: Some(vec![[200, 200, 200, 0]]) };
+        let (at, px) = sheet(&[([100, 50], &solid), ([110, 90], &clear)], [0; 4]).unwrap();
+        assert_eq!(at, [100, 50, 64, 64]);
+        let pixel = |x: usize, y: usize| &px[(y * 64 + x) * 4..][..4];
+        assert_eq!([pixel(0, 0), pixel(2, 1), pixel(3, 0), pixel(10, 40)], [&[30, 20, 10, 255][..], &[30, 20, 10, 255], &[0; 4], &[0; 4]]);
+        // Room enough: the size stays. Far too much, or too little: another one.
+        assert_eq!(sheet(&[([0, 0], &solid)], [0, 0, 5, 3]).unwrap().0, [0, 0, 5, 3]);
+        assert_eq!(sheet(&[([0, 0], &solid)], [0, 0, 128, 1]).unwrap().0, [0, 0, 64, 64]);
+        assert!(sheet(&[], [0; 4]).is_none());
+    }
+
+    /// A panel of text as it is drawn at `place` in a picture of that size, and its distance from the
+    /// edges.
+    fn draw_panel(panel: &Panel, place: Place, (width, height): (u32, u32), format: DXGI_FORMAT) -> Option<(Picture, u32)> {
+        Some(match place {
+            Place::Middle => {
+                let s = scale(panel, width, height);
+                (s > 0).then_some(())?;
+                (raster(panel, Look::menu(s)), 0)
+            }
+            Place::View => {
+                let s = view_scale(size(panel, &Look::menu(1)), (width, height));
+                // The menu's skin draws at whole scales only: draw larger and shrink.
+                let whole = s.ceil();
+                let shrink = s / whole;
+                (squeeze(raster(panel, Look::menu(whole as u32)), shrink, shrink), 0)
+            }
+            Place::Screen => {
+                let s = view_scale(size(panel, &Look::corner(1.0)), (width, height));
+                (raster(panel, Look::corner(s)), 0)
+            }
+            Place::Corner | Place::Top => {
+                let look = corner_look(panel, Output::new(place, width, height, format))?;
+                (raster(panel, look), look.px(CORNER_INSET))
+            }
+        })
     }
 
     /// The scale at which a panel of `size` takes 45% of the width of the headset's picture:
@@ -1396,28 +1539,7 @@ mod copy {
         let d = drawn.get_or_insert_with(|| Drawn { output, buffer: None, number: 0, inset: 0, blend: false });
         let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
         let draw = |panel: &Panel| {
-            let (picture, inset) = match place {
-                Place::Middle => {
-                    let s = scale(panel, width, height);
-                    (s > 0).then_some(())?;
-                    (raster(panel, Look::menu(s)), 0)
-                }
-                Place::View => {
-                    let s = view_scale(size(panel, &Look::menu(1)), (width, height));
-                    // The menu's skin draws at whole scales only: draw larger and shrink.
-                    let whole = s.ceil();
-                    let shrink = s / whole;
-                    (squeeze(raster(panel, Look::menu(whole as u32)), shrink, shrink), 0)
-                }
-                Place::Screen => {
-                    let s = view_scale(size(panel, &Look::corner(1.0)), (width, height));
-                    (raster(panel, Look::corner(s)), 0)
-                }
-                Place::Corner | Place::Top => {
-                    let look = corner_look(panel, Output::new(place, width, height, format))?;
-                    (raster(panel, look), look.px(CORNER_INSET))
-                }
-            };
+            let (picture, inset) = draw_panel(panel, place, (width, height), format)?;
             Some((squeeze(picture, fx, fy), inset))
         };
         if let Some((number, picture, inset)) = picture(place, d.number, (width, height), (fx, fy), draw) {
