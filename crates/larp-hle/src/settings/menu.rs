@@ -5,6 +5,7 @@
 //! while open and through release of the closing press. Other held inputs
 //! can delay handoff only briefly. Drawn by `larp_gpu::overlay`.
 
+mod choice;
 mod fov;
 mod learn;
 pub(crate) use learn::practising;
@@ -425,6 +426,9 @@ const WEAPON_ROWS: &[VrRow] = &[
 /// The rows of the submenu that show at once: few, so the weapon stays in sight.
 const WEAPON_VISIBLE: usize = 8;
 
+/// At the foot while a value is being chosen.
+const EDIT_HINTS: &str = "Left/Right change it at once   A/Enter or B/Esc done";
+
 const NO_WEAPON: &str = "Hold a weapon in your right hand first.";
 
 /// The calibration field a submenu row edits: millimetres for the first three, then degrees,
@@ -465,16 +469,24 @@ fn open_weapon_menu(s: &mut State) {
     s.menu.weapon_from_start = false;
 }
 
-/// Leaves the submenu, back on the VR page's row that opened it. A value still being
-/// chosen returns to what it was.
+/// Leaves the submenu, back on the VR page's row that opened it.
 fn leave_weapon_menu(s: &mut State) {
-    if let Some((id, calib)) = s.menu.weapon_edit.take() {
-        larp_gpu::vr::set_weapon_calib(id, calib);
-    }
     if let Some((cursor, top)) = s.menu.weapon_menu.take() {
         overlay::hide_in_view();
         s.menu.cursor[VR_PAGE] = cursor;
         s.menu.top[VR_PAGE] = top;
+    }
+}
+
+/// Writes what was calibrated to its file. Only what went wrong is said.
+fn keep_weapons(s: &mut State) {
+    if !larp_gpu::vr::weapon_calib_unsaved() {
+        return;
+    }
+    match larp_gpu::vr::save_weapon_calib() {
+        Ok((_, 0)) => {}
+        Ok((_, lost)) => s.menu.note = Some(format!("{lost} weapons not identified: kept until you quit.")),
+        Err(e) => s.menu.note = Some(format!("Could not save weapon_calibration.ini ({e}).")),
     }
 }
 
@@ -922,8 +934,9 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::WeaponCalibration | VrRow::WeaponReset | VrRow::WeaponSave => 0,
         VrRow::WeaponForward | VrRow::WeaponUp | VrRow::WeaponRight | VrRow::WeaponPitch | VrRow::WeaponYaw | VrRow::WeaponRoll
         | VrRow::SupportForward | VrRow::SupportUp | VrRow::SupportRight | VrRow::SupportPitch | VrRow::SupportYaw | VrRow::SupportRoll => {
+            let id = s.menu.weapon_edit.unwrap_or_else(vr::current_weapon);
             weapon_field(r).map_or(0, |f| {
-                (i32::from(vr::weapon_calib(vr::current_weapon())[f]) + vr::WEAPON_CALIB_LIMITS[f]) as usize
+                (i32::from(vr::weapon_calib(id)[f]) + vr::WEAPON_CALIB_LIMITS[f]) as usize
             })
         }
         VrRow::WorldScale => nearest_idx(VR_SCALE_STEPS, vr::world_scale()),
@@ -1050,11 +1063,6 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
             } else if prev == 2 {
                 apply_ps5_pro_vr_preset(s, false);
             }
-            s.menu.note = Some(if next == 2 {
-                "PS5 Pro (VR-Tuned) applied — restart for full effect if switching from Series S.".to_owned()
-            } else {
-                "Console Profile saved — takes effect on next restart.".to_owned()
-            });
         }
         VrRow::Resolution => {
             if let Some(o) = resolution_opt(s) {
@@ -1064,9 +1072,6 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
                 }
                 let real_idx = vr_resolution_indices(s).get(idx).copied();
                 change(s, o, real_idx);
-                if s.opts[o].wanted == real_idx {
-                    s.menu.note = Some("Resolution saved — takes effect on next restart.".to_owned());
-                }
             }
             return;
         }
@@ -1126,17 +1131,14 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::NonlinearOuter => {
             let v = idx.min(2).to_string();
             set_launcher_env_val("nonlinear_outer", &v);
-            s.menu.note = Some("Nonlinear outer density saved — restart from the launcher to apply.".to_owned());
         }
         VrRow::NonlinearGrid => {
             let v = idx.min(1).to_string();
             set_launcher_env_val("nonlinear_grid", &v);
-            s.menu.note = Some("Nonlinear grid layout saved — restart from the launcher to apply.".to_owned());
         }
         VrRow::NonlinearGaze => {
             let v = usize::from(idx != 0).to_string();
             set_launcher_env_val("nonlinear_gaze", &v);
-            s.menu.note = Some("Nonlinear gaze tracking saved — restart from the launcher to apply.".to_owned());
         }
         VrRow::ReconstructionFramework => vr::set_reconstruction_framework(idx as u32),
         VrRow::OfxrMode => {
@@ -1158,10 +1160,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         }
         VrRow::HairSync => vr::set_hair_sync(idx == 1),
         VrRow::AdaptiveLod => vr::set_adaptive_lod(idx as u32),
-        VrRow::NativeDeferLists => {
-            vr::set_native_defer_lists(idx as u32);
-            s.menu.note = Some("Parallel Drawing saved. Restart the game to apply.".to_owned());
-        }
+        VrRow::NativeDeferLists => vr::set_native_defer_lists(idx as u32),
         VrRow::AdaptiveCrowd => vr::set_adaptive_crowd(idx as u32),
         VrRow::PacingTrace => vr::set_pacing_trace(idx as u32),
         VrRow::LateTick => vr::set_late_tick(idx as u32),
@@ -1169,10 +1168,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::CameraPrediction => vr::set_camera_prediction(idx as u32),
         VrRow::HeadLead => vr::set_head_lead(idx as u32),
         VrRow::LateWarp => vr::set_late_warp(idx as u32),
-        VrRow::ViewTilt => {
-            vr::set_view_tilt(idx as u32);
-            s.menu.note = Some("View Tilt saved. Restart the game to apply.".to_owned());
-        }
+        VrRow::ViewTilt => vr::set_view_tilt(idx as u32),
         VrRow::AfwNear => vr::set_afw_near(idx as u32),
         VrRow::AerCabinSr => vr::set_aer_cabin_sr(idx != 0),
         VrRow::AerMotionRecovery => vr::set_aer_motion_recovery(idx != 0),
@@ -1262,26 +1258,11 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
                 }
             }
         }
-        VrRow::RtPerEye => {
-            vr::set_rt_per_eye(idx != 0);
-            s.menu.note = Some("Per-eye RT saved. Restart the game to apply.".to_owned());
-        }
-        VrRow::AsymAer => {
-            let on = idx != 0;
-            vr::set_asym_aer(on);
-            s.menu.note = Some(if on {
-                "Asymmetric AER enabled (canted per-eye FOV, zero extra VRAM).".to_owned()
-            } else {
-                "Asymmetric AER disabled.".to_owned()
-            });
-        }
-        VrRow::RtHistoryFix => {
-            vr::set_rt_history_fix(idx as u32);
-            s.menu.note = Some("RT Stereo History Fix saved — takes effect on next launch.".to_owned());
-        }
+        VrRow::RtPerEye => vr::set_rt_per_eye(idx != 0),
+        VrRow::AsymAer => vr::set_asym_aer(idx != 0),
+        VrRow::RtHistoryFix => vr::set_rt_history_fix(idx as u32),
         VrRow::RtReflHistory => {
             vr::set_rt_refl_history(vr::RT_REFL_HISTORY_STEPS[idx.min(vr::RT_REFL_HISTORY_STEPS.len() - 1)]);
-            s.menu.note = Some("RT Reflection History saved — takes effect on next launch.".to_owned());
         }
         VrRow::TimeOfDay => vr::set_time_of_day_mode(idx as u32),
         VrRow::PerfOverlay => {
@@ -1325,8 +1306,21 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::RevolverReload => vr::set_revolver_reload(idx as u32),
         VrRow::WeaponReset => {
             let id = vr::current_weapon();
-            vr::reset_weapon_calib(id);
-            s.menu.note = Some(if id == 0 { NO_WEAPON } else { "Weapon reset. Use Save to keep it." }.to_owned());
+            let undo = s.menu.weapon_reset.take().filter(|was| was.0 == id && !vr::weapon_is_calibrated(id));
+            s.menu.note = Some(if id == 0 {
+                NO_WEAPON
+            } else if let Some((_, calib)) = undo {
+                vr::set_weapon_calib(id, calib);
+                "The weapon is back as it was."
+            } else if vr::weapon_is_calibrated(id) {
+                s.menu.weapon_reset = Some((id, vr::weapon_calib(id)));
+                vr::reset_weapon_calib(id);
+                "Weapon reset and saved. Press again to undo that."
+            } else {
+                vr::reset_weapon_calib(id);
+                "Weapon reset and saved."
+            }.to_owned());
+            keep_weapons(s);
         }
         VrRow::WeaponSave => {
             s.menu.note = Some(match vr::save_weapon_calib() {
@@ -1338,7 +1332,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::WeaponForward | VrRow::WeaponUp | VrRow::WeaponRight | VrRow::WeaponPitch | VrRow::WeaponYaw | VrRow::WeaponRoll
         | VrRow::SupportForward | VrRow::SupportUp | VrRow::SupportRight | VrRow::SupportPitch | VrRow::SupportYaw | VrRow::SupportRoll => {
             // The weapon this edit began on, even if another is drawn meanwhile.
-            let id = s.menu.weapon_edit.map_or_else(vr::current_weapon, |(id, _)| id);
+            let id = s.menu.weapon_edit.unwrap_or_else(vr::current_weapon);
             if let Some(f) = weapon_field(r) {
                 let mut calib = vr::weapon_calib(id);
                 let lim = vr::WEAPON_CALIB_LIMITS[f];
@@ -1432,8 +1426,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::SupportPitch => ("Left Hand: Pitch", "Tilts the left hand on the weapon (+ = fingers up)."),
         VrRow::SupportYaw => ("Left Hand: Yaw", "Turns the left hand on the weapon (+ = right)."),
         VrRow::SupportRoll => ("Left Hand: Roll", "Rolls the left hand around the barrel, to bring the palm under the weapon (+ = clockwise seen from behind)."),
-        VrRow::WeaponReset => ("Reset", "Returns this weapon and the left hand on it to the default grip. Use Save to keep it that way."),
-        VrRow::WeaponSave => ("Save", "Writes weapon_calibration.ini beside larp.exe; it loads when the game starts. To share it, others copy the file into their own mod folder."),
+        VrRow::WeaponReset => ("Reset", "Returns this weapon and the left hand on it to the default grip. Press it again right after to undo that."),
+        VrRow::WeaponSave => ("Save", "Every change is saved by itself; this writes the file once more. It is weapon_calibration.ini beside larp.exe. To share it, others copy it into their own mod folder."),
         VrRow::WristPitch => ("Wrist Pitch", "Tilts both hands up or down until they match how you hold the controllers. Negative is down, positive is up. Aiming does not change."),
         VrRow::TrackedHands => ("6DoF Motion Controls", "On: your arms follow the controllers in first person on foot. External mod: a body mod in the mods folder moves body, arms and guns instead."),
         VrRow::FgBackend => ("Frame Generation", "What makes the pictures in between: OFA measures how the picture moves, DLSS FrameGen is NVIDIA's frame generation."),
@@ -1566,8 +1560,8 @@ pub(super) struct Menu {
     /// Per page: the option the cursor is on and the first one shown.
     cursor: [usize; PAGE_COUNT],
     top: [usize; PAGE_COUNT],
-    /// While a value is being chosen: its index in the option's picks
-    /// (0 the default on settings pages).
+    /// While a value is being chosen: the one shown, its index in the
+    /// option's picks (0 the default on settings pages).
     edit: Option<usize>,
     /// Present only while the FOV row is visible on HDR & FX.
     slider: Option<fov::Slider>,
@@ -1591,8 +1585,11 @@ pub(super) struct Menu {
     pointer: pointer::Pointer,
     /// The weapon in hand when the submenu was last drawn.
     weapon_seen: u32,
-    /// The weapon being adjusted live and its calibration before, restored on BACK.
-    weapon_edit: Option<(u32, [i16; larp_gpu::vr::WEAPON_CALIB_FIELDS])>,
+    /// The weapon being adjusted live.
+    weapon_edit: Option<u32>,
+    /// A weapon that was just reset, as it was before.
+    weapon_reset: Option<(u32, [i16; larp_gpu::vr::WEAPON_CALIB_FIELDS])>,
+    choices: choice::Choices,
     /// Practising the controls, and what a new player is told first.
     lesson: learn::Lesson,
 }
@@ -1737,6 +1734,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             s.menu.open = true;
             s.menu.swallow = None;
             s.menu.pointer = pointer::Pointer::opened();
+            s.menu.choices = choice::Choices::default();
             show(s);
         }
         return true;
@@ -1818,6 +1816,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return false;
     }
     let now = Instant::now();
+    let settled = choice::settle(s, now);
     let mut act = pressed;
     match s.menu.repeat {
         _ if pressed & DIRECTIONS != 0 => {
@@ -1836,7 +1835,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             show(s);
         }
-    } else if pointer::poll(s, now) {
+    } else if pointer::poll(s, now) || settled {
         // What was pressed may have closed the menu.
         if s.menu.open {
             show(s);
@@ -1856,7 +1855,7 @@ fn close(s: &mut State) {
 }
 
 fn close_with(s: &mut State, sources: u32) {
-    fov::cancel(s);
+    choice::finish(s);
     s.menu.slider = None;
     leave_weapon_menu(s);
     mnk::set_capturing_rebind(false);
@@ -1952,101 +1951,32 @@ fn control_choice_text(row: ControlRow, idx: usize) -> String {
 }
 
 fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
-    let file_label = |p: &std::path::Path| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("bindings.ini")
-            .to_owned()
-    };
-    let res = match row {
-        ControlRow::AimSensitivity => {
-            let v = AIM_SENS_STEPS[idx.min(AIM_SENS_STEPS.len() - 1)];
-            mnk::set_aim_sensitivity(v).map(|p| format!("AimSensitivity -> {v:.4} ({})", file_label(&p)))
-        }
-        ControlRow::StickSensitivity => {
-            let v = STICK_SENS_STEPS[idx.min(STICK_SENS_STEPS.len() - 1)];
-            mnk::set_stick_sensitivity(v).map(|p| format!("Sensitivity -> {v:.3} ({})", file_label(&p)))
-        }
-        ControlRow::InvertY => {
-            let on = idx != 0;
-            mnk::set_invert_y(on).map(|p| {
-                format!("InvertY -> {} ({})", if on { "on" } else { "off" }, file_label(&p))
-            })
-        }
-        ControlRow::SprintMode => {
-            let mode = mnk::SprintMode::ALL.get(idx).copied().unwrap_or_default();
-            mnk::set_sprint_mode(mode)
-                .map(|p| format!("SprintMode -> {} ({})", mode.as_str(), file_label(&p)))
-        }
-        ControlRow::KeyboardDriving => {
-            let on = idx != 0;
-            mnk::set_keyboard_driving(on).map(|p| {
-                format!("KeyboardDriving -> {} ({})", if on { "on" } else { "off" }, file_label(&p))
-            })
-        }
-        ControlRow::VehicleAutoCenter => {
-            let mode = match idx {
-                0 => AutoCenterMode::Off,
-                1 => AutoCenterMode::Auto,
-                _ => AutoCenterMode::On,
-            };
-            mnk::set_vehicle_auto_center_mode(mode)
-                .map(|p| format!("VehicleAutoCenter -> {} ({})", mode.as_str(), file_label(&p)))
-        }
-        ControlRow::NativeActions => {
-            let on = idx != 0;
-            mnk::set_native_actions_enabled(on).map(|p| {
-                format!("NativeActions -> {} ({})", if on { "on" } else { "off" }, file_label(&p))
-            })
-        }
-        ControlRow::WheelWeaponSwitch => {
-            let on = idx != 0;
-            mnk::set_wheel_weapon_switch_enabled(on).map(|p| {
-                format!(
-                    "WheelWeaponSwitch -> {} ({})",
-                    if on { "on" } else { "off" },
-                    file_label(&p)
-                )
-            })
-        }
-        ControlRow::AutoPadLayout => {
-            let on = idx != 0;
-            mnk::set_auto_pad_layout(on).map(|p| {
-                format!("AutoPadLayout -> {} ({})", if on { "on" } else { "off" }, file_label(&p))
-            })
-        }
-        ControlRow::PromptStyle => {
-            let mode = mnk::PromptMode::ALL.get(idx).copied().unwrap_or_default();
-            mnk::set_prompt_mode(mode).map(|p| {
-                format!("Prompts -> {} (next start, {})", mode.as_str(), file_label(&p))
-            })
-        }
+    let on = idx != 0;
+    let saved = match row {
+        ControlRow::AimSensitivity => mnk::set_aim_sensitivity(AIM_SENS_STEPS[idx.min(AIM_SENS_STEPS.len() - 1)]),
+        ControlRow::StickSensitivity => mnk::set_stick_sensitivity(STICK_SENS_STEPS[idx.min(STICK_SENS_STEPS.len() - 1)]),
+        ControlRow::InvertY => mnk::set_invert_y(on),
+        ControlRow::SprintMode => mnk::set_sprint_mode(mnk::SprintMode::ALL.get(idx).copied().unwrap_or_default()),
+        ControlRow::KeyboardDriving => mnk::set_keyboard_driving(on),
+        ControlRow::VehicleAutoCenter => mnk::set_vehicle_auto_center_mode(match idx {
+            0 => AutoCenterMode::Off,
+            1 => AutoCenterMode::Auto,
+            _ => AutoCenterMode::On,
+        }),
+        ControlRow::NativeActions => mnk::set_native_actions_enabled(on),
+        ControlRow::WheelWeaponSwitch => mnk::set_wheel_weapon_switch_enabled(on),
+        ControlRow::AutoPadLayout => mnk::set_auto_pad_layout(on),
+        ControlRow::PromptStyle => mnk::set_prompt_mode(mnk::PromptMode::ALL.get(idx).copied().unwrap_or_default()),
         ControlRow::PadSetting(_) | ControlRow::Bind(_) | ControlRow::ResetDefaults => return,
     };
-    s.menu.note = Some(match res {
-        Ok(msg) => msg,
-        Err(e) => format!("Could not save bindings.ini ({e})."),
-    });
+    s.menu.note = saved.err().map(|e| format!("Could not save bindings.ini ({e})."));
 }
 
 fn edit_setting(s: &mut State, o: usize, e: usize, act: u32) {
-    let def = s.opts[o].def;
-    if def.target == Target::FirstPersonFov {
+    if s.opts[o].def.target == Target::FirstPersonFov {
         fov::adjust(s, o, e, act);
-        return;
-    }
-    let n = def.choices.len() + 1;
-    if act & (UP | LEFT) != 0 {
-        s.menu.edit = Some(step_choice(def, e, n - 1, n));
-    } else if act & (DOWN | RIGHT) != 0 {
-        s.menu.edit = Some(step_choice(def, e, 1, n));
-    } else if act & CONFIRM != 0 {
-        s.menu.edit = None;
-        if !hidden(def, e) {
-            change(s, o, pick(e));
-        }
-    } else if act & BACK != 0 {
-        s.menu.edit = None;
+    } else {
+        choice::act(s, start::Item::Opt(o), act);
     }
 }
 
@@ -2059,18 +1989,8 @@ fn act_on_controls(s: &mut State, act: u32) {
     if let Some(e) = s.menu.edit {
         if let ControlRow::PadSetting(o) = row {
             edit_setting(s, o, e, act);
-            return;
-        }
-        let n = control_choice_count(row).max(1);
-        if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some((e + n - 1) % n);
-        } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some((e + 1) % n);
-        } else if act & CONFIRM != 0 {
-            s.menu.edit = None;
-            apply_control_choice(s, row, e);
-        } else if act & BACK != 0 {
-            s.menu.edit = None;
+        } else {
+            choice::act(s, start::Item::Control(row), act);
         }
         return;
     }
@@ -2085,7 +2005,7 @@ fn act_on_controls(s: &mut State, act: u32) {
         turn_page(s, 1);
     } else if act & CONFIRM != 0 {
         if let ControlRow::PadSetting(o) = row {
-            s.menu.edit = Some(index(s.opts[o].wanted));
+            choice::open(s, index(s.opts[o].wanted));
             return;
         }
         if !mnk::enabled() {
@@ -2106,7 +2026,7 @@ fn act_on_controls(s: &mut State, act: u32) {
                     Err(e) => format!("Could not reset bindings.ini ({e})."),
                 });
             }
-            _ => s.menu.edit = Some(control_current_idx(row)),
+            _ => choice::open(s, control_current_idx(row)),
         }
     } else if act & BACK != 0 {
         close(s);
@@ -2129,30 +2049,8 @@ fn act_on_vr(s: &mut State, page: usize, act: u32) {
     let row = vr_rows[at];
     let submenu = page == VR_PAGE && s.menu.weapon_menu.is_some();
     s.menu.note = None;
-    if let Some(e) = s.menu.edit {
-        let n = vr_choices(s, row).len().max(1);
-        let step = if act & (UP | LEFT) != 0 {
-            Some((e + n - 1) % n)
-        } else if act & (DOWN | RIGHT) != 0 {
-            Some((e + 1) % n)
-        } else {
-            None
-        };
-        if let Some(to) = step {
-            s.menu.edit = Some(to);
-            if submenu {
-                vr_apply(s, row, to);
-            }
-        } else if act & CONFIRM != 0 {
-            s.menu.edit = None;
-            vr_apply(s, row, e);
-            s.menu.weapon_edit = None;
-        } else if act & BACK != 0 {
-            s.menu.edit = None;
-            if let Some((id, calib)) = s.menu.weapon_edit.take() {
-                larp_gpu::vr::set_weapon_calib(id, calib);
-            }
-        }
+    if s.menu.edit.is_some() {
+        choice::act(s, start::Item::Vr(row), act);
         return;
     }
     if act & UP != 0 {
@@ -2182,11 +2080,11 @@ fn act_on_vr(s: &mut State, page: usize, act: u32) {
             if id == 0 {
                 s.menu.note = Some(NO_WEAPON.to_owned());
             } else {
-                s.menu.weapon_edit = Some((id, larp_gpu::vr::weapon_calib(id)));
-                s.menu.edit = Some(vr_current_idx(s, row));
+                s.menu.weapon_edit = Some(id);
+                choice::open(s, vr_current_idx(s, row));
             }
         } else {
-            s.menu.edit = Some(vr_current_idx(s, row));
+            choice::open(s, vr_current_idx(s, row));
         }
     } else if act & BACK != 0 {
         if !submenu {
@@ -2196,9 +2094,6 @@ fn act_on_vr(s: &mut State, page: usize, act: u32) {
         leave_weapon_menu(s);
         if std::mem::take(&mut s.menu.weapon_from_start) {
             s.menu.page = START_PAGE;
-        }
-        if larp_gpu::vr::weapon_calib_unsaved() {
-            s.menu.note = Some("Weapon changes are not saved yet: they last until you quit.".to_owned());
         }
     }
     let page = s.menu.page;
@@ -2213,6 +2108,9 @@ fn act_on_vr(s: &mut State, page: usize, act: u32) {
 }
 
 fn act_on(s: &mut State, act: u32) {
+    if s.menu.edit.is_some() && act & (PREV_PAGE | NEXT_PAGE) != 0 {
+        choice::finish(s);
+    }
     let page = s.menu.page;
     if matches!(page, START_PAGE | LEARN_PAGE) {
         start::act(s, act);
@@ -2254,11 +2152,12 @@ fn act_on(s: &mut State, act: u32) {
                 let current = index(opt.wanted);
                 // A saved Native may have come from a different profile.
                 // Open on the effective choice without overwriting the file.
-                s.menu.edit = Some(if hidden(opt.def, current) {
+                let at = if hidden(opt.def, current) {
                     index(opt.def.choices.iter().position(|c| c.text == "quality"))
                 } else {
                     current
-                });
+                };
+                choice::open(s, at);
             }
         }
     } else if act & BACK != 0 {
@@ -2367,7 +2266,7 @@ fn when_text(when: When) -> (&'static str, Tone) {
     match when {
         When::Now => ("now", Tone::Now),
         When::Reset => ("now, resets", Tone::Now),
-        When::Start(_) => ("next start", Tone::Later),
+        When::Start(_) => ("restart", Tone::Later),
     }
 }
 
@@ -2458,7 +2357,7 @@ fn control_row_view(s: &State, r: ControlRow) -> (&'static str, String, &'static
                 AutoCenterMode::On => "on",
             }
             .to_owned(),
-            if crate::vehicle::auto_center_hook_active() { "now" } else { "next start" },
+            if crate::vehicle::auto_center_hook_active() { "now" } else { "restart" },
             "Vehicle follow camera: auto (1.5s mouse hold), off (never), or on (stock). F8 cycles live.",
         ),
         ControlRow::NativeActions => (
@@ -2482,7 +2381,7 @@ fn control_row_view(s: &State, r: ControlRow) -> (&'static str, String, &'static
         ControlRow::PromptStyle => (
             "Button prompts",
             mnk::prompt_mode().as_str().to_owned(),
-            "next start",
+            "restart",
             "The pictures of the buttons in the game's hints. auto: those of what you play with. quest: also the grips of VR controllers as LG and RG, and the D-pad with T for the thumbrest or R for the right stick. keys, xbox, playstation: always those.",
         ),
         ControlRow::Bind(i) => {
@@ -2523,7 +2422,7 @@ fn show_controls(s: &State) {
         let (label, value, when, _) = control_row_view(s, item);
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let when_tone = match when {
-            "next start" => Tone::Later,
+            "restart" => Tone::Later,
             "rebind" => Tone::Dim,
             _ => Tone::Now,
         };
@@ -2553,7 +2452,10 @@ fn show_controls(s: &State) {
         Some(&ControlRow::PadSetting(o)) => Some(&s.opts[o]),
         _ => None,
     };
-    let effect_text = if pad.is_some() {
+    let said = choice::said(s);
+    let effect_text = if let Some((said, _)) = &said {
+        said.clone()
+    } else if pad.is_some() {
         "Saved to settings.ini. Applies during gameplay. Menus always use the original stick response.".to_owned()
     } else if s.menu.rebind.is_some() {
         "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.".to_owned()
@@ -2567,7 +2469,7 @@ fn show_controls(s: &State) {
     for line in effect.into_iter().take(EFFECT_ROWS) {
         rows.push(row(
             Band::Plain,
-            vec![span(1, line, if s.menu.rebind.is_some() { Tone::Later } else { Tone::Now })],
+            vec![span(1, line, if s.menu.rebind.is_some() { Tone::Later } else { said.as_ref().map_or(Tone::Now, |said| said.1) })],
         ));
     }
 
@@ -2599,7 +2501,7 @@ fn show_controls(s: &State) {
     let hints = if s.menu.rebind.is_some() {
         "Press key or Mouse1-5   Esc cancel   Delete clear"
     } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        EDIT_HINTS
     } else {
         "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
     };
@@ -2618,7 +2520,8 @@ fn vr_value_at(item: VrRow) -> u16 {
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists | VrRow::ViewTilt => ("restart", Tone::Dim),
+        VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists
+        | VrRow::ViewTilt | VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => ("restart", Tone::Later),
         _ => ("now", Tone::Now),
     }
 }
@@ -2674,15 +2577,15 @@ fn show_vr(s: &State, page: usize) {
     rows.push(rule());
     let about_text = vr_rows.get(at).map_or("", |&item| vr_row_meta(item).1);
     rows.extend(about_rows(about_text));
-    let note = s.menu.note.as_deref().unwrap_or(if submenu {
-        "Each weapon keeps its own values. Use Save to keep them for next time."
+    let (note, tone) = s.menu.note.clone().map(|note| (note, Tone::Now)).or_else(|| choice::said(s)).unwrap_or_else(|| (if submenu {
+        "Each weapon keeps its own values. They are saved by themselves."
     } else {
         "Settings marked restart take effect the next time you launch the game."
-    });
-    rows.push(row(Band::Plain, vec![span(1, note, Tone::Now)]));
+    }.to_owned(), Tone::Now));
+    rows.push(row(Band::Plain, vec![span(1, note, tone)]));
     rows.push(rule());
     let hints = if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        EDIT_HINTS
     } else if submenu {
         "Up/Down move   A/Enter select   B/Esc back to VR menu   F10 hide"
     } else {
@@ -2811,7 +2714,8 @@ fn show(s: &mut State) {
                 } else {
                     super::ours_status(o.def)
                 };
-                (file::when(when), tone, running)
+                let (said, tone) = choice::said(s).unwrap_or_else(|| (file::when(when), tone));
+                (said, tone, running)
             }
         },
         None => (String::new(), Tone::Dim, String::new()),
@@ -2836,9 +2740,9 @@ fn show(s: &mut State) {
     }
     rows.push(rule());
     let hints = if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
-        "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel"
+        "Left/Right change   Down reset   A/Enter or B/Esc done"
     } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        EDIT_HINTS
     } else {
         "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
     };
@@ -3001,7 +2905,7 @@ mod tests {
     }
 
     #[test]
-    fn controller_rows_save_cancel_and_reset_without_mouse_or_keyboard() {
+    fn controller_rows_save_at_once_and_reset_without_mouse_or_keyboard() {
         // Keep live stick settings, bindings and the overlay private to this test.
         const CHILD: &str = "LARP_TEST_PAD_MENU";
         if std::env::var_os(CHILD).is_none() {
@@ -3033,22 +2937,31 @@ mod tests {
             assert_eq!(when, "now");
             act_on(&mut s, CONFIRM);
             assert_eq!(s.menu.edit, Some(0));
+            // A file cannot be its own parent directory. Saving must fail,
+            // and the row shows the value that still counts.
+            let before = s.file.text();
+            s.path = path.join("settings.ini");
             act_on(&mut s, LEFT);
-            let last = s.opts[o].def.choices.len();
-            assert_eq!(s.menu.edit, Some(last));
-            show(&mut s);
+            assert!(s.menu.note.as_deref().unwrap().contains("Could not save"));
+            assert_eq!((s.menu.edit, s.opts[o].wanted, s.opts[o].running), (Some(0), None, None));
+            assert_eq!(s.file.text(), before);
             act_on(&mut s, BACK);
             assert!(s.menu.open && s.menu.edit.is_none());
-            let before = s.file.text();
-            // A file cannot be its own parent directory. Saving must fail.
-            s.path = path.join("settings.ini");
-            for action in [CONFIRM, LEFT, CONFIRM] {
+            // The step alone changes and saves it, and Back keeps it.
+            s.path = path.clone();
+            act_on(&mut s, CONFIRM);
+            act_on(&mut s, LEFT);
+            let last = s.opts[o].def.choices.len();
+            assert_eq!((s.menu.edit, s.opts[o].wanted, s.opts[o].running), (Some(last), Some(last - 1), Some(last - 1)));
+            show(&mut s);
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(crate::settings::options(&path, &file::File::parse(&saved))[o].wanted, Some(last - 1));
+            act_on(&mut s, BACK);
+            assert_eq!((s.menu.open, s.menu.edit, s.opts[o].wanted), (true, None, Some(last - 1)));
+            for action in [CONFIRM, RIGHT, CONFIRM] {
                 act_on(&mut s, action);
             }
-            assert!(s.menu.note.as_deref().unwrap().contains("Could not save"));
-            assert_eq!((s.opts[o].wanted, s.opts[o].running), (None, None));
-            assert_eq!(s.file.text(), before);
-            s.path = path.clone();
+            assert_eq!(s.opts[o].wanted, None);
             for (direction, expected) in [(LEFT, Some(last - 1)), (RIGHT, None)] {
                 for action in [CONFIRM, direction, CONFIRM] {
                     act_on(&mut s, action);
@@ -3518,7 +3431,7 @@ mod tests {
         assert_eq!(vr_when(VrRow::ReconstructionFramework).0, "now");
         assert_eq!(vr_when(VrRow::RtHistoryFix).0, "restart");
         for action in [DOWN, CONFIRM, RIGHT] { act_on(s, action); }
-        assert!(!vr::osr_selected(), "browsing a choice must not switch reconstruction");
+        assert!(!vr::osr_selected(), "reconstruction switches once the choice stands still");
         act_on(s, CONFIRM);
         assert_eq!(vr_current_idx(s, VrRow::ReconstructionFramework), 1);
         assert!(vr::osr_selected());
@@ -3924,7 +3837,7 @@ mod tests {
                 }
                 act_on(s, CONFIRM);
                 let opt = &s.opts[rows[row]];
-                assert_eq!(when_text(opt.when(s.live)).0, "next start");
+                assert_eq!(when_text(opt.when(s.live)).0, "restart");
                 assert_ne!(opt.wanted, opt.running);
                 assert_eq!(opt.queued, None);
                 assert!(!QUEUED.load(Ordering::Acquire));

@@ -5,11 +5,13 @@
 use larp_gpu::overlay::{self, Band, Icon, MenuHit, PADS_ROWS, Panel, Row, TILES_ROWS, Tone};
 
 use super::{
-    BACK, COLUMNS, CONFIRM, CONTROLS_PAGE, ControlRow, DOWN, HDR_FX_PAGE, LABEL_AT, LEARN_PAGE, LEFT, NEXT_PAGE, PICTURE_PAGE,
+    BACK, COLUMNS, CONFIRM, CONTROLS_PAGE, ControlRow, DOWN, EDIT_HINTS, HDR_FX_PAGE, LABEL_AT, LEARN_PAGE, LEFT, NEXT_PAGE, PICTURE_PAGE,
     PREV_PAGE, RIGHT, State, UNTESTED_PAGE, UP, VALUE_AT, VISIBLE, VR_ADV_PAGE, VR_PAGE, VrRow, WHEN_AT, about_rows,
-    act_on, close, control_choice_text, control_row_view, control_rows, file, header, learn, limiter_row, on_page, pick,
+    act_on, choice, close, control_choice_text, control_row_view, control_rows, header, learn, limiter_row, on_page, pick,
     pointer, row, rule, span, turn_page, vr_choices, vr_current_idx, vr_row_meta, vr_rows_for, vr_value_at, vr_when, when_text,
 };
+
+use crate::settings::{NATIVE_SIZE, When};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Item {
@@ -91,13 +93,14 @@ fn big(item: Item, name: &'static str, about: [&'static str; 2]) -> Big {
 /// The large buttons, two in a row.
 fn large(s: &State) -> Vec<Big> {
     let setting = |key: &str| s.opts.iter().position(|o| o.def.key == key).map(Item::Opt);
+    let when = |item: Item| if choice::restarts(s, item) { "Changes when you restart the game." } else { "Changes at once." };
     let mut all = vec![
         big(Item::Learn, "Learn the controls", ["New here? Practise every button step by step,", "or look up what each one does."]),
         big(Item::Vr(VrRow::Recenter), "Recenter the view", ["Sit or stand the way you play, look ahead and press.", "The view then faces that way."]),
         big(Item::Vr(VrRow::Resolution), "Resolution", ["Higher is sharper, lower is smoother.", "Changes when you restart the game."]),
     ];
     if let Some(item) = setting("upscaler_mode") {
-        all.push(big(item, "Detail or speed (DLSS)", ["Quality looks best, Performance runs fastest.", "Changes at once."]));
+        all.push(big(item, "Detail or speed (DLSS)", ["Quality looks best, Performance runs fastest.", when(item)]));
     }
     all.extend([
         big(Item::Vr(VrRow::StereoMode), "3D mode", ["Native Stereo draws both eyes for every picture.", "Alternate AER draws them in turn and asks for less."]),
@@ -191,10 +194,27 @@ fn keep_in_sight(s: &mut State, page: usize, lines: &[Line], line: usize) {
     s.menu.top[page] = top;
 }
 
-pub(super) fn current(s: &State) -> Option<Item> {
+/// What the cursor is on, and whether that is a large button.
+pub(super) fn place(s: &State) -> Option<(Item, bool)> {
     let page = s.menu.page;
-    let stops = stops(&lines(s, page));
-    stops.get(s.menu.cursor[page].min(stops.len().saturating_sub(1))).map(|stop| stop.2)
+    let lines = lines(s, page);
+    let stops = stops(&lines);
+    stops.get(s.menu.cursor[page].min(stops.len().saturating_sub(1))).map(|stop| (stop.2, matches!(lines[stop.0], Line::Big(_))))
+}
+
+/// Puts the cursor there again: a changed setting may show or hide others.
+pub(super) fn stay(s: &mut State, place: (Item, bool)) {
+    let page = s.menu.page;
+    let lines = lines(s, page);
+    let stops = stops(&lines);
+    let same = |stop: &(usize, usize, Item)| (stop.2, matches!(lines[stop.0], Line::Big(_))) == place;
+    let to = stops.iter().position(same).unwrap_or(s.menu.cursor[page].min(stops.len().saturating_sub(1)));
+    s.menu.cursor[page] = to;
+    keep_in_sight(s, page, &lines, stops[to].0);
+}
+
+pub(super) fn current(s: &State) -> Option<Item> {
+    place(s).map(|place| place.0)
 }
 
 pub(super) fn switches(s: &State) -> bool {
@@ -210,14 +230,7 @@ pub(super) fn act(s: &mut State, act: u32) {
     if s.menu.edit.is_some() || act & CONFIRM != 0 {
         press(s, item, act);
         if s.menu.open && s.menu.page == page {
-            // A changed setting may show or hide others: stay on this one.
-            let lines = lines(s, page);
-            let stops = stops(&lines);
-            let big = matches!(lines_now[line], Line::Big(_));
-            let same = |stop: &(usize, usize, Item)| stop.2 == item && matches!(lines[stop.0], Line::Big(_)) == big;
-            let to = stops.iter().position(same).unwrap_or(at.min(stops.len().saturating_sub(1)));
-            s.menu.cursor[page] = to;
-            keep_in_sight(s, page, &lines, stops[to].0);
+            stay(s, (item, matches!(lines_now[line], Line::Big(_))));
         }
         return;
     }
@@ -326,6 +339,18 @@ struct View {
     effect: (String, Tone),
 }
 
+fn takes_effect(s: &State, item: Item) -> (String, Tone) {
+    let native = matches!(item, Item::Opt(o) if s.opts[o].when(s.live) == When::Start(NATIVE_SIZE));
+    let (text, tone) = if native {
+        ("Every change is saved. In Native Stereo you see it when you restart the game.", Tone::Later)
+    } else if choice::restarts(s, item) {
+        ("Every change is saved. You see it when you restart the game.", Tone::Later)
+    } else {
+        ("Every change counts at once and is saved.", Tone::Now)
+    };
+    (text.to_owned(), tone)
+}
+
 fn view(s: &State, item: Item, selected: bool) -> View {
     let edit = s.menu.edit.filter(|_| selected);
     let chosen = |text: String| if edit.is_some() { format!("< {text} >") } else { text };
@@ -335,14 +360,13 @@ fn view(s: &State, item: Item, selected: bool) -> View {
             let choices = vr_choices(s, r);
             let at = edit.unwrap_or_else(|| vr_current_idx(s, r)).min(choices.len().saturating_sub(1));
             let when = vr_when(r);
-            let effect = if when.0 == "now" { ("Changes at once and is saved.", Tone::Now) } else { ("Is saved and changes when you restart the game.", Tone::Later) };
             View {
                 label,
                 value: chosen(choices.get(at).cloned().unwrap_or_default()),
                 value_at: vr_value_at(r),
                 when,
                 about: about.to_owned(),
-                effect: (effect.0.to_owned(), effect.1),
+                effect: takes_effect(s, item),
             }
         }
         Item::Opt(o) => {
@@ -353,7 +377,7 @@ fn view(s: &State, item: Item, selected: bool) -> View {
                 value_at: VALUE_AT,
                 when: when_text(opt.when(s.live)),
                 about: opt.def.about.to_owned(),
-                effect: (file::when(opt.when(s.live)), when_text(opt.when(s.live)).1),
+                effect: takes_effect(s, item),
             };
             if let (Some((text, _)), Some(var)) = (&opt.env, opt.def.env) {
                 (view.value, view.when) = (text.clone(), ("environment", Tone::Fixed));
@@ -374,17 +398,17 @@ fn view(s: &State, item: Item, selected: bool) -> View {
                 value_at: VALUE_AT,
                 when: match when {
                     _ if listening => ("listening", Tone::Later),
-                    "next start" => (when, Tone::Later),
+                    "restart" => (when, Tone::Later),
                     "rebind" => (when, Tone::Dim),
                     _ => (when, Tone::Now),
                 },
                 about: about.to_owned(),
                 effect: if listening {
                     ("Press a key or mouse button. Esc cancels, Delete clears.".to_owned(), Tone::Later)
-                } else if c == ControlRow::PromptStyle {
-                    ("Is saved to bindings.ini and changes when you restart the game.".to_owned(), Tone::Later)
+                } else if choice::restarts(s, item) {
+                    takes_effect(s, item)
                 } else {
-                    ("For playing with mouse and keyboard. Is saved to bindings.ini.".to_owned(), Tone::Now)
+                    ("For playing with mouse and keyboard. A change counts at once and is saved.".to_owned(), Tone::Now)
                 },
             }
         }
@@ -466,15 +490,12 @@ pub(super) fn panel(s: &State) -> Panel {
     rows.push(rule());
     let about = current.map(|stop| view(s, stop.2, true));
     rows.extend(about_rows(about.as_ref().map_or("", |v| v.about.as_str())));
-    let (note, tone) = match (&s.menu.note, about) {
-        (Some(note), _) => (note.clone(), Tone::Later),
-        (None, Some(view)) => view.effect,
-        (None, None) => (String::new(), Tone::Dim),
-    };
+    let note = s.menu.note.clone().map(|note| (note, Tone::Later)).or_else(|| choice::said(s));
+    let (note, tone) = note.or(about.map(|view| view.effect)).unwrap_or((String::new(), Tone::Dim));
     rows.push(row(Band::Plain, vec![span(1, note, tone)]));
     rows.push(rule());
     let edit = s.menu.edit.is_some();
-    let hints = if edit { "Left/Right choose   A/Enter set   B/Esc cancel" } else { "Up/Down move   A/Enter select   LB/RB tab   B/Esc close   F10 hide" };
+    let hints = if edit { EDIT_HINTS } else { "Up/Down move   A/Enter select   LB/RB tab   B/Esc close   F10 hide" };
     let mut foot = vec![span(1, pointer::hints(hints, edit), Tone::Dim)];
     if top + shown(&lines, top, space(page)) < lines.len() {
         foot.push(span(58, "More below", Tone::Later));
@@ -491,7 +512,7 @@ pub(super) fn show(s: &State) {
 pub(super) mod tests {
     use super::*;
     use crate::settings::menu::{DUAL_PASS_MODE, Menu, START_PAGE, change, tests::menu_with_options, wrap};
-    use crate::settings::{NATIVE_SIZE, When, native_stereo_runs};
+    use crate::settings::native_stereo_runs;
 
     /// Runs the calling test again as a process of its own with the headset on.
     pub(in crate::settings::menu) fn in_headset() -> bool {

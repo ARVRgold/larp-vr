@@ -1,5 +1,5 @@
-//! The HDR & FX page's first-person slider. Preview changes through the
-//! camera's live value, saving only on confirmation or mouse release.
+//! The HDR & FX page's first-person slider. Changes go to the camera's
+//! live value at once and to the file when a drag rests or ends.
 
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
@@ -8,7 +8,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 use super::{
     BACK, Band, CONFIRM, DOWN, LABEL_AT, LEFT, RIGHT, Row, State, Tone, UP, VALUE_AT, WHEN_AT,
 };
-use super::{change, mnk, overlay, pick, span};
+use super::start::Item;
+use super::{choice, mnk, overlay, pick, span};
 use crate::settings::{Opt, RUN_OUTPUT, ours};
 
 const START: u16 = VALUE_AT;
@@ -72,32 +73,24 @@ fn preview(s: &mut State, o: usize, index: usize) {
     ours(def.target, pick(index).map(|i| def.choices[i].value));
 }
 
-pub(super) fn cancel(s: &mut State) {
-    if let Some(slider) = &mut s.menu.slider
-        && s.menu.edit.take().is_some()
-    {
-        slider.dragging = false;
-        let opt = &s.opts[slider.option];
-        ours(opt.def.target, opt.written());
-    }
-}
-
 pub(super) fn adjust(s: &mut State, o: usize, index: usize, act: u32) {
-    if act & BACK != 0 {
-        cancel(s);
-    } else if act & CONFIRM != 0 {
-        s.menu.edit = None;
+    let to = if act & (BACK | CONFIRM) != 0 {
         if let Some(slider) = &mut s.menu.slider {
             slider.dragging = false;
         }
-        change(s, o, pick(index));
+        choice::act(s, Item::Opt(o), act);
+        return;
     } else if act & DOWN != 0 {
-        preview(s, o, 0);
+        0
     } else if act & LEFT != 0 {
-        preview(s, o, index.saturating_sub(1));
+        index.saturating_sub(1)
     } else if act & (RIGHT | UP) != 0 {
-        preview(s, o, (index + 1).min(s.opts[o].def.choices.len()));
-    }
+        (index + 1).min(s.opts[o].def.choices.len())
+    } else {
+        return;
+    };
+    preview(s, o, to);
+    choice::choose(s, Item::Opt(o), to);
 }
 
 fn cursor() -> Option<[f32; 2]> {
@@ -145,11 +138,12 @@ pub(super) fn mouse(s: &mut State) -> bool {
     let Some(column) =
         cursor().and_then(|p| overlay::menu_slider_column(output, p, slider.dragging))
     else {
-        let cancel_drag = slider.dragging;
-        if cancel_drag {
-            cancel(s);
+        // Off the window it stays where it was.
+        let (ends, o) = (slider.dragging, slider.option);
+        if ends && let Some(index) = s.menu.edit {
+            adjust(s, o, index, CONFIRM);
         }
-        return cancel_drag;
+        return ends;
     };
     drag(s, column, down)
 }
@@ -168,6 +162,7 @@ pub(super) fn drag(s: &mut State, column: f32, down: bool) -> bool {
     s.menu.note = None;
     if !slider.dragging && reset {
         preview(s, o, 0);
+        choice::drag(s, Item::Opt(o), 0);
         adjust(s, o, 0, CONFIRM);
         return true;
     }
@@ -178,6 +173,7 @@ pub(super) fn drag(s: &mut State, column: f32, down: bool) -> bool {
     slider.dragging = down;
     if changed {
         preview(s, o, index);
+        choice::drag(s, Item::Opt(o), index);
     }
     if !down {
         adjust(s, o, index, CONFIRM);
@@ -193,7 +189,7 @@ mod tests {
     use larp_game::settings::{SETTINGS, Target};
 
     #[test]
-    fn fov_previews_cancel_save_and_reset_without_changing_camera_mode() {
+    fn fov_changes_at_once_and_is_kept_without_changing_camera_mode() {
         let def = SETTINGS
             .iter()
             .find(|d| d.target == Target::FirstPersonFov)
@@ -231,8 +227,6 @@ mod tests {
             let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
             act_on(&mut s, CONFIRM);
             act_on(&mut s, RIGHT);
-            assert_eq!(first_person_fov(), Some(92.0));
-            act_on(&mut s, CONFIRM);
             assert!(s.menu.note.as_deref().unwrap().contains("Could not save"));
             assert_eq!(s.opts[0].wanted, saved);
             assert_eq!(s.opts[0].running, saved);
@@ -241,26 +235,28 @@ mod tests {
             drop(lock);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
             act_on(&mut s, CONFIRM);
-            act_on(&mut s, RIGHT);
             act_on(&mut s, CONFIRM);
+            act_on(&mut s, RIGHT);
             assert_eq!(first_person_fov(), Some(92.0));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text.replace("91", "92"));
-            act_on(&mut s, CONFIRM);
-            act_on(&mut s, LEFT);
-            act_on(&mut s, CONFIRM);
-            assert_eq!(first_person_fov(), Some(91.0));
+            act_on(&mut s, BACK);
+            assert!(s.menu.open && s.menu.edit.is_none());
+            assert_eq!(first_person_fov(), Some(92.0));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text.replace("91", "92"));
         }
-        act_on(&mut s, CONFIRM);
-        act_on(&mut s, RIGHT);
-        assert_eq!(first_person_fov(), Some(92.0));
-        assert_eq!(s.file.text(), text);
-        act_on(&mut s, BACK);
-        assert_eq!(first_person_fov(), Some(91.0));
         act_on(&mut s, CONFIRM);
         act_on(&mut s, DOWN);
         assert_eq!(first_person_fov(), None);
+        // Steps of a held direction show at once and are saved together,
+        // by closing at the latest.
+        for _ in 0..22 {
+            act_on(&mut s, RIGHT);
+        }
+        assert_eq!(first_person_fov(), Some(91.0));
+        assert_eq!(s.opts[0].wanted, None);
         close(&mut s);
         assert_eq!(first_person_fov(), Some(91.0));
+        assert_eq!(s.opts[0].wanted, saved);
         assert!(!mouse(&mut s));
         assert!(!drag(&mut s, 50.0, true));
         assert_eq!(s.file.text(), text);
