@@ -55,8 +55,8 @@ const SWING: f32 = 0.8;
 
 /// An object of the title: its place in the pool, and which use of that place.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Thing {
-    at: usize,
+pub(super) struct Thing {
+    pub at: usize,
     slot: usize,
     use_no: u32,
 }
@@ -88,21 +88,35 @@ struct Store {
     fixed: Vec<(u64, V, Instant)>,
     /// Where the palms were.
     swing: [VecDeque<(Instant, V)>; 2],
+    /// The doors around, and what the hands do with them.
+    doors: Vec<door::Door>,
+    door_hands: door::Hands,
+    door_near: [bool; 2],
+    ticked: Option<Instant>,
 }
-static STORE: Mutex<Store> = Mutex::new(Store {
-    player: 0,
-    seen: [None; 2],
-    hand: [Hand::Empty, Hand::Empty],
-    near: [None; 2],
-    was: [false; 2],
-    sweep: 0,
-    found: Vec::new(),
-    around: Vec::new(),
-    looked: None,
-    took: Duration::ZERO,
-    fixed: Vec::new(),
-    swing: [VecDeque::new(), VecDeque::new()],
-});
+impl Store {
+    const fn new(player: usize) -> Self {
+        Self {
+            player,
+            seen: [None; 2],
+            hand: [Hand::Empty, Hand::Empty],
+            near: [None; 2],
+            was: [false; 2],
+            sweep: 0,
+            found: Vec::new(),
+            around: Vec::new(),
+            looked: None,
+            took: Duration::ZERO,
+            fixed: Vec::new(),
+            swing: [VecDeque::new(), VecDeque::new()],
+            doors: Vec::new(),
+            door_hands: door::Hands::NONE,
+            door_near: [false; 2],
+            ticked: None,
+        }
+    }
+}
+static STORE: Mutex<Store> = Mutex::new(Store::new(0));
 
 /// What each hand holds, how it sits there, and where it was last drawn.
 static HOLDS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
@@ -136,7 +150,7 @@ pub fn pickup_near() -> bool {
 /// it opens. `free`: that hand has nothing else to do.
 pub fn claim(grips: [bool; 2], free: [bool; 2]) -> [bool; 2] {
     static MINE: Mutex<[Option<bool>; 2]> = Mutex::new([None; 2]);
-    let live = vr::hand_grab() != 0 && since(&TICKED) < FRESH;
+    let live = (vr::hand_grab() != 0 || vr::hand_doors() != 0) && since(&TICKED) < FRESH;
     let mut mine = MINE.lock().unwrap_or_else(|e| e.into_inner());
     ASKED.store(super::now_ms(), Release);
     std::array::from_fn(|k| {
@@ -153,10 +167,11 @@ fn known(base: usize) -> bool {
     *KNOWN.get_or_init(|| {
         // SAFETY: only read, where the memory is.
         let code = |rva: usize, len: usize| region(base + rva, len, false).then(|| unsafe { std::slice::from_raw_parts((base + rva) as *const u8, len) });
-        let commands = COMMANDS.iter().filter(|(hash, rva)| code(*rva, 0x400).is_some_and(|c| c.windows(8).any(|w| w == hash.to_le_bytes()))).count();
+        let commands = COMMANDS.iter().chain(&door::COMMANDS).filter(|(hash, rva)| code(*rva, 0x400).is_some_and(|c| c.windows(8).any(|w| w == hash.to_le_bytes()))).count();
         let functions = FUNCTIONS.iter().filter(|(bytes, rva)| code(*rva, 8).is_some_and(|c| c == bytes)).count();
-        let ok = commands == COMMANDS.len() && functions == FUNCTIONS.len();
-        vr::log_msg(&format!("vr: grab: {commands} of {} commands and {functions} of {} functions in place, ready={ok}", COMMANDS.len(), FUNCTIONS.len()));
+        let all = COMMANDS.len() + door::COMMANDS.len();
+        let ok = commands == all && functions == FUNCTIONS.len();
+        vr::log_msg(&format!("vr: grab: {commands} of {} commands and {functions} of {} functions in place, ready={ok}", all, FUNCTIONS.len()));
         ok
     })
 }
@@ -319,6 +334,14 @@ fn inside(lo: V, hi: V, p: V) -> V {
     if l > 1e-3 { add(p, scale(to, deep.min(l) / l)) } else { p }
 }
 
+/// How fast the hand is now, over the last 25 ms and more.
+fn speed(swing: &VecDeque<(Instant, V)>) -> V {
+    let Some(last) = swing.back() else { return [0.0; 3] };
+    let before = swing.iter().rev().find(|s| last.0.saturating_duration_since(s.0) >= Duration::from_millis(25));
+    let v = before.map(|b| scale(sub(last.1, b.1), 1.0 / last.0.saturating_duration_since(b.0).as_secs_f32()));
+    v.filter(|v| length(*v) < 15.0).unwrap_or([0.0; 3])
+}
+
 /// How a thing let go of flies: as fast as the hand was at its fastest within the last moment.
 fn flight(swing: &VecDeque<(Instant, V)>, now: Instant) -> V {
     let recent: Vec<_> = swing.iter().filter(|s| now.saturating_duration_since(s.0) < Duration::from_millis(220)).collect();
@@ -460,7 +483,8 @@ fn let_go(base: usize, side: usize, t: Thing, v: V) {
 /// After the title's own tick, on its thread.
 pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let base = BASE.load(Acquire);
-    let on = vr::hand_grab() != 0;
+    let (things, doors) = (vr::hand_grab() != 0, vr::hand_doors() != 0);
+    let on = things || doors;
     if base == 0 || (!on && !holds(0) && !holds(1)) || !known(base) {
         return;
     }
@@ -478,7 +502,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
                 _ => HOLDS[k].store(0, Release),
             }
         }
-        *s = Store { player, seen: [None; 2], hand: [Hand::Empty, Hand::Empty], near: [None; 2], was: [false; 2], sweep: 0, found: Vec::new(), around: Vec::new(), looked: None, took: Duration::ZERO, fixed: Vec::new(), swing: Default::default() };
+        *s = Store::new(player);
     }
     if player == 0 {
         return;
@@ -488,6 +512,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let free: [bool; 2] = std::array::from_fn(|k| asked && FREE[k].load(Acquire));
     let closed: [bool; 2] = std::array::from_fn(|k| asked && CLOSED[k].load(Acquire));
     let poses: [Option<Pose>; 2] = std::array::from_fn(|k| frame.and_then(|f| f.targets[k].and_then(|t| Pose::new(f.body, t.wrist, t.rotation))).filter(|_| free[k]));
+    let mut presses = [false; 2];
     for k in 0..2 {
         if poses[k].is_some() {
             s.seen[k] = Some(now);
@@ -505,6 +530,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         }
         let pressed = closed[k] && !s.was[k];
         s.was[k] = closed[k];
+        presses[k] = pressed;
         s.hand[k] = match std::mem::replace(&mut s.hand[k], Hand::Empty) {
             Hand::Held(t) if !pool.alive(t) => {
                 HOLDS[k].store(0, Release);
@@ -550,6 +576,30 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
             },
         };
     }
+    let dt = s.ticked.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
+    let hands = std::array::from_fn(|k| door::Palm {
+        // A thing goes first.
+        palm: poses[k].map(|p| p.palm(k)).or_else(|| s.seen[k].filter(|at| now.saturating_duration_since(*at) < LOST).and(s.swing[k].back()).map(|b| b.1))
+            .filter(|_| doors && matches!(s.hand[k], Hand::Empty) && s.near[k].is_none()),
+        speed: speed(&s.swing[k]),
+        closed: closed[k],
+        pressed: presses[k],
+    });
+    let had = (s.door_near, [0, 1].map(|k| s.door_hands.holds(k)));
+    s.door_near = s.door_hands.step(base, &s.doors, |d| pool.alive(d.t), hands, dt);
+    if s.door_hands.breaks {
+        vr::strike_door();
+    }
+    for k in 0..2 {
+        if s.door_hands.stops[k] {
+            vr::pulse(k, 0.8, 30);
+        } else if s.door_hands.holds(k) != had.1[k] {
+            vr::pulse(k, if had.1[k] { 0.25 } else { 0.7 }, 40);
+        } else if s.door_near[k] && !had.0[k] {
+            vr::pulse(k, 0.35, 50);
+        }
+        NEAR[k].store(s.near[k].is_some() || s.door_near[k], Release);
+    }
     // There are tens of thousands of them, most of them far away: a part each time.
     let began = Instant::now();
     let feet = frame.and_then(|_| read::<[f32; 4]>(player + 0x70)).map(world);
@@ -561,13 +611,20 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     if s.sweep >= pool.slots {
         s.sweep = 0;
         s.around = std::mem::take(&mut s.found);
+        s.doors.clear();
+        if doors {
+            s.doors.extend(s.around.iter().filter(|t| pool.alive(**t)).filter_map(|&t| {
+                let (_, lo, hi) = model(t)?;
+                door::Door::of(base, t, lo, hi)
+            }));
+        }
     }
     s.took = s.took.max(began.elapsed());
     if s.looked.is_none_or(|at| now.saturating_duration_since(at) > Duration::from_millis(50)) {
         s.looked = Some(now);
         let close = |t: &&Thing| pool.alive(**t) && read::<[f32; 4]>(t.at + 0x70).map(world).is_some_and(|p| points.iter().any(|&q| length(sub(p, q)) < CLOSE));
-        let things = s.around.iter().filter(close).copied().collect();
-        look(base, s, &pool, things, poses, closed, now);
+        let near = if things { s.around.iter().filter(close).copied().collect() } else { Vec::new() };
+        look(base, s, &pool, near, poses, closed, now);
     }
 }
 
@@ -599,7 +656,6 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
         if s.near[k].is_some() && s.near[k] != had {
             vr::pulse(k, 0.35, 50);
         }
-        NEAR[k].store(s.near[k].is_some(), Release);
     }
     if chatty() {
         static SEEN: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());

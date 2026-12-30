@@ -3165,7 +3165,7 @@ mod host {
         let fist_mode = larp_gpu::vr::unarmed_fist_mode();
         let swings = (fist_mode || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
         for (on, button) in [
-            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper, RIGHT_SHOULDER), (swings, X),
+            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper, RIGHT_SHOULDER), (swings || larp_gpu::vr::door_struck(), X),
             (vr.dpad_up, UP), (vr.dpad_down, DOWN), (vr.dpad_left, LEFT), (vr.dpad_right, RIGHT),
             (vr.view, VIEW), (vr.menu || (both && vr.a), MENU),
             (air_pad && vr.left_y > 0.45, UP), (air_pad && vr.left_y < -0.45, DOWN),

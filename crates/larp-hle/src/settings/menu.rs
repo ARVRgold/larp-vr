@@ -297,6 +297,7 @@ enum VrRow {
     PhoneSize,
     Holsters,
     HandGrab,
+    HandDoors,
     CarMirrors,
     LaserMenu,
     WeaponForward,
@@ -372,6 +373,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::PhoneSize,
     VrRow::Holsters,
     VrRow::HandGrab,
+    VrRow::HandDoors,
     VrRow::CarMirrors,
     VrRow::LaserMenu,
     VrRow::VirtualStock,
@@ -779,7 +781,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::VehicleHeadAim | VrRow::AimHud3d => vec!["Off".into(), "On".into()],
         VrRow::AimEye => vec!["Off (Both Eyes)".into(), "Right Eye".into(), "Left Eye".into()],
         VrRow::Holsters => vec!["Off".into(), "Last Weapon".into(), "Each Its Own".into()],
-        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::HandGrab => vec!["Off".into(), "On".into()],
+        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::HandGrab | VrRow::HandDoors => vec!["Off".into(), "On".into()],
         VrRow::ButtonLayout => vec!["Classic".into(), "One Job Per Hand".into()],
         VrRow::HandSteering => HAND_STEERING_STEPS.iter().map(|n| if *n == 0 { "Off".into() } else { format!("{n}%") }).collect(),
         VrRow::DpadMod => vec!["Thumbrest".into(), "A + B Touch".into(), "Both (Thumbrest or A+B)".into(), "Off (Physical D-Pad)".into(), "Thumbrest (Idle Right Stick)".into(), "Right Stick Click (Hold)".into()],
@@ -951,6 +953,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::PhoneSize => vr::phone_larger() as usize,
         VrRow::Holsters => vr::holsters() as usize,
         VrRow::HandGrab => vr::hand_grab() as usize,
+        VrRow::HandDoors => vr::hand_doors() as usize,
         VrRow::CarMirrors => vr::car_mirrors() as usize,
         VrRow::LaserMenu => vr::laser_menu() as usize,
         VrRow::ShotgunPump => vr::shotgun_pump() as usize,
@@ -1330,6 +1333,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::PhoneSize => vr::set_phone_larger(idx as u32),
         VrRow::Holsters => vr::set_holsters(idx as u32),
         VrRow::HandGrab => vr::set_hand_grab(idx as u32),
+        VrRow::HandDoors => vr::set_hand_doors(idx as u32),
         VrRow::CarMirrors => vr::set_car_mirrors(idx as u32),
         VrRow::LaserMenu => vr::set_laser_menu(idx as u32),
         VrRow::ShotgunPump => vr::set_shotgun_pump(idx as u32),
@@ -1440,6 +1444,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::PhoneSize => ("Phone Size", "How large the phone in your hand is drawn. A larger one also sits further from the hand."),
         VrRow::CarMirrors => ("Car Mirrors", "Turned to You: the mirrors follow your head and show both eyes the road behind you, however you sit. As Built: the title aims the one in the middle when you get in, and each eye sees its own part."),
         VrRow::HandGrab => ("Pick Up Things", "With One Job Per Hand. Reach for a loose thing with an empty hand: the controller buzzes. Close the grip to take it, let go to put it down, let go in a swing to throw it. What is fixed to the world stays."),
+        VrRow::HandDoors => ("Doors by Hand", "With One Job Per Hand. Take a door with an empty hand and close the grip: it follows your hand. Or push it open. A locked door stays shut; where the game offers to break it open, hit it hard. Off: doors open as you walk into them, which they always do."),
         VrRow::Holsters => ("Holsters", "Each Its Own: pistols at your hips, long guns behind your shoulders, knives and grenades at your chest. Close the right grip where it buzzes to draw. With a weapon in the hand it goes back, or to an empty place, where it stays from then on."),
         VrRow::LaserMenu => ("Menu Laser Pointer", "Point at this menu with the right controller: the trigger chooses, the right stick scrolls."),
         VrRow::WeaponSeat => ("Gun Grip", "As the Game Holds It: the web of your thumb lies on the back of the grip and the barrel is in line with your forearm. Earlier versions tilted the barrel down by 10 degrees. Shots go where the barrel points."),
@@ -2576,14 +2581,14 @@ fn vr_value_at(item: VrRow) -> u16 {
 fn left_out(item: VrRow) -> bool {
     match item {
         VrRow::DpadMod | VrRow::PhoneControls => larp_gpu::vr::one_job_per_hand(),
-        VrRow::HandSteering | VrRow::PhoneHand | VrRow::HandGrab => !larp_gpu::vr::one_job_per_hand(),
+        VrRow::HandSteering | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandDoors => !larp_gpu::vr::one_job_per_hand(),
         _ => false,
     }
 }
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::HandSteering | VrRow::PhoneHand | VrRow::HandGrab if left_out(item) => ("not in Classic", Tone::Fixed),
+        VrRow::HandSteering | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandDoors if left_out(item) => ("not in Classic", Tone::Fixed),
         _ if left_out(item) => ("Classic only", Tone::Fixed),
         VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists
         | VrRow::ViewTilt | VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => ("restart", Tone::Later),

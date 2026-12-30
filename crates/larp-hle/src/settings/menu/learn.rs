@@ -211,6 +211,9 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
     if vr::hand_grab() != 0 {
         foot.insert(9, key("Either grip at a loose thing", "Pick up, throw", BOTH, "Reach for a cone, a bottle, a box. When the controller buzzes, squeeze that grip and keep it held. Let go to put it down, or swing and let go to throw it."));
     }
+    if vr::hand_doors() != 0 {
+        foot.insert(9, key("Either grip at a door", "Move the door", BOTH, "Reach for a door. When the controller buzzes, squeeze that grip and move your hand: the door follows. You can also just push it. Hit a locked one hard to break it open, where that works."));
+    }
     let mut phone = if phone_on_b() {
         vec![
             key("B", "Phone", pad::B, "On foot with empty hands: tap B. The phone comes out in your right hand."),

@@ -50,7 +50,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, laser_menu, set_laser_menu, controls_learned, set_controls_learned, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
+pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, hand_doors, set_hand_doors, laser_menu, set_laser_menu, controls_learned, set_controls_learned, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
 mod pd;
 mod holster;
 pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
@@ -1162,6 +1162,15 @@ pub fn swing_melee_active() -> bool {
     active() && SWING_MELEE_UNTIL_MS.load(Ordering::Relaxed) > elapsed_ms()
 }
 
+static DOOR_STRUCK_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+/// A hand hit a door that has to be broken open: the title's button for that is held a moment.
+pub fn strike_door() {
+    DOOR_STRUCK_UNTIL_MS.store(elapsed_ms() + 250, Ordering::Relaxed);
+}
+pub fn door_struck() -> bool {
+    active() && DOOR_STRUCK_UNTIL_MS.load(Ordering::Relaxed) > elapsed_ms()
+}
+
 static MELEE_IN_HAND: AtomicU64 = AtomicU64::new(0);
 /// A blade or a club is in the right hand. Forgotten soon when it is not said again.
 pub fn set_melee_in_hand(yes: bool) {
@@ -1553,6 +1562,7 @@ pub fn save_settings() {
          holsters = {}\n\
          holster_places = {}\n\
          hand_grab = {}\n\
+         hand_doors = {}\n\
          laser_menu = {}\n\
          controls_learned = {}\n\
          phone_controls = {}\n\
@@ -1650,6 +1660,7 @@ pub fn save_settings() {
         holsters(),
         holster::kept_text(),
         hand_grab(),
+        hand_doors(),
         laser_menu(),
         controls_learned(),
         phone_controls(),
@@ -1803,6 +1814,7 @@ fn load_saved_settings() {
             "weapon_seat" => if let Ok(n) = val.parse::<u32>() { set_weapon_seat(n); loaded += 1; },
             "held_larger" => if let Ok(n) = val.parse::<u32>() { set_held_larger(n); loaded += 1; },
             "hand_grab" => if let Ok(n) = val.parse::<u32>() { set_hand_grab(n); loaded += 1; },
+            "hand_doors" => if let Ok(n) = val.parse::<u32>() { set_hand_doors(n); loaded += 1; },
             "holsters" => if let Ok(n) = val.parse::<u32>() { set_holsters(n); loaded += 1; },
             "holster_places" => { holster::read_kept(val); loaded += 1; },
             "laser_menu" => if let Ok(n) = val.parse::<u32>() { set_laser_menu(n); loaded += 1; },

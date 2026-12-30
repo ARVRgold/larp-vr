@@ -57,6 +57,8 @@ option!(WEAPON_SEAT, weapon_seat, set_weapon_seat, 1, 1);
 option!(HOLSTERS, holsters, set_holsters, 2, 2);
 /// Loose things are picked up with the grips and thrown. Only with [`one_job_per_hand`].
 option!(HAND_GRAB, hand_grab, set_hand_grab, 1, 1);
+/// Doors follow a hand that holds them and open for one that pushes. As above.
+option!(HAND_DOORS, hand_doors, set_hand_doors, 1, 1);
 /// The right controller points at the settings menu's rows and its trigger chooses them.
 option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
 /// How far the player is with the controls: 0 never told where to learn them, 1 told, 2 practised.

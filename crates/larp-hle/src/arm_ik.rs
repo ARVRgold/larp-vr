@@ -24,6 +24,8 @@ mod outfit;
 mod facing;
 #[path = "grab.rs"]
 pub mod grab;
+#[path = "door.rs"]
+mod door;
 #[path = "arsenal.rs"]
 pub mod arsenal;
 #[path = "mirrors.rs"]
