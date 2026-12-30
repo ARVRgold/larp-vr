@@ -459,7 +459,8 @@ impl Practice {
 const BOARD: u16 = 64;
 
 fn board(title: Vec<super::Span>, lit: u32, lines: Vec<super::Span>, foot: &'static str) -> Panel {
-    let rows = vec![row(Band::Title, title), row(Band::Pads { lit }, lines), rule(), row(Band::Plain, vec![span(1, foot, Tone::Dim)])];
+    // The empty line keeps the tops of the controllers clear of the title.
+    let rows = vec![row(Band::Title, title), row(Band::Plain, Vec::new()), row(Band::Pads { lit }, lines), rule(), row(Band::Plain, vec![span(1, foot, Tone::Dim)])];
     Panel { columns: BOARD, rows }
 }
 
