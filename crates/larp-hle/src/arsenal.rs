@@ -164,8 +164,9 @@ fn part_of(base: usize, of: usize, id: u32) -> usize {
     part(id)
 }
 
-/// The items of an inventory: each one's place, its name's hash and whether it is a weapon.
-fn items(inventory: usize) -> Option<Vec<(usize, u32, bool)>> {
+/// The items of an inventory: each one's name's hash and whether it is a weapon. The title keeps
+/// one inventory for both main characters: most weapons are in it twice.
+fn items(inventory: usize) -> Option<Vec<(u32, bool)>> {
     let map = read::<usize>(inventory + 0x10).filter(|&p| p >= 65536)?;
     let groups = read::<u32>(map + 0x60).filter(|n| (1..=4096).contains(n))? as usize;
     let at = read::<usize>(map + 0x68).filter(|&p| p >= 65536)?;
@@ -176,7 +177,7 @@ fn items(inventory: usize) -> Option<Vec<(usize, u32, bool)>> {
             let Some(item) = read::<usize>(group + 16 + slot * 24 + 16).filter(|&p| p >= 65536) else { continue };
             let Some(what) = read::<usize>(item + 0x38).filter(|&p| p >= 65536) else { continue };
             if let Some([hash, _, kind]) = read::<[u32; 3]>(what + 8) {
-                out.push((item, hash, kind == WEAPON));
+                out.push((hash, kind == WEAPON));
             }
         }
     }
@@ -191,12 +192,14 @@ fn group(base: usize, hash: u32) -> Option<(u32, u32)> {
     Some((group, kind))
 }
 
-/// Whether the player has it with them: long guns also stay behind in the car.
-fn with_them(base: usize, inventory: usize, hash: u32) -> bool {
-    let (mut slot, mut mode) = (-1i32, -1i32);
-    // SAFETY: checked by `known`; it reads a live inventory and writes the last two.
-    let find = unsafe { std::mem::transmute::<usize, extern "system" fn(usize, *const u32, *mut i32, *mut i32) -> usize>(base + FIND_ITEM.1) };
-    find(inventory + 0x190, &hash, &mut slot, &mut mode) != 0
+/// The item of that name that belongs to the character who is played, not to the other one. With the
+/// other's pistol in the hand the title's weapon wheel says that there is none.
+fn own(base: usize, inventory: usize, hash: u32) -> Option<usize> {
+    // Wherever it is.
+    let (slot, mode) = (-1i32, -1i32);
+    // SAFETY: checked by `known`; it only reads a live inventory and these.
+    let find = unsafe { std::mem::transmute::<usize, extern "system" fn(usize, *const u32, *const i32, *const i32) -> usize>(base + FIND_ITEM.1) };
+    Some(find(inventory + 0x190, &hash, &slot, &mode)).filter(|&item| item >= 65536)
 }
 
 fn in_hand(base: usize, player: usize) -> u32 {
@@ -252,10 +255,10 @@ pub fn tick() {
         vr::set_holsters_worth(None);
         return;
     };
-    let mut hashes: Vec<u32> = items.iter().filter(|i| i.2).map(|i| i.1).filter(|h| ![0, HANDS, UNARMED].contains(h) && !HIDDEN.contains(h)).collect();
+    let mut hashes: Vec<u32> = items.iter().filter(|i| i.1).map(|i| i.0).filter(|h| ![0, HANDS, UNARMED].contains(h) && !HIDDEN.contains(h)).collect();
     hashes.sort_unstable();
     hashes.dedup();
-    let carried: Vec<(u32, Class)> = hashes.iter().filter(|&&h| with_them(base, inventory, h))
+    let carried: Vec<(u32, Class)> = hashes.iter().filter(|&&h| own(base, inventory, h).is_some())
         .filter_map(|&h| group(base, h).and_then(|(group, kind)| Some((h, class(group, kind)?)))).collect();
     s.slots = assign(&carried, &vr::holster_kept(), s.slots);
     let held = in_hand(base, player);
@@ -298,7 +301,7 @@ pub fn tick() {
     s.last = Some(now);
     match act(place) {
         Act::Draw(want) => {
-            let given = items.iter().find(|i| i.1 == want).is_some_and(|i| equip(base, id, manager, i.0));
+            let given = own(base, inventory, want).is_some_and(|item| equip(base, id, manager, item));
             vr::log_msg(&format!("vr: holsters: place {place}, held={held:08x}: asked for {want:08x}, given={given}"));
             s.check = given.then_some((want, now));
         }
