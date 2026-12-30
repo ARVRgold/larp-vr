@@ -316,8 +316,8 @@ const PATCH_TARGETS: [(u32, usize, &str); 9] = [
     (HASH_VEH_CAR_AIM, SLOT_VEHICLE_AIM, "INPUT_VEH_CAR_AIM"),
 ];
 
-/// Boat aim shares `SLOT_VEHICLE_AIM` with car aim.
-const EXTRA_VEHICLE_AIM_HASH: u32 = HASH_VEH_BOAT_AIM;
+/// Share `SLOT_VEHICLE_AIM` with car aim.
+const MORE_VEHICLE_AIMS: [(u32, &str); 2] = [(HASH_VEH_BOAT_AIM, "INPUT_VEH_BOAT_AIM"), (joaat("INPUT_VEH_AIM"), "INPUT_VEH_AIM")];
 
 /// PC-only controls with no console mapping: created via `MAPPING_CTOR` and kept
 /// active alongside `INPUT_JUMP`.
@@ -363,7 +363,7 @@ fn ptr_ok(at: u64) -> bool {
 }
 
 fn slot_for_hash(hash: u32) -> Option<usize> {
-    if hash == EXTRA_VEHICLE_AIM_HASH {
+    if MORE_VEHICLE_AIMS.iter().any(|aim| aim.0 == hash) {
         return Some(SLOT_VEHICLE_AIM);
     }
     PATCH_TARGETS
@@ -373,8 +373,8 @@ fn slot_for_hash(hash: u32) -> Option<usize> {
 }
 
 fn label_for_hash(hash: u32) -> &'static str {
-    if hash == EXTRA_VEHICLE_AIM_HASH {
-        return "INPUT_VEH_BOAT_AIM";
+    if let Some((_, label)) = MORE_VEHICLE_AIMS.iter().find(|aim| aim.0 == hash) {
+        return label;
     }
     PATCH_TARGETS
         .iter()
@@ -1935,6 +1935,13 @@ fn vk_down(vk: u8) -> bool {
     }
 }
 
+/// The VR controllers aim from a vehicle. On the pad that is LB, held, which is the weapon wheel too.
+static VR_AIMS: AtomicBool = AtomicBool::new(false);
+
+pub fn aim_from_vehicle(on: bool) {
+    VR_AIMS.store(on, Ordering::Release);
+}
+
 unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool, vehicle_seated: bool) {
     let in_world = in_world
         && cfg.enabled
@@ -1976,7 +1983,7 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool
         in_world && vk_down(cfg.quick_throw),         // SLOT_QUICK_THROW
         in_world && vk_down(cfg.switch_shoulder),     // SLOT_SWITCH_SHOULDER
         in_world && vk_down(cfg.dive),                // SLOT_DIVE
-        vehicle_aim,                                  // SLOT_VEHICLE_AIM
+        vehicle_aim || VR_AIMS.load(Ordering::Acquire), // SLOT_VEHICLE_AIM
     ];
 
     // SAFETY: verified `KBM_SET_SOURCE` prologue and `KBM_DEVICE` address.

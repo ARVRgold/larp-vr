@@ -276,10 +276,14 @@ pub fn hide() {
     take_away(Place::Middle);
 }
 
-/// Shows `panel` over the live 3D view in the headset, above its centre. Unlike [`show`] it
+static VIEW_AT: AtomicU32 = AtomicU32::new(28);
+
+/// Shows `panel` over the live 3D view in the headset. Unlike [`show`] it
 /// is not a menu to the VR path (`menu_shown` stays false), so head and hands stay tracked:
 /// weapon calibration needs to see the weapon move while a value is chosen.
-pub fn show_in_view(panel: Panel) {
+/// `at`: where its top is, in hundredths of the view's height.
+pub fn show_in_view(panel: Panel, at: u32) {
+    VIEW_AT.store(at, Ordering::Relaxed);
     put(Place::View, panel);
 }
 
@@ -1514,7 +1518,7 @@ mod copy {
             Place::Top => ((output.0.saturating_sub(panel.0)) / 2, (inset + pad_y).min(max_y)),
             Place::Middle => ((output.0.saturating_sub(panel.0)) / 2, (output.1.saturating_sub(panel.1)) / 2),
             // Over the title's own marks, and no further up than the eyes go with ease.
-            Place::View => (max_x / 2, ((output.1 as f32 * 0.28) as u32).min(max_y)),
+            Place::View => (max_x / 2, ((output.1 as f32 * super::VIEW_AT.load(super::Ordering::Relaxed) as f32 * 0.01) as u32).min(max_y)),
             Place::Screen => (max_x / 2, ((output.1 as f32 * 0.25) as u32).min(max_y)),
         }
     }

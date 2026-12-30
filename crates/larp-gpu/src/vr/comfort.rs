@@ -68,9 +68,23 @@ option!(BUTTON_LAYOUT, button_layout, set_button_layout, 1, 1);
 pub fn one_job_per_hand() -> bool {
     button_layout() == 1
 }
-/// Steering by moving the left hand while its grip is held: 0 off, then how far it has to move,
-/// 1 far, 2 middle, 3 little. Only with [`one_job_per_hand`].
-option!(HAND_STEERING, hand_steering, set_hand_steering, 3, 2);
+/// Steering by moving the left hand while its grip is held: 0 off, else how much a move of the hand
+/// steers, in percent. Only with [`one_job_per_hand`].
+static HAND_STEERING: AtomicU32 = AtomicU32::new(100);
+pub fn hand_steering() -> u32 {
+    HAND_STEERING.load(Relaxed)
+}
+/// The first builds with this kept 1 to 3: a far, a middle and a short way.
+pub fn set_hand_steering(n: u32) {
+    HAND_STEERING.store(match n { 0 => 0, 1 => 70, 2 => 100, 3 => 150, n => n.clamp(40, 200) }, Relaxed)
+}
+/// With [`one_job_per_hand`], the hand that has the phone: 0 the left one, with its grip and stick
+/// and its X and Y; 1 the right one, as the title has it, with B to take it out, the right stick to
+/// move on it and the title's own keys.
+option!(PHONE_HAND, phone_hand, set_phone_hand, 1);
+pub fn phone_in_left_hand() -> bool {
+    one_job_per_hand() && phone_hand() == 0
+}
 /// How much larger the phone is drawn, and further from the wrist: 10% each.
 option!(PHONE_LARGER, phone_larger, set_phone_larger, 5);
 pub fn phone_size() -> f32 {

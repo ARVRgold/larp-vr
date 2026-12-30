@@ -78,7 +78,7 @@ fn group(row: VrRow) -> usize {
         | RevolverReload | WeaponRecoil | ShotgunPump | WeaponSync | WeaponFingers | BarrelShots | AimDot | MotionControls | AimEye
         | VehicleHeadAim | Holsters | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
-        ButtonLayout | HandSteering | DpadMod | PhoneControls | PhoneSize | LaserMenu | HandMarkers => 3,
+        ButtonLayout | HandSteering | PhoneHand | DpadMod | PhoneControls | PhoneSize | LaserMenu | HandMarkers => 3,
         HudScale | HudFollow | AimHud3d | MenuScreen | EdgeFade => 4,
         ConsoleProfile | AdaptiveLod | AdaptiveCrowd | RayTracing | RtPerEye | RtHistoryFix | RtReflHistory | HairSync | FoveatedDlss
         | CheekyPeriphDlaa | DlssNr | DlssNrStyle | Vrs => 5,
@@ -442,7 +442,7 @@ fn icon(item: Item) -> Icon {
         Item::Vr(VrRow::DpadMod) => Icon::Cross,
         Item::Vr(VrRow::ButtonLayout | VrRow::HandSteering) => Icon::Controllers,
         Item::Vr(VrRow::PerfOverlay) => Icon::Speed,
-        Item::Vr(VrRow::PhoneControls | VrRow::PhoneSize) => Icon::Phone,
+        Item::Vr(VrRow::PhoneHand | VrRow::PhoneControls | VrRow::PhoneSize) => Icon::Phone,
         Item::Opt(_) => Icon::Speed,
         _ => Icon::Button,
     }
@@ -714,7 +714,7 @@ pub(super) mod tests {
         let row = |s: &State, r| { let v = view(s, Item::Vr(r), false); (v.when.0, v.effect.0) };
         let of = |s: &State| lines(s, LEARN_PAGE).iter().take(2).flat_map(Line::items).collect::<Vec<_>>();
         larp_gpu::vr::set_button_layout(1);
-        assert_eq!(of(&s), [Item::Practice, Item::Vr(VrRow::ButtonLayout), Item::Vr(VrRow::HandSteering), Item::Control(ControlRow::PromptStyle)]);
+        assert_eq!(of(&s), [Item::Practice, Item::Vr(VrRow::ButtonLayout), Item::Vr(VrRow::HandSteering), Item::Vr(VrRow::PhoneHand)]);
         assert_eq!([VrRow::DpadMod, VrRow::PhoneControls, VrRow::HandSteering].map(|r| row(&s, r).0), ["Classic only", "Classic only", "now"]);
         assert!(row(&s, VrRow::DpadMod).1.ends_with("only in aircraft.") && row(&s, VrRow::PhoneControls).1.ends_with("do not use this."));
         // The large button of the page changes it, and the page follows.

@@ -396,6 +396,12 @@ pub(crate) fn in_world() -> bool {
     base != 0 && in_play(base)
 }
 
+/// What [`seat`] last found the player in is a motorcycle or a bicycle.
+static ON_TWO_WHEELS: AtomicBool = AtomicBool::new(false);
+pub(crate) fn on_two_wheels() -> bool {
+    ON_TWO_WHEELS.load(Ordering::Relaxed)
+}
+
 /// Where the local player sits (`None` on foot, out of play, or unhooked).
 pub fn seat() -> Seat {
     static LAST: AtomicU8 = AtomicU8::new(0);
@@ -429,6 +435,7 @@ pub fn seat() -> Seat {
             }
         }
     };
+    ON_TWO_WHEELS.store(matches!(veh_type, Some(7 | 8)), Ordering::Relaxed);
     let code = seat as u8;
     if LAST.swap(code, Ordering::Relaxed) != code {
         tracing::debug!(?seat, ?veh_type, wheelchair, "vehicle controls: seat changed");

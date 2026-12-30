@@ -2251,6 +2251,7 @@ impl State {
             let asks = if holding || f10_open() { 0 } else { VR_ASKS.load(Ordering::Relaxed) };
             let native = combined.buttons & (OTHER_BUTTONS.load(Ordering::Relaxed) | typed.buttons);
             crate::native_actions::own_actions(native, std::array::from_fn(|i| asks & (1 << i) != 0));
+            crate::native_actions::aim_from_vehicle(asks & 1 << 3 != 0);
         }
         self.update(devices, PAD, Some(Value::Pad(combined)), now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
@@ -3096,7 +3097,7 @@ mod host {
             Seat::AircraftPilot => Place::Air,
         };
         // On the phone the title puts crouching away.
-        let phone = place != Place::Menu && crate::arm_ik::phone_out() && !crate::native_actions::may_crouch();
+        let phone = !matches!(place, Place::Menu | Place::Air) && crate::arm_ik::phone_out() && !crate::native_actions::may_crouch();
         let mut grips = GRIPS.lock().unwrap_or_else(|e| e.into_inner());
         let pressed = [vr.a, vr.b, vr.x, vr.y];
         // Each has something to do there that lasts.
@@ -3114,7 +3115,6 @@ mod host {
         drop(taken);
         let at_holster = larp_gpu::vr::holsters() != 0 && larp_gpu::vr::holster_reached() && place == Place::Foot && !phone;
         let (right, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(held[1], at_holster, now);
-        let armed = larp_gpu::vr::current_weapon() != 0;
         // The title turns an aircraft with both sticks and both grips.
         let air_pad = place == Place::Air && larp_gpu::vr::other_dpad_mod(vr);
         let input = Held {
@@ -3122,21 +3122,32 @@ mod host {
             phone,
             wheel: larp_gpu::vr::radial_wheel_open(),
             steers: larp_gpu::vr::hand_steering() != 0,
-            magazine: armed && larp_gpu::vr::manual_reload() != 0,
+            magazine: larp_gpu::vr::current_weapon() != 0 && larp_gpu::vr::manual_reload() != 0 && place == Place::Foot,
+            // Seen only in first person.
+            armed: if place == Place::Foot { larp_gpu::vr::current_weapon() != 0 } else { !crate::firstperson::on() || crate::arm_ik::weapon_out_in_vehicle() },
+            phone_right: !larp_gpu::vr::phone_in_left_hand(),
+            free: crate::native_actions::may_crouch(),
             grips: [held[0], right],
             stick: [vr.left_x, vr.left_y],
             left_click: vr.left_stick_click,
             right_click: vr.right_stick_click,
+            right_stick: [vr.right_x, vr.right_y],
             keys,
+            busy: crate::arm_ik::gunplay::left_hand_busy(),
+            triggers: [trig_dz(vr.left_trigger), trig_dz(vr.right_trigger)],
         };
-        let Given { mut buttons, crouch, cover, stick_taken } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
+        let Given { mut buttons, crouch, cover, aims, stick_taken, right_taken, right_trigger: gas } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
         let looks_behind = vr.right_stick_click && !larp_gpu::vr::look_behind_off();
-        super::VR_ASKS.store(u32::from(crouch) | u32::from(cover) << 1 | u32::from(looks_behind) << 2, Ordering::Relaxed);
-        larp_gpu::vr::set_hand_steers(place == Place::Wheel);
+        super::VR_ASKS.store(u32::from(crouch) | u32::from(cover) << 1 | u32::from(looks_behind) << 2 | u32::from(aims) << 3, Ordering::Relaxed);
+        let car = crate::vehicle::seat() == Seat::Driver && !crate::vehicle::on_two_wheels();
+        larp_gpu::vr::set_hand_steers(place == Place::Wheel && !(phone && larp_gpu::vr::phone_in_left_hand()), car);
         larp_game::prompts::on_the_other_hand(match place {
-            Place::Menu | Place::Wheel | Place::Air => 0,
             // Y, B, A and X; LB and RB.
-            _ if phone => 0x00f0,
+            _ if phone && larp_gpu::vr::phone_in_left_hand() => 0x00f0,
+            _ if phone => 0,
+            Place::Menu | Place::Air => 0,
+            // The right hand's are both the weapon wheel and, with the trigger, the shots.
+            Place::Wheel => 0x0100,
             Place::Foot | Place::Seat => 0x0900,
         });
 
@@ -3153,9 +3164,14 @@ mod host {
                 buttons |= button;
             }
         }
-        let (mut left_x, mut left_y) = if stick_taken || air_pad { (0.0, 0.0) } else { stick_dz(vr.left_x, vr.left_y) };
+        let (mut left_x, mut left_y) = stick_dz(vr.left_x, vr.left_y);
+        for (axis, taken) in [&mut left_x, &mut left_y].into_iter().zip(stick_taken) {
+            if taken || air_pad {
+                *axis = 0.0;
+            }
+        }
         let picks = crate::native_actions::right_stick_context(crate::vehicle::seat) == crate::native_actions::StickContext::Minigame;
-        let (right_x, right_y) = after_the_lock(&LOCK, picks, stick_dz(vr.right_x, vr.right_y));
+        let (right_x, right_y) = if right_taken { (0.0, 0.0) } else { after_the_lock(&LOCK, picks, stick_dz(vr.right_x, vr.right_y)) };
         if !larp_gpu::vr::in_vehicle() && (left_x != 0.0 || left_y != 0.0) && !phone {
             let yaw_off = larp_gpu::vr::move_yaw_offset();
             if yaw_off.abs() > 1e-4 {
@@ -3170,7 +3186,7 @@ mod host {
         }
         let pointed = menumouse::vr_pointer(larp_gpu::vr::map_pointer_uv(), trig_dz(vr.right_trigger), right_y);
         buttons |= pointed.buttons;
-        let triggers = [trig_dz(vr.left_trigger), trig_dz(vr.right_trigger)];
+        let triggers = [trig_dz(vr.left_trigger), gas];
         let mut fists = FISTS.lock().unwrap_or_else(|e| e.into_inner());
         let [left_trigger, right_trigger] = if fist_mode {
             fists.pass(triggers, now)
@@ -3203,7 +3219,7 @@ mod host {
             return Some(one_job_per_hand(&vr));
         }
         super::GRIPS_APART.store(false, Ordering::Relaxed);
-        larp_gpu::vr::set_hand_steers(false);
+        larp_gpu::vr::set_hand_steers(false, true);
         larp_game::prompts::on_the_other_hand(0);
         let mut buttons = 0u32;
         let thumbrest_mod = larp_gpu::vr::dpad_mod_active(&vr);

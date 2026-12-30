@@ -158,7 +158,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     let head = axes.map(|axes| axes.map(|a| dot(a, sub(world(cam[3]), world(body[3])))));
     let down = axes.map_or([0.0, 0.0, -1.0], |axes| axes.map(|a| -a[2]));
     let busy = gunplay::step(player, &mut targets, carried.as_ref(), head, down);
-    let supported = apply_two_hand(&mut targets, carried.filter(|c| !busy && gunplay::is_gun(c.handle)).map(|c| {
+    let supported = apply_two_hand(&mut targets, carried.filter(|c| !busy && !vr::in_vehicle() && gunplay::is_gun(c.handle)).map(|c| {
         let back = scale(qrot(c.hold.turn, [1.0, 0.0, 0.0]), gunplay::pumped());
         Hold { support: sub(c.hold.support, back), ..c.hold }
     }), stance);
@@ -185,7 +185,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     let to_body = |v: V| axes.map(|axes| axes.map(|a| dot(a, v)));
     let posture = body::posture(to_body(moved)?, to_body(xyz(cam[1]))?, to_body(xyz(cam[2]))?, carried.is_some());
     // The title's own eye is where its body belongs under, also with the head moved from there.
-    let facing = vr::body_turn_limit().zip(head).map_or(Facing::NONE, |(limit, head)| {
+    let facing = vr::body_turn_limit().filter(|_| !vr::in_vehicle()).zip(head).map_or(Facing::NONE, |(limit, head)| {
         static FOLLOW: Mutex<Option<Follow>> = Mutex::new(None);
         let mut follow = FOLLOW.lock().unwrap_or_else(|e| e.into_inner());
         let by = Follow::step(&mut follow, player, posture.yaw, limit, Instant::now());
@@ -211,9 +211,10 @@ pub fn camera(cam: Matrix, moved: V) {
     if !vr::larp_arms() && INSTANCE.load(Relaxed) == 0 {
         return;
     }
+    vr::set_hands_in_vehicle(!arms_are_the_titles());
     let frame = if vr::larp_arms()
         && crate::firstperson::on()
-        && !vr::in_vehicle()
+        && !arms_are_the_titles()
         && !crate::vehicle::is_cinematic_camera_active()
         && !crate::mouselook::look_locked()
     {
@@ -1634,8 +1635,7 @@ fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[
                 rig.each_ref().map(|a| a.joints)
             ));
             let skeleton = gunplay::read_skeleton(data, p);
-            *BONES.lock().unwrap_or_else(|e| e.into_inner()) =
-                skeleton.as_ref().map(|(names, _)| (names.clone(), p.to_vec())).unwrap_or_default();
+            keep_names(skeleton.as_ref().map(|(names, _)| names), p);
             let body = skeleton.as_ref().ok_or("no skeleton".to_string()).and_then(|(names, rest)| body::map(names, p, rest));
             vr::log_msg(&format!("vr: body rig found={} {}", body.is_ok(), body.as_ref().err().map_or("", String::as_str)));
             let body = body.ok();
@@ -1651,7 +1651,8 @@ fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[
         let cache = cache.as_ref()?;
         let map = cache.body.as_ref().filter(|_| vr::body_ik() != 0);
         let posture = facing.posture(body::Posture { lean: scale(frame.posture.lean, 1.0 / size), ..frame.posture });
-        let posture = (vr::body_ik() == 2).then_some(&posture);
+        // A seat holds the body.
+        let posture = (vr::body_ik() == 2 && !vr::in_vehicle()).then_some(&posture);
         posed = map.and_then(|map| {
             let mut state = BODY.lock().unwrap_or_else(|e| e.into_inner());
             body::pose(map, live, targets, posture, frame.when, state.get_or_insert_default())
@@ -1762,8 +1763,18 @@ pub unsafe fn before(s: usize, out: usize) -> Option<Restore> {
             return None;
         }
     }
+    static NAMED: AtomicUsize = AtomicUsize::new(0);
+    if arms_are_the_titles() && NAMED.load(Relaxed) < 20 && BONES.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty() {
+        NAMED.fetch_add(1, Relaxed);
+        let bones = read::<i32>(s.checked_add(0x1d0)?).and_then(|n| usize::try_from(n).ok()).filter(|n| (32..4096).contains(n))?;
+        let data = read::<usize>(s.checked_add(0x18)?)?;
+        let parents = read::<usize>(data.checked_add(0x40)?).filter(|p| p % 2 == 0 && region(*p, 2 * bones, false))?;
+        // SAFETY: the title's own array, alive for this callback, its place and size checked.
+        let parents = unsafe { std::slice::from_raw_parts(parents as *const i16, bones) };
+        keep_names(gunplay::read_skeleton(data, parents).as_ref().map(|(names, _)| names), parents);
+    }
     if !crate::firstperson::on()
-        || vr::in_vehicle()
+        || arms_are_the_titles()
         || !vr::head_tracking_live()
         || crate::vehicle::is_cinematic_camera_active()
         || crate::mouselook::look_locked()
@@ -3468,19 +3479,77 @@ fn now_ms() -> u64 {
     START.elapsed().as_millis() as u64 + 1
 }
 
-/// Whether the player holds the phone, on foot and in first person.
+/// Whether the player holds the phone, in first person.
 pub fn phone_out() -> bool {
     let seen = PHONE_SEEN.load(Relaxed);
     seen != 0 && now_ms().saturating_sub(seen) < 300
 }
 
+/// When one of the player's weapons was last in a hand in a vehicle.
+static WEAPON_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a weapon is drawn in a vehicle, in first person.
+pub fn weapon_out_in_vehicle() -> bool {
+    let seen = WEAPON_SEEN.load(Relaxed);
+    vr::in_vehicle() && seen != 0 && now_ms().saturating_sub(seen) < 300
+}
+
+/// In a vehicle the arms are the title's, on the wheel, until the phone or a weapon is out: then
+/// the hands have what the player set, whichever the title gave it.
+fn arms_are_the_titles() -> bool {
+    vr::in_vehicle()
+        && !(vr::one_job_per_hand() && (phone_out() || weapon_out_in_vehicle()) && crate::vehicle::seat() != crate::vehicle::Seat::AircraftPilot)
+}
+
+/// Finds the phone or a weapon in the player's hand in a vehicle, also while the arms are the title's.
+fn note_in_hand(entity: usize, lookup: extern "system" fn(u32) -> usize) {
+    let found = || {
+        let player = read::<usize>(BASE.load(Acquire).checked_add(PLAYER_SLOT)?)?;
+        let handle = read::<u32>(entity + 0x9c)?;
+        let record = lookup(handle);
+        if record < 65536 || !attached_to(record, player) {
+            return None;
+        }
+        let pair = read::<u32>(record.checked_add(0x148)?)?;
+        let (bone, own) = (usize::try_from(pair as i16).ok()?, (pair >> 16) as i16);
+        if own < 0 {
+            return is_phone(entity).then_some(&PHONE_SEEN);
+        }
+        if !gunplay::is_weapon(player, entity, handle) {
+            return None;
+        }
+        let path = bone_path(bone);
+        static LAST: AtomicUsize = AtomicUsize::new(usize::MAX);
+        if LAST.swap(bone, Relaxed) != bone {
+            vr::log_msg(&format!("vr: weapon in a vehicle handle={handle:08x} bone={bone} on={path}"));
+        }
+        in_a_hand(&path).then_some(&WEAPON_SEEN)
+    };
+    if let Some(seen) = found() {
+        seen.store(now_ms(), Relaxed);
+    }
+}
+
+/// Not in a holster or on the back.
+fn in_a_hand(path: &str) -> bool {
+    path.contains("_hand") && !path.starts_with("hh_")
+}
+
+#[test]
+fn a_weapon_is_out_when_it_hangs_on_a_hand() {
+    assert!(in_a_hand("ph_l_hand < skel_l_hand < skel_l_forearm"));
+    assert!(!in_a_hand("hh_r_waistfront < hh_r_waistfront_root < bm_stomach_r_low < skel_pelvis") && !in_a_hand(""));
+}
+
 /// When it was last drawn in the left hand, where `one_job_per_hand` has it.
 static PHONE_LEFT: AtomicU64 = AtomicU64::new(0);
 
+/// When a weapon the title has in the left hand was last drawn in the right one, in a vehicle.
+static WEAPON_RIGHT: AtomicU64 = AtomicU64::new(0);
+
 /// Whether both hands have changed over, fingers and all.
 fn hands_changed_over() -> bool {
-    let seen = PHONE_LEFT.load(Relaxed);
-    seen != 0 && now_ms().saturating_sub(seen) < 300
+    [&PHONE_LEFT, &WEAPON_RIGHT].iter().map(|at| at.load(Relaxed)).any(|seen| seen != 0 && now_ms().saturating_sub(seen) < 300)
 }
 
 /// A place in one hand, as the other has it: the hands' axes are ahead, up and right.
@@ -3569,6 +3638,10 @@ fn only_a_flat_thing_of_its_size_is_the_phone() {
 /// The player's bones by name, each with its parent.
 static BONES: Mutex<(Vec<String>, Vec<i16>)> = Mutex::new((Vec::new(), Vec::new()));
 
+fn keep_names(names: Option<&Vec<String>>, parents: &[i16]) {
+    *BONES.lock().unwrap_or_else(|e| e.into_inner()) = names.map(|names| (names.clone(), parents.to_vec())).unwrap_or_default();
+}
+
 /// A bone's name and those above it.
 fn bone_path(bone: usize) -> String {
     let bones = BONES.lock().unwrap_or_else(|e| e.into_inner());
@@ -3624,12 +3697,17 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
         || entity < 65536
         || out.is_null()
         || !crate::firstperson::on()
-        || vr::in_vehicle()
         || !vr::head_tracking_live()
         || crate::vehicle::is_cinematic_camera_active()
         || crate::mouselook::look_locked()
     {
         return;
+    }
+    if vr::in_vehicle() {
+        note_in_hand(entity, lookup);
+        if arms_are_the_titles() {
+            return;
+        }
     }
     let player = PLAYER.load(Acquire);
     if player == 0 || INSTANCE.load(Acquire) == 0 {
@@ -3759,13 +3837,17 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
             continue;
         }
         let (mut side, mut w, mut moved) = (side, w, false);
-        if side == 0 && ours && known_long_weapon(entity) {
+        let in_vehicle = vr::in_vehicle() && gunplay::is_weapon(player, entity, handle);
+        if side == 0 && ours && (in_vehicle || known_long_weapon(entity)) {
             let held = *RIGHT_HELD.lock().unwrap_or_else(|e| e.into_inner());
             let right = wrists[1].as_ref().filter(|r| {
                 r.player == player && frame.targets[1].is_some() && r.when.elapsed() < Duration::from_millis(300)
             });
             if let Some(right) = right.filter(|_| right_hand_free(held, handle, Instant::now())) {
                 (side, w, moved) = (1, right, true);
+                if in_vehicle {
+                    WEAPON_RIGHT.store(now_ms(), Relaxed);
+                }
             }
         }
         let anim_dist = if moved { None } else { w.distance_from_animation(rows) };
@@ -3939,7 +4021,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 PHONE_SEEN.store(now_ms(), Relaxed);
                 // Out of the hand by as much as it grows, about the middle of the palm.
                 if let Some(axes) = basis(body) {
-                    let other = wrists[0].as_ref().filter(|l| side == 1 && vr::one_job_per_hand() && live(l) && frame.targets[0].is_some());
+                    let other = wrists[0].as_ref().filter(|l| side == 1 && vr::phone_in_left_hand() && live(l) && frame.targets[0].is_some());
                     let (mut wrist, mut socket) = (wrist, palm_socket());
                     if let Some(left) = other.map(|l| &l.motion) {
                         new = in_the_other_hand(new, (world(body[3]), axes), wrist, left);

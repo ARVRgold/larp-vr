@@ -95,6 +95,7 @@ fn turn_page(s: &mut State, step: isize) {
     s.menu.page = tabs[(at + step).rem_euclid(tabs.len() as isize) as usize];
 }
 
+const HAND_STEERING_STEPS: &[u32] = &[0, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 175, 200];
 const VR_VFOV_CLAMP_STEPS: &[u32] = &[105, 100, 95, 90, 85, 80, 75, 70, 65, 0];
 const VR_SCALE_STEPS: &[f32] = &[0.50, 0.75, 0.85, 1.00, 1.15, 1.25, 1.50, 2.00];
 const VR_SHARP_STEPS: &[f32] = &[0.0, 0.2, 0.4, 0.6, 0.8, 1.0];
@@ -274,6 +275,7 @@ enum VrRow {
     HandMarkers,
     ButtonLayout,
     HandSteering,
+    PhoneHand,
     DpadMod,
     WeaponCalibration,
     WeaponSeat,
@@ -346,6 +348,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::VehicleHeadAim,
     VrRow::ButtonLayout,
     VrRow::HandSteering,
+    VrRow::PhoneHand,
     VrRow::HandMarkers,
     VrRow::DpadMod,
     VrRow::WeaponSeat,
@@ -771,7 +774,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::AimEye => vec!["Off (Both Eyes)".into(), "Right Eye".into(), "Left Eye".into()],
         VrRow::HandMarkers | VrRow::LaserMenu | VrRow::Holsters => vec!["Off".into(), "On".into()],
         VrRow::ButtonLayout => vec!["Classic".into(), "One Job Per Hand".into()],
-        VrRow::HandSteering => vec!["Off".into(), "Far".into(), "Medium".into(), "Short".into()],
+        VrRow::HandSteering => HAND_STEERING_STEPS.iter().map(|n| if *n == 0 { "Off".into() } else { format!("{n}%") }).collect(),
         VrRow::DpadMod => vec!["Thumbrest".into(), "A + B Touch".into(), "Both (Thumbrest or A+B)".into(), "Off (Physical D-Pad)".into(), "Thumbrest (Idle Right Stick)".into(), "Right Stick Click (Hold)".into()],
         VrRow::Recenter => vec!["Recenter Now".into()],
         VrRow::WeaponCalibration => vec!["Open >".into()],
@@ -783,6 +786,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::WeaponSync => vec!["Last Hand Pose".into(), "Newest".into()],
         VrRow::BodyModel => vec!["Old Arms".into(), "New Arms".into(), "New Arms + Body".into()],
         VrRow::HeldSize => (0..=4).map(|n| format!("{}%", 100 + 5 * n)).collect(),
+        VrRow::PhoneHand => vec!["Left Hand".into(), "Right Hand, B Opens".into()],
         VrRow::PhoneControls => vec!["D-Pad Modifier".into(), "Right Stick".into(), "Right Stick, B Opens".into()],
         VrRow::PhoneSize => (0..=5).map(|n| format!("{}%", 100 + 10 * n)).collect(),
         VrRow::BodyTurn => vec!["Off".into(), "Past 45 Degrees".into(), "Always".into()],
@@ -918,7 +922,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::AimEye => (vr::aim_eye() as usize).min(2),
         VrRow::HandMarkers => usize::from(vr::hand_markers()),
         VrRow::ButtonLayout => vr::button_layout() as usize,
-        VrRow::HandSteering => vr::hand_steering() as usize,
+        VrRow::HandSteering => nearest_u32(HAND_STEERING_STEPS, vr::hand_steering()),
         VrRow::DpadMod => (vr::dpad_mod_mode() as usize).min(5),
         VrRow::Recenter => 0,
         VrRow::VirtualStock => vr::virtual_stock() as usize,
@@ -931,6 +935,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::BodyTurn => vr::body_turn() as usize,
         VrRow::HeldSize => vr::held_larger() as usize,
         VrRow::WeaponSeat => vr::weapon_seat() as usize,
+        VrRow::PhoneHand => vr::phone_hand() as usize,
         VrRow::PhoneControls => vr::phone_controls() as usize,
         VrRow::PhoneSize => vr::phone_larger() as usize,
         VrRow::Holsters => vr::holsters() as usize,
@@ -1292,7 +1297,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::AimEye => vr::set_aim_eye(idx as u32),
         VrRow::HandMarkers => vr::set_hand_markers(idx != 0),
         VrRow::ButtonLayout => vr::set_button_layout(idx as u32),
-        VrRow::HandSteering => vr::set_hand_steering(idx as u32),
+        VrRow::HandSteering => vr::set_hand_steering(HAND_STEERING_STEPS[idx.min(HAND_STEERING_STEPS.len() - 1)]),
         VrRow::DpadMod => vr::set_dpad_mod_mode(idx as u32),
         VrRow::Recenter => vr::recenter(),
         VrRow::WeaponCalibration => open_weapon_menu(s),
@@ -1306,6 +1311,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::BodyTurn => vr::set_body_turn(idx as u32),
         VrRow::HeldSize => vr::set_held_larger(idx as u32),
         VrRow::WeaponSeat => vr::set_weapon_seat(idx as u32),
+        VrRow::PhoneHand => vr::set_phone_hand(idx as u32),
         VrRow::PhoneControls => vr::set_phone_controls(idx as u32),
         VrRow::PhoneSize => vr::set_phone_larger(idx as u32),
         VrRow::Holsters => vr::set_holsters(idx as u32),
@@ -1413,7 +1419,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::WeaponFingers => ("Weapon Hand Poses", "Fingers close around each weapon, its foregrip, magazine and slide."),
         VrRow::BarrelShots => ("Shots From Barrel", "Bullets leave the muzzle along the barrel, so you can aim with the weapon's own sights. Off: the title aims from its camera."),
         VrRow::AimDot => ("Aim Dot", "The red dot where the weapon points. Turn it off to aim with the sights alone."),
-        VrRow::PhoneControls if by_hand => ("Phone Controls", "Only for the Classic buttons. With One Job Per Hand the phone is in your left hand: its stick moves, X selects, Y goes back, A and B are for what else an app offers."),
+        VrRow::PhoneControls if by_hand => ("Phone Controls", "Only for the Classic buttons. With One Job Per Hand choose the hand under Phone."),
         VrRow::PhoneControls => ("Phone Controls", "Right Stick: the phone's D-Pad while you hold it. B Opens: on foot with empty hands, tap B for the phone, twice for the map, hold it for B."),
         VrRow::PhoneSize => ("Phone Size", "How large the phone in your hand is drawn. A larger one also sits further from the hand."),
         VrRow::Holsters => ("Holsters", "Close the right grip at your right hip or behind the shoulder to draw your weapon or put it away. The controller buzzes when you reach it."),
@@ -1473,7 +1479,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HandMarkers => ("VR Hand Markers", "Shows a small ball at each controller and a short pointer on the right one, so that you can see where your hands are."),
         VrRow::MotionControls => ("Controller Aim (LT)", "Hold the left trigger and point the right controller: the gun turns to where it points and keeps following it."),
         VrRow::ButtonLayout => ("Button Layout", "One Job Per Hand: the right hand holds the weapon and its grip draws it. The left hand steers, holds the phone, and is the D-pad while you hold its grip. Classic: the buttons as they were before. The page Learn shows every button of the one you choose."),
-        VrRow::HandSteering => ("Steering By Hand", "In a car, on a motorcycle and in a boat, with One Job Per Hand: hold the left grip and move your hand. Forward or up steers right, back or down steers left, let go drives straight. How far the hand has to move: Short is a little. The left stick steers too."),
+        VrRow::PhoneHand => ("Phone", "With One Job Per Hand. Left Hand: left grip + left stick up takes it out, the same grip and stick move on it, X selects, Y goes back. Right Hand, B Opens: tap B with empty hands, the right stick moves on it, A selects, B goes back. Twice B is the map in both."),
+        VrRow::HandSteering => ("Steering By Hand", "In a car, on a motorcycle and in a boat, with One Job Per Hand: hold the left grip and move your hand. Forward or up steers right, back or down steers left, let go drives straight. More percent: a smaller move steers more. Cars need a wider move than motorcycles and boats. The left stick steers too."),
         VrRow::DpadMod if by_hand => ("D-Pad Modifier", "Only for the Classic buttons, and in aircraft. With One Job Per Hand you hold the left grip and use the left stick as the D-pad. In an aircraft you hold what is chosen here instead."),
         VrRow::DpadMod => ("D-Pad Modifier", "Turns the left stick into the game's D-pad while you hold it. Idle Right Stick: never while turning. Right Stick Click: a short click still reaches the game. Off: only a gamepad's own D-pad."),
         VrRow::Recenter if larp_gpu::vr::level_recenter() => ("Recenter VR View", "Makes the way you look now straight ahead and your place now the middle, and keeps the horizon level. At any time in the game: hold both grips and press Y (LB + RB + Y on a gamepad, or F8)."),
@@ -2550,14 +2557,14 @@ fn vr_value_at(item: VrRow) -> u16 {
 fn left_out(item: VrRow) -> bool {
     match item {
         VrRow::DpadMod | VrRow::PhoneControls => larp_gpu::vr::one_job_per_hand(),
-        VrRow::HandSteering => !larp_gpu::vr::one_job_per_hand(),
+        VrRow::HandSteering | VrRow::PhoneHand => !larp_gpu::vr::one_job_per_hand(),
         _ => false,
     }
 }
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::HandSteering if left_out(item) => ("not in Classic", Tone::Fixed),
+        VrRow::HandSteering | VrRow::PhoneHand if left_out(item) => ("not in Classic", Tone::Fixed),
         _ if left_out(item) => ("Classic only", Tone::Fixed),
         VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists
         | VrRow::ViewTilt | VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => ("restart", Tone::Later),
@@ -2636,7 +2643,7 @@ fn show_vr(s: &State, page: usize) {
     if submenu && larp_gpu::vr::active() {
         // The middle panel would switch the headset to the flat menu screen and stop the
         // hands, leaving no weapon to calibrate.
-        overlay::show_in_view(panel);
+        overlay::show_in_view(panel, 28);
         overlay::hide();
     } else {
         overlay::show(panel);

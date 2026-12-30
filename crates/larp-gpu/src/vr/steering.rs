@@ -8,10 +8,16 @@ use super::{hand_steering, q_rotate};
 
 /// The player has the wheel of a car, a motorcycle or a boat, and the left grip nothing else to do.
 static WANTED: AtomicBool = AtomicBool::new(false);
+/// How far the hand moves for all of it, in millimetres.
+static FULL_MM: AtomicU32 = AtomicU32::new(CAR_MM);
+/// A car's wheel is turned further than the handlebar of a motorcycle or the wheel of a boat.
+const CAR_MM: u32 = 286;
+const OTHER_MM: u32 = 200;
 /// How far the wheel is turned, as the bits of an `f32`; `u32::MAX` while the hand is off it.
 static TURNED: AtomicU32 = AtomicU32::new(u32::MAX);
 
-pub fn set_hand_steers(on: bool) {
+pub fn set_hand_steers(on: bool, car: bool) {
+    FULL_MM.store(if car { CAR_MM } else { OTHER_MM }, Relaxed);
     WANTED.store(on, Relaxed);
 }
 
@@ -40,13 +46,9 @@ pub(super) struct Wheel {
 impl Wheel {
     /// `grip`: held, with nothing in the way. `ahead`: the seat's direction. The buzz's strength.
     pub(super) fn step(&mut self, grip: bool, hand: Option<[f32; 3]>, ahead: XrQuaternionf, now_ms: u64) -> f32 {
-        let full = match hand_steering() {
-            0 => 0.0,
-            1 => 0.30,
-            2 => 0.20,
-            _ => 0.13,
-        };
-        if !grip || full == 0.0 || !WANTED.load(Relaxed) {
+        let much = hand_steering();
+        let full = FULL_MM.load(Relaxed) as f32 * 0.1 / much.max(1) as f32;
+        if !grip || much == 0 || !WANTED.load(Relaxed) {
             *self = Self::default();
         } else if let Some(hand) = hand {
             let (from, since, _) = self.taken.unwrap_or((hand, now_ms, now_ms));
@@ -94,7 +96,7 @@ fn the_wheel_is_taken_where_the_hand_closes_and_let_go_with_it() {
     let (ahead, mut wheel) = (XrQuaternionf { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, Wheel::default());
     let hand = |up: f32| Some([0.0, up, 0.0]);
     let mut at = |grip, hand, ms| (wheel.step(grip, hand, ahead, ms), hand_steer());
-    set_hand_steers(true);
+    set_hand_steers(true, false);
     assert_eq!(at(false, hand(1.0), 0), (0.0, None));
     assert_eq!(at(true, hand(1.4), 10), (0.3, Some(0.0)));
     assert_eq!(at(true, hand(1.7), 100), (0.0, Some(1.0)));
@@ -103,6 +105,12 @@ fn the_wheel_is_taken_where_the_hand_closes_and_let_go_with_it() {
     assert_eq!(at(true, None, 700), (0.0, None));
     assert_eq!(at(true, hand(1.7), 800).1, Some(0.0));
     assert_eq!(at(false, hand(1.7), 900).1, None);
-    set_hand_steers(false);
-    assert_eq!(at(true, hand(1.0), 1000).1, None);
+    // A car takes a longer way for the same.
+    assert_eq!(at(true, hand(1.0), 1000).1, Some(0.0));
+    let motorcycle = at(true, hand(1.1), 1100).1.unwrap();
+    set_hand_steers(true, true);
+    let car = at(true, hand(1.1), 1200).1.unwrap();
+    assert!((0.64..0.72).contains(&((car - TITLE_DEAD) / (motorcycle - TITLE_DEAD))), "{car} {motorcycle}");
+    set_hand_steers(false, true);
+    assert_eq!(at(true, hand(1.0), 1300).1, None);
 }

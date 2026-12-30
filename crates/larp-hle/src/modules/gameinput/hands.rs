@@ -1,7 +1,7 @@
 //! One job per hand (`larp_gpu::vr::one_job_per_hand`). The right hand holds the weapon: its grip is
 //! LB, the click of its stick crouches and, held, takes cover. The left hand is the D-pad while its
-//! grip is held, steers, and holds the phone, whose keys are then its own X and Y. At the wheel the
-//! right grip shoots and X, held, is the weapon wheel.
+//! grip is held, also on the phone, which it holds and works with its own X and Y; and it steers. At
+//! the wheel the right trigger is the gas, and shoots while the right grip is held.
 use super::{A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP, VIEW, X, Y};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,15 @@ const UP_TAP: Duration = Duration::from_millis(170);
 const UP_HELD: Duration = Duration::from_millis(900);
 /// The right stick held in this long takes cover instead of crouching.
 const COVER: Duration = Duration::from_millis(400);
+/// At the wheel LB draws the weapon or puts it away when it is let go in less than 200 ms, and is
+/// the weapon wheel after that.
+const DRAWS: Duration = Duration::from_millis(190);
+const DRAW: Duration = Duration::from_millis(150);
+/// How long the right grip waits there for the trigger before it is LB: with a weapon out it aims.
+const EMPTY: Duration = Duration::from_millis(200);
+const AIMED: Duration = Duration::from_millis(700);
+/// A weapon that is not out by then is none: the title does what it does without one.
+const DRAWN: Duration = Duration::from_millis(1500);
 /// A second press of B within this opens the map.
 const TWICE: Duration = Duration::from_millis(300);
 
@@ -36,28 +45,43 @@ pub(super) struct Held {
     pub place: Place,
     /// The phone is out and has the title's keys.
     pub phone: bool,
+    /// The right hand has the phone: B takes it out, and its stick and the title's own keys work it.
+    pub phone_right: bool,
+    /// The title asks for nothing: where it does, B is for that.
+    pub free: bool,
     /// The weapon wheel is open.
     pub wheel: bool,
     /// B drops a magazine now.
     pub magazine: bool,
+    /// A weapon is drawn, or in a vehicle whether one is cannot be told.
+    pub armed: bool,
     /// The left hand steers while its grip is held.
     pub steers: bool,
+    /// The left hand has a magazine, or is taking one.
+    pub busy: bool,
     /// Left and right, without the presses that belong to a key of both.
     pub grips: [bool; 2],
     pub stick: [f32; 2],
     pub left_click: bool,
     pub right_click: bool,
+    pub right_stick: [f32; 2],
     /// A, B, X, Y.
     pub keys: [bool; 4],
+    pub triggers: [f32; 2],
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Given {
     pub buttons: u32,
     pub crouch: bool,
     pub cover: bool,
-    /// The left stick is the D-pad now.
-    pub stick_taken: bool,
+    /// Aims from a vehicle, without which the title does not shoot.
+    pub aims: bool,
+    /// The left stick is the D-pad now: sideways, and up and down.
+    pub stick_taken: [bool; 2],
+    /// The right stick is.
+    pub right_taken: bool,
+    pub right_trigger: f32,
 }
 
 /// Held for as long as asked, and never shorter than [`PRESS`].
@@ -98,6 +122,29 @@ struct Click {
     other: bool,
 }
 
+/// The right grip closed at the wheel.
+#[derive(Clone, Copy)]
+struct Shots {
+    /// What the car keeps.
+    gas: f32,
+    /// The trigger was let go since.
+    free: bool,
+    pulled: bool,
+    since: Instant,
+    /// Since when it is LB.
+    lb: Option<Instant>,
+    /// The first pull: the grip no longer is the weapon wheel. With whether a weapon was out, or
+    /// had just been chosen.
+    first: Option<(Instant, bool)>,
+    /// Something was chosen in the weapon wheel, and this pull took it.
+    picked: bool,
+    chose: bool,
+}
+
+fn pushed([x, y]: [f32; 2]) -> bool {
+    x.hypot(y) > 0.5
+}
+
 pub(super) struct Hands {
     lb: Press,
     rb: Press,
@@ -105,36 +152,36 @@ pub(super) struct Hands {
     cover: Press,
     map: Press,
     lights: Press,
-    camera: Press,
+    /// Takes the phone out.
+    up: Press,
     shift: Option<Shift>,
     direction: u32,
     /// When the stick was pushed that way.
     pushed: Option<Instant>,
+    /// It was already when the phone came out.
+    stale: bool,
+    /// The stick was the D-pad when the grip opened: it does not walk before it was let go.
+    rests: bool,
+    phone: bool,
     click: Option<Click>,
     /// B went down, and whether that press is the title's as it is.
     b: Option<(Instant, bool)>,
-    /// When a press of B began that may be the first of two.
-    first: Option<Instant>,
-    /// When X went down at the wheel.
-    x: Option<Instant>,
+    /// When a press of B began that may be the first of two, and whether it waited for the second.
+    first: Option<(Instant, bool)>,
+    shots: Option<Shots>,
 }
 
 impl Hands {
     pub(super) const fn new() -> Self {
         const FREE: Press = Press(None);
-        Self { lb: FREE, rb: FREE, crouch: FREE, cover: FREE, map: FREE, lights: FREE, camera: FREE, shift: None, direction: 0, pushed: None, click: None, b: None, first: None, x: None }
+        Self { lb: FREE, rb: FREE, crouch: FREE, cover: FREE, map: FREE, lights: FREE, up: FREE, shift: None, direction: 0, pushed: None, stale: false, rests: false, phone: false, click: None, b: None, first: None, shots: None }
     }
 
     pub(super) fn step(&mut self, i: &Held, now: Instant) -> Given {
         let mut out = Given::default();
-        let [a, b, mut x, y] = i.keys;
-        let mut chooses = false;
-        if i.place == Place::Wheel && !i.phone {
-            [x, chooses] = self.x_at_the_wheel(x, now);
-        } else {
-            self.x = None;
-        }
-        for (on, button) in [(a, if i.phone { X } else { A }), (x, if i.phone { A } else { X }), (y, if i.phone { B } else { Y })] {
+        let [a, b, x, y] = i.keys;
+        let left_phone = i.phone && !i.phone_right;
+        for (on, button) in [(a, if left_phone { X } else { A }), (x, if left_phone { A } else { X }), (y, if left_phone { B } else { Y })] {
             if on {
                 out.buttons |= button;
             }
@@ -145,41 +192,176 @@ impl Hands {
         if i.right_click {
             out.buttons |= RIGHT_STICK;
         }
-        let [mut lb, mut rb] = i.grips;
-        if matches!(i.place, Place::Foot | Place::Seat) && !i.phone {
-            [rb, lb] = i.grips;
+        self.stale |= i.phone && !self.phone && self.direction != 0;
+        self.phone = i.phone;
+        if i.phone && b {
+            // Whatever it does there, it does not take the phone out again.
+            (self.b, self.first) = (Some((now, false)), None);
         }
-        if matches!(i.place, Place::Foot | Place::Wheel | Place::Seat) && !i.phone && !i.wheel {
-            let alone = self.shift(i, now, &mut out);
-            if i.place == Place::Wheel { lb = alone } else { rb = alone }
+        let by_hand = matches!(i.place, Place::Foot | Place::Wheel | Place::Seat);
+        let [left, right] = i.grips;
+        let (mut lb, mut rb) = match i.place {
+            Place::Menu | Place::Air => (left, right),
+            // The left one is for the phone's stick.
+            Place::Foot if i.phone => (false, right),
+            _ if i.phone => (false, false),
+            // The hand that steers does not turn the weapon wheel's pages.
+            _ => (right, left && !(i.place == Place::Wheel && i.steers)),
+        };
+        if by_hand && !i.phone && !i.wheel && !i.busy {
+            rb = self.shift(i, now, &mut out);
         } else {
-            self.shift = None;
-            // The hand that steers does not keep the weapon wheel open.
-            lb &= i.place != Place::Wheel || i.phone || !i.steers;
+            if left_phone {
+                self.phone_stick(i, now, &mut out);
+            } else if i.phone {
+                self.shift = None;
+                out.right_taken = true;
+                let direction = self.push(i.right_stick, now);
+                if !self.stale {
+                    out.buttons |= direction;
+                }
+            } else {
+                (self.shift, self.direction) = (None, 0);
+            }
+            rb &= !i.busy;
         }
-        if self.lb.step(lb || chooses, now) {
+        let pushed = i.stick[0].abs().max(i.stick[1].abs()) >= 0.35;
+        self.rests = pushed && (out.stick_taken[0] || self.rests);
+        out.stick_taken[0] |= self.rests;
+        out.stick_taken[1] |= self.rests;
+        let drives = i.place == Place::Wheel && !i.phone;
+        out.right_trigger = self.trigger(drives && right, i, now);
+        if drives {
+            // Its times are its own.
+            let (wheel, shoots, aims) = self.right_grip(i, now);
+            if wheel {
+                out.buttons |= LEFT_SHOULDER;
+            }
+            (lb, out.aims) = (false, aims);
+            if shoots {
+                out.buttons |= RIGHT_SHOULDER;
+            }
+        }
+        if self.lb.step(lb, now) {
             out.buttons |= LEFT_SHOULDER;
         }
         if self.rb.step(rb, now) {
             out.buttons |= RIGHT_SHOULDER;
         }
         self.click(i, now, &mut out);
-        out.buttons |= if i.phone { if b { Y } else { 0 } } else { self.b(i, b, now) };
+        out.buttons |= match (i.phone, b) {
+            (false, _) => self.b(i, b, now),
+            (true, true) if left_phone && i.place == Place::Foot => Y,
+            // It would get out.
+            (true, true) => B,
+            (true, false) => 0,
+        };
         out
     }
 
-    /// X itself, for a tap, and whether it is the weapon wheel's button, held.
-    fn x_at_the_wheel(&mut self, down: bool, now: Instant) -> [bool; 2] {
-        let since = |at: Instant| now.saturating_duration_since(at);
-        let chooses = down && since(*self.x.get_or_insert(now)) >= PRESS;
-        if !down && self.x.take().is_some_and(|at| since(at) < PRESS) {
-            self.camera.tap(now);
+    /// The left stick on the phone, on which the title takes only the D-pad. With the grip it is
+    /// that; without, it still walks and steers.
+    fn phone_stick(&mut self, i: &Held, now: Instant, out: &mut Given) {
+        let far = i.stick[0].abs().max(i.stick[1].abs());
+        if !i.grips[0] {
+            self.shift = None;
+        } else {
+            // What took the phone out is no walk.
+            let walks = far > 0.35 && !self.stale && !self.rests;
+            let shift = self.shift.get_or_insert(Shift { since: now, walks, used: true });
+            shift.walks &= far > 0.35;
+            if shift.walks && i.place == Place::Foot {
+                return;
+            }
         }
-        [self.camera.step(false, now), chooses]
+        if i.place == Place::Foot && !i.grips[0] {
+            self.direction = 0;
+            self.stale &= far >= 0.35;
+            return;
+        }
+        let sideways = i.place == Place::Seat || i.grips[0];
+        let direction = self.push([if sideways { i.stick[0] } else { 0.0 }, i.stick[1]], now);
+        out.stick_taken = [sideways, true];
+        // What took the phone out does not also move on it.
+        if !self.stale {
+            out.buttons |= direction;
+        }
     }
 
-    /// The left grip: with its stick the D-pad. Whether it is the title's button, RB, or at the
-    /// wheel LB while the hand has nothing to steer.
+    /// The direction the stick is pushed in. Kept until it is nearly back, so that one push is one
+    /// press.
+    fn push(&mut self, [x, y]: [f32; 2], now: Instant) -> u32 {
+        let far = x.abs().max(y.abs());
+        if far < 0.35 {
+            (self.direction, self.stale) = (0, false);
+        } else if far > 0.55 && self.direction == 0 {
+            self.direction = match (x.abs() > y.abs(), x > 0.0, y > 0.0) {
+                (true, true, _) => RIGHT,
+                (true, false, _) => LEFT,
+                (false, _, true) => UP,
+                (false, _, false) => DOWN,
+            };
+            self.pushed = Some(now);
+        }
+        self.direction
+    }
+
+    /// The gas. While the right grip is held the trigger shoots, once it was let go; the car keeps
+    /// the gas it had then, until it brakes or the grip opens.
+    fn trigger(&mut self, grip: bool, i: &Held, now: Instant) -> f32 {
+        let [brake, pull] = i.triggers;
+        if !grip {
+            if self.shots.take().is_some_and(|s| s.first.is_none() && s.lb.is_none() && now.saturating_duration_since(s.since) < EMPTY + DRAW) {
+                self.lb.0 = Some(now + DRAW);
+            }
+            return pull;
+        }
+        let shots = self.shots.get_or_insert(Shots { gas: pull, free: false, pulled: false, since: now, lb: None, first: None, picked: false, chose: false });
+        if brake > 0.1 {
+            shots.gas = 0.0;
+        }
+        if !shots.free {
+            shots.free = pull < 0.1;
+            // Not the trigger's way back.
+            shots.gas = shots.gas.max(if brake > 0.1 { 0.0 } else { pull });
+            return if shots.free { shots.gas } else { pull };
+        }
+        shots.pulled = pull > if shots.pulled { 0.25 } else { 0.45 };
+        shots.picked = i.wheel && (shots.picked || pushed(i.right_stick));
+        shots.chose = shots.pulled && (shots.chose || shots.picked);
+        if shots.pulled && shots.first.is_none() {
+            // A weapon that was chosen is on its way.
+            shots.first = Some((now, i.armed || shots.picked));
+        }
+        shots.gas
+    }
+
+    /// The right grip at the wheel: LB, whether it shoots and whether it aims. Held it is LB, for the
+    /// weapon wheel, until the trigger is pulled. With no weapon out that draws one first.
+    fn right_grip(&mut self, i: &Held, now: Instant) -> (bool, bool, bool) {
+        let Some(shots) = &mut self.shots else { return (false, false, false) };
+        let Some((at, armed)) = shots.first else {
+            if pushed(i.right_stick) || i.wheel || now.saturating_duration_since(shots.since) >= if i.armed { AIMED } else { EMPTY } {
+                shots.lb.get_or_insert(now);
+            }
+            return (shots.lb.is_some(), false, i.armed && !i.wheel);
+        };
+        let after = now.saturating_duration_since(at);
+        let held = shots.lb.map(|lb| at.saturating_duration_since(lb));
+        let lb = match held {
+            // Let go now it would put the weapon away.
+            Some(held) if armed => held < DRAWS && held + after < DRAWS + DRAW / 2,
+            // Let go now it draws.
+            Some(held) if held < DRAWS => false,
+            Some(_) => (DRAW..2 * DRAW).contains(&after),
+            None => !armed && after < DRAW,
+        };
+        let shoots = shots.pulled && !shots.chose && !i.wheel && !lb && (armed || i.armed || after >= DRAWN);
+        (lb, shoots, shoots || (i.armed && !i.wheel))
+    }
+
+    /// The left grip: with its stick the D-pad. Whether it is the title's button, RB, which at the
+    /// wheel it only is while the hand has nothing to steer.
     fn shift(&mut self, i: &Held, now: Instant, out: &mut Given) -> bool {
         let [x, y] = i.stick;
         let far = x.abs().max(y.abs());
@@ -194,19 +376,9 @@ impl Hands {
         if shift.walks {
             return !steers && now.saturating_duration_since(shift.since) >= ALONE;
         }
-        out.stick_taken = true;
-        // Kept until the stick is nearly back, so that one push is one press.
-        if far < 0.35 {
-            self.direction = 0;
-        } else if far > 0.55 && self.direction == 0 {
-            self.direction = match (x.abs() > y.abs(), x > 0.0, y > 0.0) {
-                (true, true, _) => RIGHT,
-                (true, false, _) => LEFT,
-                (false, _, true) => UP,
-                (false, _, false) => DOWN,
-            };
-            self.pushed = Some(now);
-        }
+        out.stick_taken = [true; 2];
+        self.push(i.stick, now);
+        let Some(shift) = &mut self.shift else { return false };
         shift.used |= self.direction != 0;
         let since = self.pushed.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
         if self.direction != UP || !(UP_TAP..UP_HELD).contains(&since) {
@@ -232,16 +404,18 @@ impl Hands {
         out.cover = self.cover.step(covers, now);
     }
 
-    /// B, and twice the map. At the wheel one press waits for the other: it is the lights.
+    /// B, and twice the map. At the wheel, and where it takes the phone out, one press waits for the
+    /// other.
     fn b(&mut self, i: &Held, down: bool, now: Instant) -> u32 {
-        let waits = i.place == Place::Wheel && !i.wheel;
+        let phones = i.phone_right && i.free && i.place == Place::Foot && !i.armed && !i.wheel;
+        let waits = phones || (i.place == Place::Wheel && !i.wheel);
         let twice = waits || (i.place != Place::Menu && !i.wheel && !i.magazine);
         if down && self.b.is_none() {
-            let second = twice && self.first.take().is_some_and(|at| now.saturating_duration_since(at) < TWICE);
+            let second = twice && self.first.take().is_some_and(|(at, _)| now.saturating_duration_since(at) < TWICE);
             if second {
                 self.map.tap(now);
             } else if twice {
-                self.first = Some(now);
+                self.first = Some((now, waits));
             }
             self.b = Some((now, !second));
         }
@@ -252,15 +426,16 @@ impl Hands {
                 self.b = None;
             }
         }
-        if self.first.is_some_and(|at| now.saturating_duration_since(at) >= TWICE) {
+        if let Some((_, waited)) = self.first.filter(|(at, _)| now.saturating_duration_since(*at) >= TWICE) {
             self.first = None;
-            if waits && !down {
-                self.lights.tap(now);
+            if waited && waits && !down {
+                if phones { &mut self.up } else { &mut self.lights }.tap(now);
             }
         }
         let lights = self.lights.step(false, now);
         let map = self.map.step(false, now);
-        (if title || lights { B } else { 0 }) | if map { VIEW } else { 0 }
+        let up = self.up.step(false, now);
+        (if title || lights { B } else { 0 }) | if map { VIEW } else { 0 } | if up { UP } else { 0 }
     }
 }
 
@@ -270,7 +445,7 @@ mod tests {
 
     const REST: Held = Held {
         place: Place::Foot, phone: false, wheel: false, magazine: false, grips: [false; 2], stick: [0.0; 2],
-        left_click: false, right_click: false, keys: [false; 4], steers: true,
+        left_click: false, right_click: false, phone_right: false, free: true, right_stick: [0.0; 2], keys: [false; 4], armed: true, steers: true, busy: false, triggers: [0.0; 2],
     };
 
     /// Runs steps of (milliseconds, input) and gives what came out of each.
@@ -293,11 +468,9 @@ mod tests {
         // The title's menus keep the tabs left and right.
         let menu = |grips| Held { place: Place::Menu, grips, ..REST };
         assert_eq!(buttons(&[(0, menu([true, false])), (300, menu([false, false])), (400, menu([false, true]))]), [LEFT_SHOULDER, 0, RIGHT_SHOULDER]);
-        let phone = Held { phone: true, grips: [true, false], ..REST };
-        assert_eq!(buttons(&[(0, phone)]), [LEFT_SHOULDER]);
         // An aircraft turns with them, stick and all.
-        let air = Held { place: Place::Air, stick: [0.0, 1.0], ..phone };
-        assert_eq!(buttons(&[(0, Held { phone: false, ..air })]), [LEFT_SHOULDER]);
+        let air = Held { place: Place::Air, stick: [0.0, 1.0], grips: [true, false], ..REST };
+        assert_eq!(run(&[(0, air)]).iter().map(|g| (g.buttons, g.stick_taken)).collect::<Vec<_>>(), [(LEFT_SHOULDER, [false; 2])]);
     }
 
     #[test]
@@ -305,7 +478,7 @@ mod tests {
         let grip = |x, y| Held { grips: [true, false], stick: [x, y], ..REST };
         let out = run(&[(0, grip(0.0, 0.0)), (100, grip(0.0, 0.9)), (900, grip(0.2, 0.5)), (950, grip(0.0, 0.1)), (1000, grip(-0.9, 0.0)), (1100, REST)]);
         assert_eq!(out.iter().map(|g| g.buttons).collect::<Vec<_>>(), [0, UP, 0, 0, LEFT, 0]);
-        assert!(out[..5].iter().all(|g| g.stick_taken) && !out[5].stick_taken);
+        assert!(out[..5].iter().all(|g| g.stick_taken == [true; 2]) && out[5].stick_taken == [false; 2]);
         // Without the stick it is RB: held, or for a tap once it is let go.
         assert_eq!(buttons(&[(0, grip(0.0, 0.0)), (390, grip(0.0, 0.0)), (410, grip(0.0, 0.0)), (900, REST)]), [0, 0, RIGHT_SHOULDER, 0]);
         assert_eq!(buttons(&[(0, grip(0.0, 0.0)), (100, REST), (290, REST), (310, REST)]), [0, RIGHT_SHOULDER, RIGHT_SHOULDER, 0]);
@@ -324,7 +497,7 @@ mod tests {
     fn closing_the_grip_while_walking_does_not_open_the_phone() {
         let grip = |y| Held { grips: [true, false], stick: [0.0, y], ..REST };
         let out = run(&[(0, grip(1.0)), (100, grip(0.9)), (150, grip(0.1)), (200, grip(0.9))]);
-        assert_eq!(out.iter().map(|g| (g.buttons, g.stick_taken)).collect::<Vec<_>>(), [(0, false), (0, false), (0, true), (UP, true)]);
+        assert_eq!(out.iter().map(|g| (g.buttons, g.stick_taken)).collect::<Vec<_>>(), [(0, [false; 2]), (0, [false; 2]), (0, [true; 2]), (UP, [true; 2])]);
     }
 
     #[test]
@@ -373,28 +546,114 @@ mod tests {
         for (pressed, given) in [([true, false, false, false], X), ([false, true, false, false], Y), ([false, false, true, false], A), ([false, false, false, true], B)] {
             assert_eq!(buttons(&[(0, keys(pressed))]), [given]);
         }
+        let phone = |stick, left| Held { phone: true, stick, grips: [left, false], ..REST };
+        let seen = |steps: &[(u64, Held)]| run(steps).iter().map(|g| (g.buttons, g.stick_taken)).collect::<Vec<_>>();
+        // Without the grip the stick walks. With it, it moves on the phone, and does not walk on
+        // when the grip opens first.
+        assert_eq!(seen(&[(0, phone([0.9, 0.0], false)), (100, phone([0.0; 2], true)), (200, phone([0.9, 0.0], true)), (300, phone([0.9, 0.0], false)), (400, phone([0.0; 2], false)), (500, phone([0.9, 0.0], false))]),
+            [(0, [false; 2]), (0, [true; 2]), (RIGHT, [true; 2]), (0, [true; 2]), (0, [false; 2]), (0, [false; 2])]);
+        // Walking goes on while the grip closes.
+        assert_eq!(seen(&[(0, phone([0.0, 1.0], false)), (100, phone([0.0, 1.0], true)), (200, phone([0.0; 2], true)), (300, phone([0.0, 1.0], true))]),
+            [(0, [false; 2]), (0, [false; 2]), (0, [true; 2]), (UP, [true; 2])]);
+        // The push that took it out neither moves on it nor walks.
+        let out = Held { phone: false, ..phone([0.0, 1.0], true) };
+        assert_eq!(seen(&[(0, Held { stick: [0.0; 2], ..out }), (50, out), (300, phone([0.0, 1.0], true)), (400, phone([0.0, 1.0], false)), (500, phone([0.0; 2], true)), (600, phone([0.0, -1.0], true))])[2..],
+            [(0, [true; 2]), (0, [true; 2]), (0, [true; 2]), (DOWN, [true; 2])]);
     }
 
     #[test]
-    fn x_held_at_the_wheel_is_the_weapon_wheel_while_the_other_hand_steers() {
-        let x = |down, wheel| Held { place: Place::Wheel, wheel, grips: [true, false], keys: [false, false, down, false], ..REST };
-        assert_eq!(buttons(&[(0, x(true, false)), (190, x(true, false)), (210, x(true, false)), (900, x(true, true)), (1500, x(false, true)), (1800, x(false, false))]),
-            [0, 0, LEFT_SHOULDER, LEFT_SHOULDER, 0, 0]);
-        // A tap is X, for long enough.
-        assert_eq!(buttons(&[(0, x(true, false)), (90, x(false, false)), (250, x(false, false)), (300, x(false, false))]), [0, X, X, 0]);
-        let on_foot = Held { keys: [false, false, true, false], ..REST };
-        assert_eq!(buttons(&[(0, on_foot), (900, on_foot)]), [X, X]);
+    fn on_the_phone_in_a_car_y_does_not_get_out_and_the_stick_still_steers() {
+        let phone = |stick, left| Held { place: Place::Wheel, phone: true, stick, grips: [left, false], ..REST };
+        for (pressed, given) in [([true, false, false, false], X), ([false, true, false, false], B), ([false, false, true, false], A), ([false, false, false, true], B)] {
+            assert_eq!(buttons(&[(0, Held { keys: pressed, ..phone([0.0; 2], false) })]), [given]);
+        }
+        let seen = |steps: &[(u64, Held)]| run(steps).iter().map(|g| (g.buttons, g.stick_taken)).collect::<Vec<_>>();
+        assert_eq!(seen(&[(0, phone([0.9, 0.1], false)), (100, phone([0.1, -0.9], false)), (200, phone([0.0; 2], false)), (300, phone([0.9, 0.1], true))]),
+            [(0, [false, true]), (DOWN, [false, true]), (0, [false, true]), (RIGHT, [true, true])]);
+        // The push that took it out is over first.
+        let out = Held { phone: false, ..phone([0.0, 1.0], true) };
+        let rest = Held { stick: [0.0; 2], ..out };
+        assert_eq!(buttons(&[(0, rest), (50, out), (100, phone([0.0, 1.0], true)), (900, phone([0.0; 2], true)), (950, phone([0.0, 1.0], true))]), [0, UP, 0, 0, UP]);
+        // Neither the weapon wheel nor shots.
+        let grip = Held { grips: [false, true], triggers: [0.0, 1.0], ..phone([0.0; 2], false) };
+        assert_eq!(run(&[(0, Held { triggers: [0.0; 2], ..grip }), (900, grip)]).iter().map(|g| (g.buttons, g.right_trigger)).collect::<Vec<_>>(), [(0, 0.0), (0, 1.0)]);
+    }
+
+    #[test]
+    fn in_the_right_hand_b_takes_the_phone_out_and_the_right_stick_works_it() {
+        let rest = Held { phone_right: true, armed: false, ..REST };
+        let b = |held| Held { keys: [false, true, false, false], ..held };
+        let phone = Held { phone: true, ..rest };
+        // Out, and away again without coming back.
+        assert_eq!(buttons(&[(0, b(rest)), (80, rest), (290, rest), (310, rest), (500, rest), (520, rest), (700, phone), (900, b(phone)), (950, b(rest)), (1300, rest), (1400, rest)]),
+            [0, 0, 0, UP, UP, 0, 0, B, 0, 0, 0]);
+        assert_eq!(buttons(&[(0, b(rest)), (80, rest), (200, b(rest)), (390, rest), (410, rest), (900, rest)]), [0, 0, VIEW, VIEW, 0, 0]);
+        // Held it is the title's, and with a weapon in the hand it is at once.
+        assert_eq!(buttons(&[(0, b(rest)), (290, b(rest)), (310, b(rest)), (900, rest), (1300, rest)]), [0, 0, B, 0, 0]);
+        assert_eq!(buttons(&[(0, b(Held { armed: true, magazine: true, ..rest })), (80, rest), (500, rest)]), [B, 0, 0]);
+        assert_eq!(buttons(&[(0, b(Held { free: false, ..rest })), (80, rest), (500, rest)]), [B, 0, 0]);
+        // Its keys are the title's, and the left hand walks and steers.
+        for place in [Place::Foot, Place::Wheel, Place::Seat] {
+            let phone = Held { place, stick: [0.0, 1.0], grips: [true, false], ..phone };
+            let out = run(&[(0, phone), (100, Held { right_stick: [1.0, 0.0], ..phone }), (200, phone), (300, Held { keys: [true, false, true, true], ..phone })]);
+            assert_eq!(out.iter().map(|g| g.buttons).collect::<Vec<_>>(), [0, RIGHT, 0, A | X | Y], "{place:?}");
+            assert!(out.iter().all(|g| g.right_taken && g.stick_taken == [false; 2]));
+        }
+    }
+
+    #[test]
+    fn at_the_wheel_the_right_grip_is_the_weapon_wheel_and_with_the_trigger_it_shoots() {
+        let at = |right, pull, wheel| Held { place: Place::Wheel, grips: [true, right], triggers: [0.0, pull], wheel, ..REST };
+        let seen = |steps: &[(u64, Held)]| run(steps).iter().map(|g| (g.buttons, g.aims, g.right_trigger)).collect::<Vec<_>>();
+        // The trigger still held is the gas, which stays when it is let go.
+        assert_eq!(seen(&[(0, at(false, 0.8, false)), (100, at(true, 0.8, false)), (400, at(true, 0.5, false)), (420, at(true, 0.0, false)),
+            (700, at(true, 1.0, false)), (900, at(true, 0.0, false)), (1700, at(true, 0.0, false)), (1800, at(false, 0.0, false))]),
+            [(0, false, 0.8), (0, true, 0.8), (0, true, 0.5), (0, true, 0.8), (RIGHT_SHOULDER, true, 0.8), (0, true, 0.8), (0, true, 0.8), (0, false, 0.0)]);
+        // The wheel opens for the right stick, or after a while. Then the trigger takes what is
+        // chosen, and shoots with its next pull.
+        let push = |held| Held { right_stick: [0.0, 1.0], ..held };
+        assert_eq!(seen(&[(0, at(true, 0.0, false)), (100, push(at(true, 0.0, false))), (350, push(at(true, 0.0, true))), (900, at(true, 1.0, true)), (1000, at(true, 1.0, false)), (1100, at(true, 0.0, false)), (1200, at(true, 1.0, false))]),
+            [(0, true, 0.0), (LEFT_SHOULDER, true, 0.0), (LEFT_SHOULDER, false, 0.0), (0, false, 0.0), (0, true, 0.0), (0, true, 0.0), (RIGHT_SHOULDER, true, 0.0)]);
+        assert_eq!(buttons(&[(0, at(true, 0.0, false)), (690, at(true, 0.0, false)), (710, at(true, 0.0, false)), (1100, at(true, 0.0, true)), (1200, at(true, 1.0, true)), (1300, at(true, 1.0, false))]),
+            [0, 0, LEFT_SHOULDER, LEFT_SHOULDER, 0, RIGHT_SHOULDER]);
+        // The brake ends the gas.
+        let brakes = Held { triggers: [0.6, 0.0], ..at(true, 0.0, false) };
+        assert_eq!(seen(&[(0, at(true, 0.8, false)), (100, at(true, 0.0, false)), (200, brakes), (300, at(true, 0.0, false))]).iter().map(|s| s.2).collect::<Vec<_>>(), [0.8, 0.8, 0.0, 0.0]);
+        // X is the title's.
+        let x = Held { keys: [false, false, true, false], ..at(false, 0.0, false) };
+        assert_eq!(buttons(&[(0, x), (900, x)]), [X, X]);
+    }
+
+    #[test]
+    fn a_short_grip_at_the_wheel_draws_and_the_trigger_never_puts_away() {
+        let at = |right, pull, armed| Held { place: Place::Wheel, grips: [false, right], triggers: [0.0, pull], armed, ..REST };
+        for armed in [false, true] {
+            assert_eq!(buttons(&[(0, at(true, 0.0, armed)), (150, at(false, 0.0, armed)), (290, at(false, 0.0, armed)), (310, at(false, 0.0, armed))]), [0, LEFT_SHOULDER, LEFT_SHOULDER, 0]);
+        }
+        assert_eq!(buttons(&[(0, at(true, 0.0, true)), (100, at(true, 1.0, true)), (200, at(false, 0.0, true)), (400, at(false, 0.0, true))]), [0, RIGHT_SHOULDER, 0, 0]);
+        // With none out it draws first, and shoots once it is out.
+        assert_eq!(buttons(&[(0, at(true, 0.0, false)), (100, at(true, 1.0, false)), (240, at(true, 1.0, false)), (260, at(true, 1.0, false)), (600, at(true, 1.0, false)), (700, at(true, 1.0, true))]),
+            [0, LEFT_SHOULDER, LEFT_SHOULDER, 0, 0, RIGHT_SHOULDER]);
+        // The weapon wheel is about to open, or open: let go in time that draws, later it takes a press of its own.
+        assert_eq!(buttons(&[(0, at(true, 0.0, false)), (210, at(true, 0.0, false)), (350, at(true, 1.0, false)), (550, at(true, 1.0, false))]), [0, LEFT_SHOULDER, 0, 0]);
+        assert_eq!(buttons(&[(0, at(true, 0.0, false)), (210, at(true, 0.0, false)), (900, at(true, 1.0, false)), (1100, at(true, 1.0, false)), (1250, at(true, 1.0, false)), (2300, at(true, 1.0, false)), (2450, at(true, 1.0, false))]),
+            [0, LEFT_SHOULDER, 0, LEFT_SHOULDER, 0, 0, RIGHT_SHOULDER]);
     }
 
     #[test]
     fn the_left_grip_at_the_wheel_only_steers_and_is_the_d_pad() {
         let grip = |x| Held { place: Place::Wheel, grips: [true, false], stick: [x, 0.0], ..REST };
         assert_eq!(buttons(&[(0, grip(0.0)), (900, grip(0.0)), (1000, grip(1.0)), (1100, grip(0.0)), (1200, Held { place: Place::Wheel, ..REST })]), [0, 0, RIGHT, 0, 0]);
-        // The other hand shoots, also while this one steers.
-        let shoots = Held { grips: [true, true], ..grip(0.0) };
-        assert_eq!(buttons(&[(0, grip(0.0)), (500, shoots), (900, shoots)]), [0, RIGHT_SHOULDER, RIGHT_SHOULDER]);
-        // Without steering by hand the left grip is the weapon wheel.
-        let still = |wheel| Held { steers: false, wheel, ..grip(0.0) };
-        assert_eq!(buttons(&[(0, still(false)), (300, still(false)), (450, still(false)), (1000, still(true)), (2000, still(true))]), [0, 0, LEFT_SHOULDER, LEFT_SHOULDER, LEFT_SHOULDER]);
+        let wheel = Held { wheel: true, grips: [true, true], ..grip(0.0) };
+        assert_eq!(buttons(&[(0, wheel)]), [LEFT_SHOULDER]);
+        // Without steering by hand it is the title's button, as on foot.
+        let still = Held { steers: false, ..grip(0.0) };
+        assert_eq!(buttons(&[(0, still), (300, still), (450, still)]), [0, 0, RIGHT_SHOULDER]);
+    }
+
+    #[test]
+    fn a_hand_with_a_magazine_presses_nothing_else() {
+        let grip = |busy| Held { grips: [true, false], stick: [0.0, 0.0], busy, ..REST };
+        assert_eq!(buttons(&[(0, grip(false)), (50, grip(true)), (900, grip(true)), (950, Held { grips: [false; 2], ..grip(true) }), (1000, REST)]), [0; 5]);
     }
 }

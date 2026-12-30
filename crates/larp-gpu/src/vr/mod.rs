@@ -49,7 +49,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, weapon_seat, set_weapon_seat, holsters, set_holsters, laser_menu, set_laser_menu, controls_learned, set_controls_learned, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
+pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, weapon_seat, set_weapon_seat, holsters, set_holsters, laser_menu, set_laser_menu, controls_learned, set_controls_learned, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
 mod pd;
 mod holster;
 pub use holster::holster_reached;
@@ -259,6 +259,8 @@ static THIRD_PERSON_ACTIVE: AtomicBool = AtomicBool::new(false);
 static THIRD_PERSON_AIMING: AtomicBool = AtomicBool::new(false);
 static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
 static IN_CUTSCENE: AtomicBool = AtomicBool::new(false);
+/// The phone or a weapon is out in a vehicle, and the arms follow the controllers there.
+static HANDS_IN_VEHICLE: AtomicBool = AtomicBool::new(false);
 
 pub fn set_third_person_active(on: bool) {
     THIRD_PERSON_ACTIVE.store(on, Ordering::Relaxed);
@@ -271,6 +273,13 @@ pub fn set_in_vehicle(on: bool) {
 }
 pub fn in_vehicle() -> bool {
     IN_VEHICLE.load(Ordering::Relaxed)
+}
+pub fn set_hands_in_vehicle(on: bool) {
+    HANDS_IN_VEHICLE.store(on, Ordering::Relaxed);
+}
+/// Whether the arms are the title's, on the wheel or a seat.
+fn seated_arms() -> bool {
+    in_vehicle() && !HANDS_IN_VEHICLE.load(Ordering::Relaxed)
 }
 pub fn set_in_cutscene(on: bool) {
     IN_CUTSCENE.store(on, Ordering::Relaxed);
@@ -1527,6 +1536,7 @@ pub fn save_settings() {
          phone_controls = {}\n\
          button_layout = {}\n\
          hand_steering = {}\n\
+         phone_hand = {}\n\
          phone_larger = {}\n\
          revolver_reload = {}\n\
          weapon_recoil = {}\n\
@@ -1618,6 +1628,7 @@ pub fn save_settings() {
         phone_controls(),
         button_layout(),
         hand_steering(),
+        phone_hand(),
         phone_larger(),
         revolver_reload(),
         weapon_recoil(),
@@ -1767,6 +1778,7 @@ fn load_saved_settings() {
             "phone_controls" => if let Ok(n) = val.parse::<u32>() { set_phone_controls(n); loaded += 1; },
             "button_layout" => if let Ok(n) = val.parse::<u32>() { set_button_layout(n); loaded += 1; },
             "hand_steering" => if let Ok(n) = val.parse::<u32>() { set_hand_steering(n); loaded += 1; },
+            "phone_hand" => if let Ok(n) = val.parse::<u32>() { set_phone_hand(n); loaded += 1; },
             "phone_larger" => if let Ok(n) = val.parse::<u32>() { set_phone_larger(n); loaded += 1; },
             "body_turn" => if let Ok(n) = val.parse::<u32>() { set_body_turn(n); loaded += 1; },
             "revolver_reload" => if let Ok(n) = val.parse::<u32>() { set_revolver_reload(n); loaded += 1; },
@@ -5620,11 +5632,18 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 flags |= F_OUT_LINEAR;
             }
             let in_veh_now = in_vehicle();
+            // In a vehicle the title's aim stays with the view, and the shots with the barrel.
+            let barrel_in_vehicle = attachment_axis()
+                .filter(|_| in_veh_now && !seated_arms() && larp_arms() && !third_person_active())
+                .map(|[r, f, u]| (f > 0.2).then(|| (r / f, u / f)));
             // Draw only the title camera sample in the same scene coordinates
             // as the image. Preserve the measured position during camera movement.
-            let show = head_on && !overlay_open && !in_veh_now && motion_controls() && !radial_wheel_open();
+            let show = head_on && !overlay_open && (!in_veh_now || barrel_in_vehicle.is_some()) && motion_controls() && !radial_wheel_open();
             let unarmed_fists = larp_arms() && !third_person_active() && attachment_axis().is_none();
-            let sampled = !unarmed_fists && AIM_RETICLE_ACTIVE.load(Ordering::Acquire);
+            let sampled = match barrel_in_vehicle {
+                Some(at) => at.is_some(),
+                None => !unarmed_fists && AIM_RETICLE_ACTIVE.load(Ordering::Acquire),
+            };
             let attached = larp_arms() && !third_person_active() && cs.active
                 && attachment_axis().is_some();
             // VIVR paints the raycast hit in the UI texture itself. Never
@@ -5825,10 +5844,14 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             }
             *MAP_POINTER_UV.lock().unwrap_or_else(|e| e.into_inner()) =
                 map_hit_uv.map(|uv| (uv, std::time::Instant::now()));
-            let (reticle_tx, reticle_ty) = if flags & F_RETICLE != 0 {
+            let (reticle_tx, reticle_ty) = if flags & F_RETICLE == 0 {
+                (0., 0.)
+            } else if let Some(at) = barrel_in_vehicle.flatten() {
+                at
+            } else {
                 (AIM_RETICLE_TX_1E6.load(Ordering::Relaxed) as f32 * 1e-6,
                  AIM_RETICLE_TY_1E6.load(Ordering::Relaxed) as f32 * 1e-6)
-            } else { (0.,0.) };
+            };
             let (reticle_tx,reticle_ty) = seen_from_view(reticle_tx,reticle_ty,muzzle_in_view());
             // The controller feedback loop uses the level camera. Rotate
             // only its display marker into the rendered eye basis.
@@ -7078,7 +7101,7 @@ fn wrist_tilt(side: usize) -> XrQuaternionf {
 }
 
 fn update_grips(cs:&VrControllerState,center:[f32;3],head:XrQuaternionf,live:bool){
-    let active=live && larp_arms() && !in_vehicle() && !third_person_active();
+    let active=live && larp_arms() && !seated_arms() && !third_person_active();
     let inv=q_conj(q_norm(q_mul(head,q_from_z_roll(-quat_to_ypr(head).2))));
     let hands=[0usize, 1].map(|side|{
         let pose=cs.grips[side]?;

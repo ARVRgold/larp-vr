@@ -1126,6 +1126,11 @@ struct Barrel {
 }
 static BARREL: Mutex<Option<Barrel>> = Mutex::new(None);
 
+/// Whether shots leave the barrel. In a vehicle always: there the title aims with the view.
+fn by_barrel() -> bool {
+    vr::barrel_shots() != 0 || vr::in_vehicle()
+}
+
 /// Keeps the barrel of the weapon in hand, once per camera.
 pub(super) fn note_muzzle(player: usize, carried: Option<&Carried>, right: Option<Target>, body: Matrix, cam: Matrix) {
     let muzzle = GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| {
@@ -1147,7 +1152,7 @@ pub(super) fn note_muzzle(player: usize, carried: Option<&Carried>, right: Optio
             when: Instant::now(),
         }
     });
-    let seen = barrel.filter(|_| vr::barrel_shots() != 0).zip(basis(cam)).map(|(b, view)| {
+    let seen = barrel.filter(|_| by_barrel()).zip(basis(cam)).map(|(b, view)| {
         let from = sub(b.at, world(cam[3]));
         view.map(|a| dot(a, from))
     });
@@ -1167,7 +1172,7 @@ fn along_barrel(b: &Barrel, start: V, end: V) -> Option<(V, V)> {
 /// Called before the title fires `weapon`; `shot` describes the shot. Layout from
 /// dariulone/VI-vr-port (GPL-3.0-or-later).
 pub fn aim_shot(weapon: usize, shot: usize) {
-    if vr::barrel_shots() == 0 || !vr::larp_arms() || weapon < 65536 || !region(shot, 0x160, true) {
+    if !by_barrel() || !vr::larp_arms() || weapon < 65536 || !region(shot, 0x160, true) {
         return;
     }
     let Some(b) = (*BARREL.lock().unwrap_or_else(|e| e.into_inner())).filter(|b| b.when.elapsed() < Duration::from_millis(150)) else {
@@ -1378,6 +1383,19 @@ fn clicked(cs: &VrControllerState) -> bool {
     down.take().is_some_and(|(since, both)| !both && since.elapsed() < Duration::from_millis(600))
 }
 
+/// How far the left hand is closed on what it loads with: its trigger, and with one job per hand
+/// its grip as well, which is how a hand takes a thing.
+fn squeezed(cs: &VrControllerState) -> f32 {
+    if vr::one_job_per_hand() && cs.left_grip && !cs.right_grip { 1.0 } else { cs.left_trigger }
+}
+
+static LEFT_BUSY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The left hand holds a magazine, a round, a slide or a pump, and its grip is for that.
+pub fn left_hand_busy() -> bool {
+    let at = LEFT_BUSY.load(Acquire);
+    at != 0 && super::now_ms().saturating_sub(at) < 150
+}
+
 static PUMPED: AtomicUsize = AtomicUsize::new(0);
 /// How far back the pump is, in metres, with the hand on it.
 pub(super) fn pumped() -> f32 {
@@ -1400,7 +1418,7 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     let (Some(carried), Some(right), Some((handle, model, Some(mech), Some(skeleton)))) = (carried, targets[1], known) else {
         return quiet();
     };
-    let Some(ammo) = (vr::manual_reload() != 0 && !NO_RELOAD.load(Acquire)).then(|| ammo(handle)).flatten() else {
+    let Some(ammo) = (vr::manual_reload() != 0 && !vr::in_vehicle() && !NO_RELOAD.load(Acquire)).then(|| ammo(handle)).flatten() else {
         SHOWN_ON.store(0, Release);
         *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return quiet();
@@ -1420,7 +1438,7 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         now: Instant::now(),
         left,
         at_belt,
-        trigger: cs.left_trigger,
+        trigger: squeezed(&cs),
         button: clicked(&cs),
         clip: ammo.clip,
         total: ammo.total,
@@ -1476,8 +1494,11 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     }
     // The squeeze that loaded does not also take the weapon with both hands.
     static HELD_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let held = out.busy || (HELD_OVER.load(Acquire) && cs.left_trigger >= 0.25);
+    let held = out.busy || (HELD_OVER.load(Acquire) && squeezed(&cs) >= 0.25);
     HELD_OVER.store(held, Release);
+    if held {
+        LEFT_BUSY.store(super::now_ms(), Release);
+    }
     held
 }
 
