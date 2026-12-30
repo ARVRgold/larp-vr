@@ -5,11 +5,13 @@
 use larp_gpu::overlay::{self, Band, Icon, MenuHit, PADS_ROWS, Panel, Row, TILES_ROWS, Tone};
 
 use super::{
-    BACK, COLUMNS, CONFIRM, CONTROLS_PAGE, ControlRow, DOWN, HDR_FX_PAGE, LABEL_AT, LEARN_PAGE, LEFT, NEXT_PAGE, PICTURE_PAGE,
+    BACK, COLUMNS, CONFIRM, CONTROLS_PAGE, ControlRow, DOWN, EDIT_HINTS, HDR_FX_PAGE, LABEL_AT, LEARN_PAGE, LEFT, NEXT_PAGE, PICTURE_PAGE,
     PREV_PAGE, RIGHT, State, UNTESTED_PAGE, UP, VALUE_AT, VISIBLE, VR_ADV_PAGE, VR_PAGE, VrRow, WHEN_AT, about_rows,
-    act_on, close, control_choice_text, control_row_view, control_rows, file, header, learn, limiter_row, on_page, pick,
+    act_on, choice, close, control_choice_text, control_row_view, control_rows, header, learn, left_out, limiter_row, on_page, pick,
     pointer, row, rule, span, turn_page, vr_choices, vr_current_idx, vr_row_meta, vr_rows_for, vr_value_at, vr_when, when_text,
 };
+
+use crate::settings::{NATIVE_SIZE, When};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Item {
@@ -76,7 +78,7 @@ fn group(row: VrRow) -> usize {
         | RevolverReload | WeaponRecoil | ShotgunPump | WeaponSync | WeaponFingers | BarrelShots | AimDot | MotionControls | AimEye
         | VehicleHeadAim | Holsters | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
-        DpadMod | PhoneControls | PhoneSize | LaserMenu | HandMarkers => 3,
+        ButtonLayout | HandSteering | DpadMod | PhoneControls | PhoneSize | LaserMenu | HandMarkers => 3,
         HudScale | HudFollow | AimHud3d | MenuScreen | EdgeFade => 4,
         ConsoleProfile | AdaptiveLod | AdaptiveCrowd | RayTracing | RtPerEye | RtHistoryFix | RtReflHistory | HairSync | FoveatedDlss
         | CheekyPeriphDlaa | DlssNr | DlssNrStyle | Vrs => 5,
@@ -88,22 +90,27 @@ fn big(item: Item, name: &'static str, about: [&'static str; 2]) -> Big {
     Big { item, name, about }
 }
 
+pub(super) const BUTTON_LAYOUT: [&str; 2] = ["One Job Per Hand: right for weapons, left for", "steering and phone. Classic: as it was before."];
+
 /// The large buttons, two in a row.
 fn large(s: &State) -> Vec<Big> {
     let setting = |key: &str| s.opts.iter().position(|o| o.def.key == key).map(Item::Opt);
+    let when = |item: Item| if choice::restarts(s, item) { "Changes when you restart the game." } else { "Changes at once." };
     let mut all = vec![
         big(Item::Learn, "Learn the controls", ["New here? Practise every button step by step,", "or look up what each one does."]),
-        big(Item::Vr(VrRow::Recenter), "Recenter the view", ["Sit or stand the way you play, look ahead and press.", "The view then faces that way."]),
+        big(Item::Vr(VrRow::Recenter), "Recenter the view", ["Look ahead the way you play, then press here.", "In the game: hold both grips and press Y."]),
         big(Item::Vr(VrRow::Resolution), "Resolution", ["Higher is sharper, lower is smoother.", "Changes when you restart the game."]),
     ];
     if let Some(item) = setting("upscaler_mode") {
-        all.push(big(item, "Detail or speed (DLSS)", ["Quality looks best, Performance runs fastest.", "Changes at once."]));
+        all.push(big(item, "Detail or speed (DLSS)", ["Quality looks best, Performance runs fastest.", when(item)]));
     }
     all.extend([
         big(Item::Vr(VrRow::StereoMode), "3D mode", ["Native Stereo draws both eyes for every picture.", "Alternate AER draws them in turn and asks for less."]),
+        big(Item::Vr(VrRow::PerfOverlay), "Frame rate counter", ["Shows in the headset how many pictures", "you get in a second. Changes at once."]),
         big(Item::Vr(VrRow::FirstPerson), "Camera", ["First person: through the character's eyes.", "Third person: from behind."]),
         big(Item::Vr(VrRow::HudScale), "Map and HUD position", ["Smaller brings the map and messages closer to", "the middle, where they are easier to read."]),
         big(Item::Vr(VrRow::BodyModel), "Arms and body", ["Whether you see arms only, or arms", "and a body when you look down."]),
+        big(Item::Vr(VrRow::ButtonLayout), "Button layout", BUTTON_LAYOUT),
     ]);
     all
 }
@@ -133,7 +140,7 @@ pub(super) fn lines(s: &State, page: usize) -> Vec<Line> {
         lines.push(Line::Head(name));
         lines.extend(on_page(s, page).into_iter().map(|o| Line::One(Item::Opt(o))));
     }
-    lines.push(Line::Head("Sticks, mouse and keyboard"));
+    lines.push(Line::Head("Sticks, buttons, mouse and keyboard"));
     lines.extend(control_rows(s).into_iter().map(|c| {
         Line::One(match c {
             ControlRow::PadSetting(o) => Item::Opt(o),
@@ -191,10 +198,27 @@ fn keep_in_sight(s: &mut State, page: usize, lines: &[Line], line: usize) {
     s.menu.top[page] = top;
 }
 
-pub(super) fn current(s: &State) -> Option<Item> {
+/// What the cursor is on, and whether that is a large button.
+pub(super) fn place(s: &State) -> Option<(Item, bool)> {
     let page = s.menu.page;
-    let stops = stops(&lines(s, page));
-    stops.get(s.menu.cursor[page].min(stops.len().saturating_sub(1))).map(|stop| stop.2)
+    let lines = lines(s, page);
+    let stops = stops(&lines);
+    stops.get(s.menu.cursor[page].min(stops.len().saturating_sub(1))).map(|stop| (stop.2, matches!(lines[stop.0], Line::Big(_))))
+}
+
+/// Puts the cursor there again: a changed setting may show or hide others.
+pub(super) fn stay(s: &mut State, place: (Item, bool)) {
+    let page = s.menu.page;
+    let lines = lines(s, page);
+    let stops = stops(&lines);
+    let same = |stop: &(usize, usize, Item)| (stop.2, matches!(lines[stop.0], Line::Big(_))) == place;
+    let to = stops.iter().position(same).unwrap_or(s.menu.cursor[page].min(stops.len().saturating_sub(1)));
+    s.menu.cursor[page] = to;
+    keep_in_sight(s, page, &lines, stops[to].0);
+}
+
+pub(super) fn current(s: &State) -> Option<Item> {
+    place(s).map(|place| place.0)
 }
 
 pub(super) fn switches(s: &State) -> bool {
@@ -210,14 +234,7 @@ pub(super) fn act(s: &mut State, act: u32) {
     if s.menu.edit.is_some() || act & CONFIRM != 0 {
         press(s, item, act);
         if s.menu.open && s.menu.page == page {
-            // A changed setting may show or hide others: stay on this one.
-            let lines = lines(s, page);
-            let stops = stops(&lines);
-            let big = matches!(lines_now[line], Line::Big(_));
-            let same = |stop: &(usize, usize, Item)| stop.2 == item && matches!(lines[stop.0], Line::Big(_)) == big;
-            let to = stops.iter().position(same).unwrap_or(at.min(stops.len().saturating_sub(1)));
-            s.menu.cursor[page] = to;
-            keep_in_sight(s, page, &lines, stops[to].0);
+            stay(s, (item, matches!(lines_now[line], Line::Big(_))));
         }
         return;
     }
@@ -326,6 +343,22 @@ struct View {
     effect: (String, Tone),
 }
 
+fn takes_effect(s: &State, item: Item) -> (String, Tone) {
+    let native = matches!(item, Item::Opt(o) if s.opts[o].when(s.live) == When::Start(NATIVE_SIZE));
+    let (text, tone) = if item == Item::Vr(VrRow::DpadMod) && left_out(VrRow::DpadMod) {
+        ("The buttons you have chosen now use this only in aircraft.", Tone::Fixed)
+    } else if matches!(item, Item::Vr(row) if left_out(row)) {
+        ("The buttons you have chosen now do not use this.", Tone::Fixed)
+    } else if native {
+        ("Every change is saved. In Native Stereo you see it when you restart the game.", Tone::Later)
+    } else if choice::restarts(s, item) {
+        ("Every change is saved. You see it when you restart the game.", Tone::Later)
+    } else {
+        ("Every change counts at once and is saved.", Tone::Now)
+    };
+    (text.to_owned(), tone)
+}
+
 fn view(s: &State, item: Item, selected: bool) -> View {
     let edit = s.menu.edit.filter(|_| selected);
     let chosen = |text: String| if edit.is_some() { format!("< {text} >") } else { text };
@@ -335,14 +368,13 @@ fn view(s: &State, item: Item, selected: bool) -> View {
             let choices = vr_choices(s, r);
             let at = edit.unwrap_or_else(|| vr_current_idx(s, r)).min(choices.len().saturating_sub(1));
             let when = vr_when(r);
-            let effect = if when.0 == "now" { ("Changes at once and is saved.", Tone::Now) } else { ("Is saved and changes when you restart the game.", Tone::Later) };
             View {
                 label,
                 value: chosen(choices.get(at).cloned().unwrap_or_default()),
                 value_at: vr_value_at(r),
                 when,
                 about: about.to_owned(),
-                effect: (effect.0.to_owned(), effect.1),
+                effect: takes_effect(s, item),
             }
         }
         Item::Opt(o) => {
@@ -353,7 +385,7 @@ fn view(s: &State, item: Item, selected: bool) -> View {
                 value_at: VALUE_AT,
                 when: when_text(opt.when(s.live)),
                 about: opt.def.about.to_owned(),
-                effect: (file::when(opt.when(s.live)), when_text(opt.when(s.live)).1),
+                effect: takes_effect(s, item),
             };
             if let (Some((text, _)), Some(var)) = (&opt.env, opt.def.env) {
                 (view.value, view.when) = (text.clone(), ("environment", Tone::Fixed));
@@ -374,17 +406,19 @@ fn view(s: &State, item: Item, selected: bool) -> View {
                 value_at: VALUE_AT,
                 when: match when {
                     _ if listening => ("listening", Tone::Later),
-                    "next start" => (when, Tone::Later),
+                    "restart" => (when, Tone::Later),
                     "rebind" => (when, Tone::Dim),
                     _ => (when, Tone::Now),
                 },
                 about: about.to_owned(),
                 effect: if listening {
                     ("Press a key or mouse button. Esc cancels, Delete clears.".to_owned(), Tone::Later)
-                } else if c == ControlRow::PromptStyle {
-                    ("Is saved to bindings.ini and changes when you restart the game.".to_owned(), Tone::Later)
+                } else if choice::restarts(s, item) {
+                    takes_effect(s, item)
+                } else if matches!(c, ControlRow::Bind(_)) {
+                    ("First the button on your controllers, then the key. Only the key can be changed here.".to_owned(), Tone::Now)
                 } else {
-                    ("For playing with mouse and keyboard. Is saved to bindings.ini.".to_owned(), Tone::Now)
+                    ("For playing with mouse and keyboard. A change counts at once and is saved.".to_owned(), Tone::Now)
                 },
             }
         }
@@ -406,6 +440,8 @@ fn icon(item: Item) -> Icon {
         Item::Vr(VrRow::HudScale) => Icon::Map,
         Item::Vr(VrRow::BodyModel) => Icon::Person,
         Item::Vr(VrRow::DpadMod) => Icon::Cross,
+        Item::Vr(VrRow::ButtonLayout | VrRow::HandSteering) => Icon::Controllers,
+        Item::Vr(VrRow::PerfOverlay) => Icon::Speed,
         Item::Vr(VrRow::PhoneControls | VrRow::PhoneSize) => Icon::Phone,
         Item::Opt(_) => Icon::Speed,
         _ => Icon::Button,
@@ -466,15 +502,12 @@ pub(super) fn panel(s: &State) -> Panel {
     rows.push(rule());
     let about = current.map(|stop| view(s, stop.2, true));
     rows.extend(about_rows(about.as_ref().map_or("", |v| v.about.as_str())));
-    let (note, tone) = match (&s.menu.note, about) {
-        (Some(note), _) => (note.clone(), Tone::Later),
-        (None, Some(view)) => view.effect,
-        (None, None) => (String::new(), Tone::Dim),
-    };
+    let note = s.menu.note.clone().map(|note| (note, Tone::Later)).or_else(|| choice::said(s));
+    let (note, tone) = note.or(about.map(|view| view.effect)).unwrap_or((String::new(), Tone::Dim));
     rows.push(row(Band::Plain, vec![span(1, note, tone)]));
     rows.push(rule());
     let edit = s.menu.edit.is_some();
-    let hints = if edit { "Left/Right choose   A/Enter set   B/Esc cancel" } else { "Up/Down move   A/Enter select   LB/RB tab   B/Esc close   F10 hide" };
+    let hints = if edit { EDIT_HINTS } else { "Up/Down move   A/Enter select   LB/RB tab   B/Esc close   F10 hide" };
     let mut foot = vec![span(1, pointer::hints(hints, edit), Tone::Dim)];
     if top + shown(&lines, top, space(page)) < lines.len() {
         foot.push(span(58, "More below", Tone::Later));
@@ -490,7 +523,8 @@ pub(super) fn show(s: &State) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::settings::menu::{Menu, START_PAGE, tests::menu_with_options, wrap};
+    use crate::settings::menu::{DUAL_PASS_MODE, Menu, START_PAGE, change, tests::menu_with_options, wrap};
+    use crate::settings::native_stereo_runs;
 
     /// Runs the calling test again as a process of its own with the headset on.
     pub(in crate::settings::menu) fn in_headset() -> bool {
@@ -552,12 +586,20 @@ pub(super) mod tests {
             act(&mut s, DOWN);
         }
         picture(&s, "start-list2");
+        let bind = stops(&lines(&s, START_PAGE)).iter().position(|stop| matches!(stop.2, Item::Control(ControlRow::Bind(12)))).unwrap();
+        s.menu.cursor[START_PAGE] = bind;
+        act(&mut s, DOWN);
+        picture(&s, "start-keys");
         s.menu.page = LEARN_PAGE;
-        picture(&s, "learn");
-        for _ in 0..4 {
-            act(&mut s, DOWN);
+        for (layout, first, list) in [(0, "learn-classic", "learn-classic-list"), (1, "learn", "learn-list")] {
+            larp_gpu::vr::set_button_layout(layout);
+            (s.menu.cursor[LEARN_PAGE], s.menu.top[LEARN_PAGE]) = (0, 0);
+            picture(&s, first);
+            for _ in 0..8 {
+                act(&mut s, DOWN);
+            }
+            picture(&s, list);
         }
-        picture(&s, "learn-list");
     }
 
     /// Nothing of the other pages may be missing below the large buttons, whatever is drawn.
@@ -608,7 +650,7 @@ pub(super) mod tests {
         assert_eq!(pointed(&mut s, at(1, 10.0), false), (true, true));
         assert_eq!(current(&s), Some(Item::Vr(VrRow::Resolution)));
         // Scrolled down to the lists, a heading is nothing to press.
-        for _ in 0..4 {
+        for _ in 0..5 {
             scroll(&mut s, true);
         }
         assert!(matches!(lines(&s, START_PAGE)[s.menu.top[START_PAGE]], Line::Head(_)));
@@ -625,6 +667,66 @@ pub(super) mod tests {
             scroll(&mut s, false);
         }
         assert_eq!(s.menu.top[START_PAGE], 0);
+    }
+
+    /// A state that saves to a file of its own.
+    pub(in crate::settings::menu) fn saving(page: usize, name: &str) -> State {
+        let mut s = opened(page);
+        s.path = std::env::temp_dir().join(format!("larp-menu-{name}-{}.ini", std::process::id()));
+        let _ = std::fs::remove_file(&s.path);
+        s
+    }
+
+    #[test]
+    fn what_resizes_the_picture_waits_for_a_restart_in_native_stereo() {
+        assert!(std::env::var_os("LARP_TEST_MENU").is_some() || !native_stereo_runs());
+        if !in_headset() {
+            return;
+        }
+        let mut s = saving(START_PAGE, "native-size");
+        let at = |s: &State, key: &str| s.opts.iter().position(|o| o.def.key == key).unwrap();
+        let waits = |s: &State, key: &str| s.opts[at(s, key)].when(true) == When::Start(NATIVE_SIZE);
+        // The mode the headset's settings start with here.
+        assert!(native_stereo_runs());
+        for key in ["upscaler", "upscaler_mode", "scaling_mode"] {
+            assert!(waits(&s, key), "{key}");
+            // Saved, and nothing of it reaches the running title.
+            let o = at(&s, key);
+            change(&mut s, o, Some(1));
+            assert_eq!((s.opts[o].wanted, s.opts[o].running, s.opts[o].queued), (Some(1), None, None), "{key}");
+        }
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("upscaler_mode = ultra quality"), "{saved}");
+        assert!(!waits(&s, "motion_blur") && !waits(&s, "taa"));
+        for mode in 0..DUAL_PASS_MODE {
+            larp_gpu::vr::set_stereo_mode(mode);
+            assert!(!waits(&s, "upscaler") && !waits(&s, "upscaler_mode") && !waits(&s, "scaling_mode"), "mode {mode}");
+        }
+        std::fs::remove_file(&s.path).unwrap();
+    }
+
+    #[test]
+    fn the_button_layout_says_which_settings_it_leaves_out() {
+        if !in_headset() {
+            return;
+        }
+        let mut s = saving(LEARN_PAGE, "layout");
+        let row = |s: &State, r| { let v = view(s, Item::Vr(r), false); (v.when.0, v.effect.0) };
+        let of = |s: &State| lines(s, LEARN_PAGE).iter().take(2).flat_map(Line::items).collect::<Vec<_>>();
+        larp_gpu::vr::set_button_layout(1);
+        assert_eq!(of(&s), [Item::Practice, Item::Vr(VrRow::ButtonLayout), Item::Vr(VrRow::HandSteering), Item::Control(ControlRow::PromptStyle)]);
+        assert_eq!([VrRow::DpadMod, VrRow::PhoneControls, VrRow::HandSteering].map(|r| row(&s, r).0), ["Classic only", "Classic only", "now"]);
+        assert!(row(&s, VrRow::DpadMod).1.ends_with("only in aircraft.") && row(&s, VrRow::PhoneControls).1.ends_with("do not use this."));
+        // The large button of the page changes it, and the page follows.
+        act(&mut s, RIGHT);
+        assert_eq!(current(&s), Some(Item::Vr(VrRow::ButtonLayout)));
+        act(&mut s, CONFIRM);
+        act(&mut s, LEFT);
+        assert_eq!(larp_gpu::vr::button_layout(), 0);
+        act(&mut s, BACK);
+        assert_eq!((current(&s), larp_gpu::vr::button_layout()), (Some(Item::Vr(VrRow::ButtonLayout)), 0));
+        assert_eq!(of(&s)[2..], [Item::Vr(VrRow::DpadMod), Item::Vr(VrRow::PhoneControls)]);
+        assert_eq!([VrRow::DpadMod, VrRow::PhoneControls, VrRow::HandSteering].map(|r| row(&s, r).0), ["now", "now", "not in Classic"]);
     }
 
     #[test]

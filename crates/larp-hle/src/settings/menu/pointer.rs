@@ -7,8 +7,8 @@ use std::time::Instant;
 use larp_gpu::overlay::MenuHit;
 
 use super::{
-    BACK, CLOSE_AT, CONFIRM, CONTROLS_PAGE, DOWN, LEARN_PAGE, LEFT, REPEAT_AFTER, REPEAT_EVERY, RIGHT, START_PAGE, State, VISIBLE,
-    VR_ADV_PAGE, VR_PAGE, act_on, control_rows, fov, leave_weapon_menu, on_page, start, tab_columns, tabs, vr_choices, vr_rows_shown,
+    ABOUT_ROWS, BACK, CLOSE_AT, CONFIRM, CONTROLS_PAGE, DOWN, LEARN_PAGE, LEFT, REPEAT_AFTER, REPEAT_EVERY, RIGHT, START_PAGE, State, VISIBLE,
+    VR_ADV_PAGE, VR_PAGE, act_on, choice, control_rows, fov, leave_weapon_menu, on_page, start, tab_columns, tabs, vr_choices, vr_rows_shown,
 };
 
 const PULL: f32 = 0.6;
@@ -84,7 +84,7 @@ pub(super) fn hints(keys: &'static str, edit: bool) -> &'static str {
     match (there(), edit) {
         (false, _) => keys,
         (true, false) => "Point and pull the trigger   Right stick scrolls   B or X at the top closes",
-        (true, true) => "Trigger on < or > chooses, on the name sets   B cancels",
+        (true, true) => "Pull on < or > to change it. It counts at once.   B: done",
     }
 }
 
@@ -145,7 +145,7 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
     let close = hit.is_some_and(|hit| hit.part == 0 && hit.row == 0 && hit.column >= f32::from(CLOSE_AT));
     let lit = std::mem::replace(&mut s.menu.pointer.close, close) != close;
     if close && pulled {
-        // The first Back only leaves a value being chosen.
+        // The first Back only ends the choosing.
         for _ in 0..2 {
             if s.menu.open {
                 act_on(s, BACK);
@@ -154,7 +154,13 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
         return s.menu.open;
     }
 
+    // What a setting was stands below its explanation.
+    if pulled && hit.is_some_and(|hit| hit.part == 2 && hit.row >= ABOUT_ROWS) && choice::back(s) {
+        return true;
+    }
+
     // Choosing a value.
+    let mut ended = None;
     if s.menu.edit.is_some() {
         let arrow = hit.filter(|_| down).and_then(|h| h.next).map(|next| if next { RIGHT } else { LEFT });
         let push = (stick[0].abs() > PUSH && stick[0].abs() > stick[1].abs()).then_some(if stick[0] > 0.0 { RIGHT } else { LEFT });
@@ -167,12 +173,19 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
             return lit;
         }
         s.menu.pointer.again = None;
-        if pulled && hit.is_some() {
-            act_on(s, CONFIRM);
+        if !pulled || hit.is_none() {
+            return lit;
+        }
+        // It ends anywhere else, and what the trigger was pulled on follows at once. A value
+        // that is only given now may move the rows.
+        let moves = s.menu.choices.waiting();
+        choice::finish(s);
+        if moves {
             return true;
         }
-        return lit;
+        ended = Some(s.menu.cursor[page]);
     }
+    let lit = lit || ended.is_some();
 
     let front = matches!(page, START_PAGE | LEARN_PAGE);
     let push = (stick[1].abs() > PUSH && stick[1].abs() >= stick[0].abs()).then_some(if stick[1] > 0.0 { super::UP } else { DOWN });
@@ -210,7 +223,8 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
     }
     if front {
         let moved = start::pointed(s, hit, pulled);
-        return press(s, moved.1, pulled) || moved.0 || lit;
+        let other = ended != Some(s.menu.cursor[page]);
+        return press(s, moved.1 && other, pulled) || moved.0 || lit;
     }
     let count = rows(s);
     let row = (hit.part == 1 && hit.row < VISIBLE).then(|| s.menu.top[page] + hit.row).filter(|&row| row < count);
@@ -223,7 +237,8 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
         s.menu.pointer.drag = true;
         return true;
     }
-    press(s, row.is_some(), pulled) || moved || lit
+    let other = ended != Some(s.menu.cursor[page]);
+    press(s, row.is_some() && other, pulled) || moved || lit
 }
 
 /// The trigger on the row the cursor is on.
@@ -292,6 +307,10 @@ mod tests {
 
     #[test]
     fn a_list_opens_and_its_arrows_choose() {
+        if !start::tests::in_headset() {
+            return;
+        }
+        assert!(larp_gpu::vr::active());
         let mut s = menu_with_options();
         s.menu = Menu { open: true, page: VR_PAGE, ..Menu::default() };
         let t0 = Instant::now();
@@ -314,5 +333,27 @@ mod tests {
         assert!(step(&mut s, arrow(true), 1.0, [0.0; 2], t0 + Duration::from_millis(400)) && s.menu.edit == Some(was + 2));
         step(&mut s, None, 0.0, [0.0; 2], t0);
         assert!(step(&mut s, arrow(false), 1.0, [0.0; 2], t0) && s.menu.edit == Some(was + 1));
+        // It counts without anything more.
+        assert_eq!(larp_gpu::vr::phone_larger() as usize, was + 1);
+        // On its name the trigger ends the choosing, on another line it goes on there.
+        step(&mut s, None, 0.0, [0.0; 2], t0);
+        assert!(step(&mut s, on(1, 0, 5.0), 1.0, [0.0; 2], t0) && s.menu.edit.is_none());
+        step(&mut s, on(1, 0, 5.0), 0.0, [0.0; 2], t0);
+        assert!(step(&mut s, on(1, 0, 5.0), 1.0, [0.0; 2], t0) && s.menu.edit == Some(was + 1));
+        step(&mut s, on(1, 0, 5.0), 0.0, [0.0; 2], t0);
+        let (page, first) = (VR_PAGE, s.menu.cursor[VR_PAGE]);
+        s.menu.top[page] = first - 1;
+        let held = larp_gpu::vr::phone_controls() as usize;
+        assert!(step(&mut s, on(1, 0, 5.0), 1.0, [0.0; 2], t0));
+        assert_eq!((s.menu.cursor[page], s.menu.edit), (first - 1, Some(held)));
+        step(&mut s, on(1, 1, 5.0), 0.0, [0.0; 2], t0);
+        // The line that says what it was takes it back there.
+        act_on(&mut s, BACK);
+        assert!(s.menu.edit.is_none());
+        s.menu.cursor[page] = first;
+        assert!(step(&mut s, on(2, ABOUT_ROWS, 5.0), 1.0, [0.0; 2], t0));
+        assert_eq!(larp_gpu::vr::phone_larger() as usize, was);
+        step(&mut s, None, 0.0, [0.0; 2], t0);
+        assert!(!step(&mut s, on(2, ABOUT_ROWS, 5.0), 1.0, [0.0; 2], t0));
     }
 }
