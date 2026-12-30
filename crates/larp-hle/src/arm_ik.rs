@@ -26,6 +26,16 @@ mod facing;
 pub mod grab;
 #[path = "door.rs"]
 mod door;
+#[path = "people.rs"]
+pub mod people;
+#[path = "climb.rs"]
+pub mod climb;
+#[path = "food.rs"]
+mod food;
+#[path = "fingers.rs"]
+mod fingers;
+#[path = "spin.rs"]
+pub mod spin;
 #[path = "arsenal.rs"]
 pub mod arsenal;
 #[path = "mirrors.rs"]
@@ -172,7 +182,13 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         let back = scale(qrot(c.hold.turn, [1.0, 0.0, 0.0]), gunplay::pumped());
         Hold { support: sub(c.hold.support, back), ..c.hold }
     }), stance);
-    gunplay::hold_pose(carried.as_ref(), supported, vr::controller_state().right_trigger);
+    let cs = vr::controller_state();
+    let pistol = carried.filter(|c| gunplay::is_pistol(c.handle));
+    let catches = cs.squeeze[1] > 0.4 || cs.right_trigger > 0.15;
+    let loose = pistol.zip(targets[1]).filter(|_| !busy && !supported && !vr::in_vehicle() && !vr::radial_wheel_open());
+    let loose = loose.map(|(c, at)| spin::Hand { at, holds: c.hold.turn, finger: add(c.hold.origin, qrot(c.hold.turn, scale(gunplay::finger_at(c.handle), c.hold.size))) });
+    spin::step(pistol.map_or(0, |c| c.handle), loose, catches);
+    gunplay::hold_pose(carried.as_ref(), [supported, busy], &cs);
     vr::set_melee_in_hand(carried.is_some_and(|c| gunplay::is_melee(c.handle)));
     if let Some(c) = &carried {
         gunplay::recoil(&mut targets, c.hold.turn, supported);
@@ -481,6 +497,8 @@ struct Hold {
     support: V,
     /// The support hand's calibration from F10.
     adjust: [i16; 6],
+    /// How much larger than it is the weapon is drawn, about its own origin.
+    size: f32,
 }
 /// The weapon last drawn in the right hand, and where the title says it is carried.
 #[derive(Clone, Copy)]
@@ -2113,7 +2131,7 @@ mod tests {
         };
         let turn = qmul(calib_turn(-18.0, 4.0, -6.0), USUAL_GRIP);
         let grip = [0.10, 0.045, -0.03];
-        let hold = |ahead: f32| Hold { turn, origin: grip, grip, support: add(grip, qrot(turn, [ahead, 0.0, 0.02])), adjust: [0; 6] };
+        let hold = |ahead: f32| Hold { turn, origin: grip, grip, support: add(grip, qrot(turn, [ahead, 0.0, 0.02])), adjust: [0; 6], size: 1.0 };
         let take = |trigger| Take { trigger, automatic: false };
         let world_of = |t: Target, v: V| add(t.wrist, qrot(t.rotation, v));
         let left_at = |palm: V| {
@@ -3970,6 +3988,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
         };
         drop(bindings);
         if let Some(mut new) = new {
+            let mut larger = if own < 0 { 1.0 } else { vr::held_size() };
             if side == 1 && own >= 0 {
                 // Anchor right-hand weapons to a fixed canonical palm socket in wrist-local
                 // coordinates (+X = ahead, +Y = up, +Z = right) so the grip sits in the exact
@@ -4037,11 +4056,20 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 if !part && used != 0 {
                     let (sit, at) = sits.unwrap_or_else(|| (vr::weapon_grip(used).unwrap_or(USUAL_GRIP), palm_socket()));
                     let turn = qmul(calib_turn(c[3] as f32, c[4] as f32, c[5] as f32), sit);
-                    let origin = add(at, [c[0] as f32 * 0.001, c[1] as f32 * 0.001, c[2] as f32 * 0.001]);
+                    let mut origin = add(at, [c[0] as f32 * 0.001, c[1] as f32 * 0.001, c[2] as f32 * 0.001]);
                     gunplay::note(player, entity, handle, used);
                     let (grip, support) = weapon_points(entity, used, weapon_model(entity).1);
-                    let place = |p: V| add(origin, qrot(turn, p));
-                    let hold = Hold { turn, origin, grip: place(grip), support: place(support), adjust: std::array::from_fn(|i| c[6 + i]) };
+                    if gunplay::is_pistol(handle) {
+                        larger *= vr::pistol_size();
+                    }
+                    if gun && larger != 1.0 {
+                        // It grows about the middle of its grip, which stays in the hand.
+                        let back = scale(qrot(turn, grip), 1.0 - larger);
+                        origin = add(origin, back);
+                        palm = add(palm, world_dir(qrot(wrist.rotation, back)));
+                    }
+                    let place = |p: V| add(origin, qrot(turn, scale(p, larger)));
+                    let hold = Hold { turn, origin, grip: place(grip), support: place(support), adjust: std::array::from_fn(|i| c[6 + i]), size: larger };
                     *HOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(Carried { hold, drawn: Instant::now(), entity, handle, record, bones: pair });
                 }
                 if c[..6] != [0; 6] {
@@ -4059,14 +4087,8 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 new[3][..3].copy_from_slice(&sub(palm, sector));
             }
             let phone = own < 0 && attached_to(record, player) && is_phone(entity);
-            let larger = if own >= 0 {
-                vr::held_size()
-            } else if phone {
-                vr::phone_size()
-            } else {
-                1.0
-            };
             if phone {
+                larger = vr::phone_size();
                 PHONE_SEEN.store(now_ms(), Relaxed);
                 // Out of the hand by as much as it grows, about the middle of the palm.
                 if let Some(axes) = basis(body) {
@@ -4100,8 +4122,10 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                     row[..3].copy_from_slice(&axis);
                 }
             }
+            let spun = (side == 1 && own >= 0 && !part).then(|| spin::turned(handle)).flatten();
+            let shown = spun.map_or(new, |(angle, open)| spin::turn(new, gunplay::finger_at(handle), angle, open));
             unsafe {
-                out.write_unaligned(new);
+                out.write_unaligned(shown);
             }
             if side == 1 && own >= 0 && !part {
                 // Use the same view-space axis as the original model marker.

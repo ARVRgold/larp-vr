@@ -211,6 +211,16 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
     if vr::hand_grab() != 0 {
         foot.insert(9, key("Either grip at a loose thing", "Pick up, throw", BOTH, "Reach for a cone, a bottle, a box. When the controller buzzes, squeeze that grip and keep it held. Let go to put it down, or swing and let go to throw it."));
     }
+    if vr::hand_people() != 0 {
+        foot.insert(9, key("Grip on someone lying down", "Search, carry", BOTH, "Reach down to someone who is knocked out. A short squeeze searches their pockets. Keep the grip squeezed to lift them onto your shoulder. Then grab them there and pull: slowly puts them down, fast throws them."));
+        foot.insert(9, key("Either grip on a person", "Grab them", BOTH, "With empty hands, reach out until you touch someone. When the controller buzzes, squeeze that grip to hold them. Open your hand to let go. This starts a fight."));
+    }
+    if vr::hand_climb() != 0 {
+        foot.insert(9, key("Either grip on a ladder", "Climb", BOTH, "Walk up to a ladder to get on it. Then close a grip and pull your hand down, hand over hand. Push it up to go down. The left stick climbs as well."));
+    }
+    if vr::hand_food() != 0 {
+        foot.insert(9, key("Hand to your mouth", "Eat, drink", 0, "With food or a drink in your hand: each time you bring it to your mouth you take a bite or a sip."));
+    }
     if vr::hand_doors() != 0 {
         foot.insert(9, key("Either grip at a door", "Move the door", BOTH, "Reach for a door. When the controller buzzes, squeeze that grip and move your hand: the door follows. You can also just push it. Hit a locked one hard to break it open, where that works."));
     }
@@ -255,6 +265,9 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         key("Hold right trigger and swing", "Hit with your hand", pad::RIGHT_TRIGGER, "With empty hands or a knife: hold the trigger and swing your hand."),
         key("Y while you aim", "Last weapon", pad::Y | pad::LEFT_TRIGGER, "Changes to the weapon you had before."),
     ]);
+    if vr::pistol_spin() != 0 {
+        weapons.push(key("Flick your wrist", "Spin your pistol", pad::RIGHT_GRIP | pad::RIGHT_TRIGGER, "With a pistol in your hand, flick your wrist up or down: it comes loose and spins on your finger. Keep it going with your wrist. The grip or the trigger catches it."));
+    }
     let mut wheel = vec![
         key("Right trigger", "Drive", pad::RIGHT_TRIGGER, "The further you pull it, the faster you go."),
         key("Left trigger", "Brake, reverse", pad::LEFT_TRIGGER, "Brakes, and drives backwards once you stand still."),

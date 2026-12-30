@@ -92,6 +92,9 @@ struct Store {
     doors: Vec<door::Door>,
     door_hands: door::Hands,
     door_near: [bool; 2],
+    people: people::Hands,
+    climb: climb::Climb,
+    food: food::Food,
     ticked: Option<Instant>,
 }
 impl Store {
@@ -112,6 +115,9 @@ impl Store {
             doors: Vec::new(),
             door_hands: door::Hands::NONE,
             door_near: [false; 2],
+            people: people::Hands::NONE,
+            climb: climb::Climb::NONE,
+            food: food::Food::NONE,
             ticked: None,
         }
     }
@@ -150,7 +156,7 @@ pub fn pickup_near() -> bool {
 /// it opens. `free`: that hand has nothing else to do.
 pub fn claim(grips: [bool; 2], free: [bool; 2]) -> [bool; 2] {
     static MINE: Mutex<[Option<bool>; 2]> = Mutex::new([None; 2]);
-    let live = (vr::hand_grab() != 0 || vr::hand_doors() != 0) && since(&TICKED) < FRESH;
+    let live = (vr::hand_grab() != 0 || vr::hand_doors() != 0 || vr::hand_people() != 0) && since(&TICKED) < FRESH;
     let mut mine = MINE.lock().unwrap_or_else(|e| e.into_inner());
     ASKED.store(super::now_ms(), Release);
     std::array::from_fn(|k| {
@@ -250,11 +256,11 @@ fn push(base: usize, t: Thing, up: f32) -> bool {
     set_velocity(base, t.at, [0.0, 0.0, up])
 }
 
-struct Pool {
+pub(super) struct Pool {
     storage: usize,
     stride: usize,
     flags: usize,
-    slots: usize,
+    pub slots: usize,
     live: u32,
 }
 /// How many slots are looked at in one tick.
@@ -267,16 +273,20 @@ const USE_NO: u32 = 0x07FE_0000;
 
 impl Pool {
     fn objects(base: usize) -> Option<Self> {
-        let pool = read::<usize>(base + OBJECT_POOL).filter(|&p| p >= 65536)?;
+        Self::at(base + OBJECT_POOL)
+    }
+    /// The pool this points to.
+    pub(super) fn at(pointer: usize) -> Option<Self> {
+        let pool = read::<usize>(pointer).filter(|&p| p >= 65536)?;
         let [stride, slots] = read::<[u32; 2]>(pool + 8)?.map(|v| v as usize);
         let of = Self { storage: read(pool)?, stride, slots, flags: read(pool + 0x28)?, live: read(pool + 0x30)? };
         ((0x80..0x4000).contains(&stride) && (1..200_000).contains(&slots) && of.live != 0).then_some(of)
     }
-    fn alive(&self, t: Thing) -> bool {
+    pub(super) fn alive(&self, t: Thing) -> bool {
         t.slot < self.slots && read::<u32>(self.flags + t.slot * 4).is_some_and(|f| f & self.live == self.live && f & USE_NO == t.use_no)
     }
     /// Adds to `out` everything in these slots whose own point is this near to one of `points`.
-    fn near(&self, slots: std::ops::Range<usize>, points: &[V], within: f32, out: &mut Vec<Thing>) {
+    pub(super) fn near(&self, slots: std::ops::Range<usize>, points: &[V], within: f32, out: &mut Vec<Thing>) {
         let mut page = [0u32; PART];
         let whole = self.slots.checked_mul(self.stride).is_some_and(|len| region(self.storage, len, false));
         let slots = slots.start..slots.end.min(self.slots);
@@ -480,11 +490,33 @@ fn let_go(base: usize, side: usize, t: Thing, v: V) {
     }
 }
 
+/// For test runs, `LARP_NO_DAMAGE=1`: nothing hurts the player. The multiplier per kind of damage is
+/// from VIPER (`PED_SET_DAMAGE_MULTIPLIER`, GPL-3.0-or-later).
+fn unhurt(base: usize, player: usize, now: Instant) {
+    const SET: ([u8; 8], usize) = ([0x56, 0x48, 0x83, 0xec, 0x30, 0xc5, 0xf8, 0x29], 0x04BE_3640);
+    const KINDS: i32 = 19;
+    static ASKED_FOR: OnceLock<bool> = OnceLock::new();
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if !*ASKED_FOR.get_or_init(|| std::env::var_os("LARP_NO_DAMAGE").is_some_and(|v| v == "1")) {
+        return;
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) || read::<[u8; 8]>(base + SET.1) != Some(SET.0) {
+        return;
+    }
+    if last.replace(now).is_none() {
+        vr::log_msg("vr: test run, the player is not hurt");
+    }
+    // SAFETY: on the title's own thread with a live player, and the function was checked.
+    let set: extern "system" fn(usize, i32, f32) = unsafe { std::mem::transmute(base + SET.1) };
+    (0..KINDS).for_each(|kind| set(player, kind, 0.0));
+}
+
 /// After the title's own tick, on its thread.
 pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let base = BASE.load(Acquire);
     let (things, doors) = (vr::hand_grab() != 0, vr::hand_doors() != 0);
-    let on = things || doors;
+    let on = things || doors || vr::hand_people() != 0 || vr::hand_climb() != 0 || vr::hand_food() != 0;
     if base == 0 || (!on && !holds(0) && !holds(1)) || !known(base) {
         return;
     }
@@ -507,11 +539,18 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     if player == 0 {
         return;
     }
+    unhurt(base, player, now);
+    for (k, _) in climb::tick(&mut s.climb, base, player, now).into_iter().enumerate().filter(|(_, held)| *held) {
+        vr::pulse(k, 0.5, 40);
+    }
     let frame = (*ACTOR.lock().unwrap_or_else(|e| e.into_inner())).filter(|f| on && f.player == player && f.when.elapsed() < FRESH && !vr::in_vehicle());
     let asked = since(&ASKED) < FRESH;
     let free: [bool; 2] = std::array::from_fn(|k| asked && FREE[k].load(Acquire));
     let closed: [bool; 2] = std::array::from_fn(|k| asked && CLOSED[k].load(Acquire));
     let poses: [Option<Pose>; 2] = std::array::from_fn(|k| frame.and_then(|f| f.targets[k].and_then(|t| Pose::new(f.body, t.wrist, t.rotation))).filter(|_| free[k]));
+    // The hand with the food in it is not a free one.
+    let palms = std::array::from_fn(|k| frame.and_then(|f| f.targets[k].and_then(|t| Pose::new(f.body, t.wrist, t.rotation))).map(|p| p.palm(k)));
+    s.food.tick(base, player, palms, frame.map(|f| f.view), now);
     let mut presses = [false; 2];
     for k in 0..2 {
         if poses[k].is_some() {
@@ -577,18 +616,29 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         };
     }
     let dt = s.ticked.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
-    let hands = std::array::from_fn(|k| door::Palm {
+    let feet = frame.and_then(|_| read::<[f32; 4]>(player + 0x70)).map(world);
+    let mut hands: [door::Palm; 2] = std::array::from_fn(|k| door::Palm {
         // A thing goes first.
         palm: poses[k].map(|p| p.palm(k)).or_else(|| s.seen[k].filter(|at| now.saturating_duration_since(*at) < LOST).and(s.swing[k].back()).map(|b| b.1))
-            .filter(|_| doors && matches!(s.hand[k], Hand::Empty) && s.near[k].is_none()),
+            .filter(|_| matches!(s.hand[k], Hand::Empty) && s.near[k].is_none()),
         speed: speed(&s.swing[k]),
         closed: closed[k],
         pressed: presses[k],
     });
+    // Then somebody, then a door.
+    let felt = s.people.step(base, player, feet, hands, now);
+    for k in 0..2 {
+        if let Some((strength, ms)) = felt[k] {
+            vr::pulse(k, strength, ms);
+        }
+        if !doors || s.people.busy(k) {
+            hands[k].palm = None;
+        }
+    }
     let had = (s.door_near, [0, 1].map(|k| s.door_hands.holds(k)));
     s.door_near = s.door_hands.step(base, &s.doors, |d| pool.alive(d.t), hands, dt);
     if s.door_hands.breaks {
-        vr::strike_door();
+        vr::press(vr::Presses::X, 250);
     }
     for k in 0..2 {
         if s.door_hands.stops[k] {
@@ -598,11 +648,10 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         } else if s.door_near[k] && !had.0[k] {
             vr::pulse(k, 0.35, 50);
         }
-        NEAR[k].store(s.near[k].is_some() || s.door_near[k], Release);
+        NEAR[k].store(s.near[k].is_some() || s.door_near[k] || s.people.busy(k), Release);
     }
     // There are tens of thousands of them, most of them far away: a part each time.
     let began = Instant::now();
-    let feet = frame.and_then(|_| read::<[f32; 4]>(player + 0x70)).map(world);
     let points: Vec<V> = (0..2).filter_map(|k| poses[k].map(|p| p.palm(k))).chain(feet).collect();
     if let Some(feet) = feet {
         pool.near(s.sweep..s.sweep + PART, &[feet], AROUND, &mut s.found);

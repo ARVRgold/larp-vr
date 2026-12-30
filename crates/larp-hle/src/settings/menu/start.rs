@@ -74,9 +74,9 @@ fn group(row: VrRow) -> usize {
         ReconstructionFramework | AlternateOutput | NativeOutput | OfxrMode | FgBackend | FgHalfLock | OfaResolution | AerCabinSr
         | AerMotionRecovery | NativeDeferLists | LateTick | CameraPrediction | HeadLead | LateWarp | AfwNear | AfwNearVeh
         | HybridFill | HybridReflect => 1,
-        TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | WeaponSeat | WeaponCalibration | TwoHandGrab | VirtualStock | ManualReload
-        | RevolverReload | WeaponRecoil | ShotgunPump | WeaponSync | WeaponFingers | BarrelShots | AimDot | MotionControls | AimEye
-        | VehicleHeadAim | Holsters | HandGrab | HandDoors | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
+        TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | VirtualStock | ManualReload
+        | RevolverReload | WeaponRecoil | ShotgunPump | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
+        | VehicleHeadAim | Holsters | HandGrab | HandDoors | HandPeople | HandClimb | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
         ButtonLayout | HandSteering | PhoneHand | DpadMod | PhoneControls | PhoneSize | LaserMenu | HandMarkers => 3,
         HudScale | HudFollow | AimHud3d | MenuScreen | CutsceneView | EdgeFade => 4,

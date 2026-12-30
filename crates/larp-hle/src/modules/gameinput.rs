@@ -3113,14 +3113,16 @@ mod host {
         }
         let keys: [bool; 4] = std::array::from_fn(|k| pressed[k] && !taken[k]);
         drop(taken);
-        // A thing carried past a place on the body stays in the hand.
+        // A thing carried past a place on the body stays in the hand. On a ladder both hold on to it.
         let holds = crate::arm_ik::grab::holds(1);
-        let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !phone && !holds);
+        let climbs = crate::arm_ik::climb::pushes().filter(|_| place == Place::Foot);
+        let held = held.map(|h| h && climbs.is_none());
+        let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !phone && !holds && climbs.is_none() && !crate::arm_ik::people::carries());
         // Seen only in first person.
         let armed = if place == Place::Foot { larp_gpu::vr::current_weapon() != 0 } else { !crate::firstperson::on() || crate::arm_ik::weapon_out_in_vehicle() };
         // A hand with nothing else to do takes what lies in its reach.
         let phone_side = usize::from(!larp_gpu::vr::phone_in_left_hand());
-        let empty = |side: usize| place == Place::Foot && !(phone && phone_side == side) && !larp_gpu::vr::radial_wheel_open();
+        let empty = |side: usize| place == Place::Foot && climbs.is_none() && !(phone && phone_side == side) && !larp_gpu::vr::radial_wheel_open();
         let held = crate::arm_ik::grab::claim(held, [empty(0) && !crate::arm_ik::gunplay::left_hand_busy(), empty(1) && !armed && at_holster.is_none()]);
         let (right, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(held[1], at_holster, now, crate::arm_ik::arsenal::ask);
         // The title turns an aircraft with both sticks and both grips.
@@ -3164,8 +3166,9 @@ mod host {
 
         let fist_mode = larp_gpu::vr::unarmed_fist_mode();
         let swings = (fist_mode || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
+        use larp_gpu::vr::{Presses, pressed as by_hand};
         for (on, button) in [
-            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper, RIGHT_SHOULDER), (swings || larp_gpu::vr::door_struck(), X),
+            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y),
             (vr.dpad_up, UP), (vr.dpad_down, DOWN), (vr.dpad_left, LEFT), (vr.dpad_right, RIGHT),
             (vr.view, VIEW), (vr.menu || (both && vr.a), MENU),
             (air_pad && vr.left_y > 0.45, UP), (air_pad && vr.left_y < -0.45, DOWN),
@@ -3190,6 +3193,9 @@ mod host {
                 (left_x, left_y) = ((left_x * c - left_y * s).clamp(-1.0, 1.0), (left_y * c + left_x * s).clamp(-1.0, 1.0));
             }
         }
+        if let Some(push) = climbs.filter(|_| left_y == 0.0) {
+            left_y = push;
+        }
         if let Some(steer) = larp_gpu::vr::hand_steer()
             && place == Place::Wheel
         {
@@ -3208,7 +3214,7 @@ mod host {
         PadState {
             buttons,
             left_trigger: if swings { 0.0 } else { left_trigger },
-            right_trigger: if pointed.takes_right || swings { 0.0 } else { right_trigger },
+            right_trigger: if by_hand(Presses::Trigger) { 1.0 } else if pointed.takes_right || swings { 0.0 } else { right_trigger },
             left_x,
             left_y,
             right_x,
@@ -3226,6 +3232,7 @@ mod host {
             MENU_X.store(false, std::sync::atomic::Ordering::Relaxed);
             return None;
         }
+        (vr.right_grip, vr.right_trigger) = crate::arm_ik::spin::spent(vr.right_grip, vr.right_trigger);
         if larp_gpu::vr::one_job_per_hand() {
             return Some(one_job_per_hand(&vr));
         }

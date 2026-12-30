@@ -28,6 +28,11 @@ option!(TWO_HAND_GRAB, two_hand_grab, set_two_hand_grab, 1);
 /// 1 a magazine near its well is drawn to it and goes home by itself, 2 only the hand moves it.
 option!(MANUAL_RELOAD, manual_reload, set_manual_reload, 2);
 option!(WEAPON_FINGERS, weapon_fingers, set_weapon_fingers, 1, 1);
+/// The drawn fingers go where the player's are on the controllers: the index with its trigger, the
+/// thumb with the buttons it touches, the others with the grip.
+option!(HAND_FINGERS, hand_fingers, set_hand_fingers, 1, 1);
+/// A flick of the wrist spins a pistol round the trigger finger.
+option!(PISTOL_SPIN, pistol_spin, set_pistol_spin, 1, 1);
 /// How a revolver is loaded: 0 round by round, 1 all rounds together.
 option!(REVOLVER_RELOAD, revolver_reload, set_revolver_reload, 1, 1);
 /// Pump shotguns: 0 the title pumps, 1 the left hand does after each shot.
@@ -49,6 +54,11 @@ option!(HELD_LARGER, held_larger, set_held_larger, 4);
 pub fn held_size() -> f32 {
     1.0 + 0.05 * held_larger() as f32
 }
+/// Pistols and revolvers on top of that, 5% each: they look small beside the hand.
+option!(PISTOL_LARGER, pistol_larger, set_pistol_larger, 4, 2);
+pub fn pistol_size() -> f32 {
+    1.0 + 0.05 * pistol_larger() as f32
+}
 /// Guns sit in the hand where the title's own animation holds them, the barrel in line with the
 /// forearm and the web of the thumb on the backstrap; 0: at the palm and 11 degrees down.
 option!(WEAPON_SEAT, weapon_seat, set_weapon_seat, 1, 1);
@@ -59,6 +69,11 @@ option!(HOLSTERS, holsters, set_holsters, 2, 2);
 option!(HAND_GRAB, hand_grab, set_hand_grab, 1, 1);
 /// Doors follow a hand that holds them and open for one that pushes. As above.
 option!(HAND_DOORS, hand_doors, set_hand_doors, 1, 1);
+/// A grip closed on somebody holds them, with nothing in the hands. As above.
+option!(HAND_PEOPLE, hand_people, set_hand_people, 1, 1);
+/// Ladders are climbed with the hands, and food is eaten at the mouth. As above.
+option!(HAND_CLIMB, hand_climb, set_hand_climb, 1, 1);
+option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);
 /// The right controller points at the settings menu's rows and its trigger chooses them.
 option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
 /// How far the player is with the controls: 0 never told where to learn them, 1 told, 2 practised.

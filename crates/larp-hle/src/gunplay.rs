@@ -858,6 +858,8 @@ struct Gun {
     parts: Option<Parts>,
     /// The muzzle on the weapon.
     muzzle: Option<V>,
+    /// The middle of its trigger guard.
+    finger: Option<V>,
 }
 static GUN: Mutex<Option<Gun>> = Mutex::new(None);
 /// What the weapon's bones should show: magazine, slide, and until when the slide is written.
@@ -1054,6 +1056,16 @@ fn muzzle(points: &[Point]) -> Option<V> {
         .max_by(|a, b| a[0].total_cmp(&b[0]))
 }
 
+/// Where the finger goes through the trigger guard: below the trigger's hinge.
+fn finger(points: &[Point]) -> Option<V> {
+    let at = |n: &str| points.iter().find(|p| p.name == n).and_then(|p| Some(add(part_origin(points, p.part, 0)?, p.at)));
+    ["wap_trigger", "wpn_anim_trigger", "wpn_loc_trigger", "gun_trigger"].iter().find_map(|n| at(n)).map(|v| add(v, [0.006, 0.0, -0.012]))
+}
+pub(super) fn finger_at(handle: u32) -> V {
+    let gun = GUN.lock().unwrap_or_else(|e| e.into_inner());
+    gun.as_ref().filter(|g| g.handle == handle).and_then(|g| g.finger).unwrap_or([0.030, 0.0, 0.0])
+}
+
 /// Whether the thing in hand is a firearm, as far as is known: only then is it aimed along
 /// itself.
 pub(super) fn is_gun(handle: u32) -> bool {
@@ -1065,6 +1077,12 @@ pub(super) fn is_gun(handle: u32) -> bool {
 pub(super) fn is_known_gun(handle: u32) -> bool {
     let gun = GUN.lock().unwrap_or_else(|e| e.into_inner());
     gun.as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash).is_some_and(|h| spec(h).is_some())
+}
+
+/// A pistol or a revolver.
+pub(super) fn is_pistol(handle: u32) -> bool {
+    let gun = GUN.lock().unwrap_or_else(|e| e.into_inner());
+    gun.as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash).and_then(spec).is_some_and(|s| s.pistol || s.cylinder)
 }
 
 /// A blade or a club: one of the title's weapons, without a barrel or rounds.
@@ -1209,7 +1227,7 @@ pub(super) fn note_muzzle(player: usize, carried: Option<&Carried>, right: Optio
     let barrel = muzzle.zip(carried).zip(right).zip(basis(body)).map(|((((m, pellets), c), right), axes)| {
         let out = |v: V| add(add(scale(axes[0], v[0]), scale(axes[1], v[1])), scale(axes[2], v[2]));
         let turn = qnorm(qmul(right.rotation, c.hold.turn));
-        let at = add(add(right.wrist, qrot(right.rotation, c.hold.origin)), qrot(turn, m));
+        let at = add(add(right.wrist, qrot(right.rotation, c.hold.origin)), qrot(turn, scale(m, c.hold.size)));
         let axis = |v: V| out(qrot(turn, v));
         Barrel {
             player,
@@ -1292,12 +1310,13 @@ pub(super) fn note(player: usize, entity: usize, handle: u32, model: u32) {
                 .zip(skeleton.as_ref())
                 .and_then(|(s, (_, at, n))| mech(&read_points(*at, *n), s));
             let muzzle = spec.and(skeleton.as_ref()).and_then(|(_, at, n)| muzzle(&read_points(*at, *n)));
+            let finger = spec.and(skeleton.as_ref()).and_then(|(_, at, n)| finger(&read_points(*at, *n)));
             let parts = mech.zip(skeleton).and_then(|(m, (_, at, n))| find_parts(at, n, &m));
             vr::log_msg(&format!(
-                "vr: gunplay weapon model={model:08x} hash={hash:08x?} name={} ammo={:?} mech={mech:.3?} muzzle={muzzle:.3?} parts={}",
+                "vr: gunplay weapon model={model:08x} hash={hash:08x?} name={} ammo={:?} mech={mech:.3?} muzzle={muzzle:.3?} finger={finger:.3?} parts={}",
                 spec.map_or("unknown", |s| s.name), ammo(handle), parts.is_some(),
             ));
-            Gun { entity, handle, model, hash, mech, parts, muzzle }
+            Gun { entity, handle, model, hash, mech, parts, muzzle, finger }
         });
         if let Some(old) = GUN.lock().unwrap_or_else(|e| e.into_inner()).replace(gun) {
             past.push(old);
@@ -1482,6 +1501,12 @@ fn felt(event: Event) -> [(f32, u64); 2] {
     }
 }
 
+/// The left wrist `p`, turned by `q`, where its palm is `by` times as far from the weapon's origin.
+fn resized(p: V, q: Q, by: f32) -> V {
+    let palm = qrot(q, LEFT_PALM);
+    sub(scale(add(p, palm), by), palm)
+}
+
 /// One step per camera: reload, magazine in hand and finger poses. Returns whether the left
 /// hand is taken by the reload.
 pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Option<&Carried>, head: Option<V>, down: V) -> bool {
@@ -1508,7 +1533,12 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     let turn = qnorm(qmul(right.rotation, carried.hold.turn));
     let origin = add(right.wrist, qrot(right.rotation, carried.hold.origin));
     let inward = |v: V| qrot(conj(turn), v);
-    let left = targets[0].map(|t| (inward(sub(t.wrist, origin)), qnorm(qmul(conj(turn), t.rotation))));
+    // All below is in the weapon's own measure, drawn larger or not.
+    let size = carried.hold.size;
+    let left = targets[0].map(|t| {
+        let q = qnorm(qmul(conj(turn), t.rotation));
+        (resized(inward(sub(t.wrist, origin)), q, 1.0 / size), q)
+    });
     let at_belt = targets[0].zip(head).is_some_and(|(t, h)| {
         let d = sub(add(t.wrist, qrot(t.rotation, LEFT_PALM)), h);
         (-0.95..-0.42).contains(&d[2]) && d[0].hypot(d[1]) < 0.42
@@ -1558,12 +1588,12 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     *shown = Some(Shown { skeleton, mag: out.mag, slide: out.slide, until, loaded: if mech.drum.is_some() { out.loaded } else { -1 }, carry: out.carry, emptied: out.emptied });
     SHOWN_ON.store(skeleton, Release);
     drop(shown);
-    PUMPED.store(if mech.tube { (out.slide * mech.slide_travel() * 1e6) as usize } else { 0 }, Release);
+    PUMPED.store(if mech.tube { (out.slide * mech.slide_travel() * size * 1e6) as usize } else { 0 }, Release);
     // Where the hand is let go of, it comes back to the controller's place within a moment.
     static AWAY: Mutex<Option<(Instant, V, Q)>> = Mutex::new(None);
     let mut away = AWAY.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((p, q)) = out.left {
-        let (wrist, rotation) = (add(origin, qrot(turn, p)), qnorm(qmul(turn, q)));
+        let (wrist, rotation) = (add(origin, qrot(turn, resized(p, q, size))), qnorm(qmul(turn, q)));
         *away = targets[0].map(|t| (input.now, sub(wrist, t.wrist), qnorm(qmul(rotation, conj(t.rotation)))));
         targets[0] = Some(Target { wrist, rotation });
     } else if let (Some((at, by, turned)), Some(t)) = (*away, &mut targets[0]) {
@@ -1577,7 +1607,7 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         }
     }
     drop(away);
-    if out.busy {
+    if out.busy && vr::weapon_fingers() != 0 {
         let hash = GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.hash);
         if let Some(s) = hash.and_then(spec) {
             let pinch = MEASURED.lock().unwrap_or_else(|e| e.into_inner()).map(|(_, pose)| pose);
@@ -1601,18 +1631,47 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     held
 }
 
-/// The poses of a hand on the weapon: the right one on its grip, the left one on its support.
-pub(super) fn hold_pose(carried: Option<&Carried>, supported: bool, trigger: f32) {
+/// The poses of a hand on the weapon: the right one on its grip, the left one on its support. A
+/// hand with nothing of the title's in it has its fingers where the player's are on the controller.
+pub(super) fn hold_pose(carried: Option<&Carried>, [supported, loads]: [bool; 2], cs: &VrControllerState) {
     let hash = GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| {
         carried.filter(|c| c.handle == g.handle)?;
         g.hash
     });
-    let Some(s) = hash.and_then(spec) else { return };
+    if vr::hand_fingers() != 0 {
+        let phone = super::phone_out();
+        let phone_side = usize::from(!super::hands_changed_over());
+        let full = [supported || loads, carried.is_some() || vr::attachment_axis().is_some()];
+        let fists = vr::unarmed_fist_levels();
+        let free: [_; 2] = std::array::from_fn(|side| {
+            let title = phone && phone_side == side;
+            (!full[side] && !title).then(|| {
+                let trigger = [cs.left_trigger, cs.right_trigger][side];
+                let steers = vr::in_vehicle() && [cs.left_grip, cs.right_grip][side];
+                let holds = steers || super::grab::holds(side);
+                fingers::free(&fingers::Controller { touch: cs.touch[side], trigger, squeeze: cs.squeeze[side], holds, fist: fists[side] })
+            })
+        });
+        let mut hands = HANDS.lock().unwrap_or_else(|e| e.into_inner());
+        for (hand, pose) in hands.iter_mut().zip(free) {
+            if let Some(pose) = pose {
+                *hand = Some((pose, Instant::now()));
+            }
+        }
+    }
+    let Some(s) = hash.and_then(spec).filter(|_| vr::weapon_fingers() != 0) else { return };
+    let trigger = cs.right_trigger;
     let mut hands = HANDS.lock().unwrap_or_else(|e| e.into_inner());
     let mut grip = s.grip;
     let pull = ((trigger - 0.05) / 0.95).clamp(0.0, 1.0);
     for (joint, deg) in [(1, 10.0), (2, 18.0), (3, 12.0)] {
         grip[1][joint] += deg * pull;
+    }
+    if vr::hand_fingers() != 0 {
+        grip[1] = fingers::along_the_gun(cs.touch[1].trigger, trigger, grip[1]);
+    }
+    if let Some((_, open)) = carried.and_then(|c| super::spin::turned(c.handle)) {
+        grip = fingers::round_the_finger(grip, open);
     }
     hands[1] = Some((grip, Instant::now()));
     if supported {
@@ -1778,7 +1837,7 @@ fn bend(right_hand: bool, thumb: bool, axes: [V; 3], chain: &mut [(V, Q)], angle
     let mut dirs = Vec::new();
     if thumb {
         let (se, ce) = deg(angles[0], 8.0, 58.0).sin_cos();
-        let (sa, ca) = deg(angles[1], -34.0, 44.0).sin_cos();
+        let (sa, ca) = deg(angles[1], -34.0, 70.0).sin_cos();
         let first = unit(along([(palm, se), (fwd, ca * ce), (up, sa * ce)])).unwrap_or(fwd);
         let inward = sub(scale(palm, 0.35), scale(up, 0.93));
         let inward = unit(sub(inward, scale(first, dot(inward, first)))).unwrap_or(scale(up, -1.0));
@@ -1901,7 +1960,7 @@ pub(super) fn change_over(rigs: &[Option<FingerRig>; 2], wrists: [usize; 2], ove
 pub(super) fn pose_fingers(rigs: &[Option<FingerRig>; 2], wrists: [usize; 2], index: impl Fn(usize) -> Option<usize>, changes: &mut [(usize, Bone)]) {
     static WEIGHT: Mutex<[f32; 2]> = Mutex::new([0.0; 2]);
     static LAST: Mutex<[Option<Fingers>; 2]> = Mutex::new([None, None]);
-    if vr::weapon_fingers() == 0 {
+    if vr::weapon_fingers() == 0 && vr::hand_fingers() == 0 {
         return;
     }
     let wanted = *HANDS.lock().unwrap_or_else(|e| e.into_inner());

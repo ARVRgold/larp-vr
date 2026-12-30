@@ -933,6 +933,15 @@ pub struct AcquiredFrame {
     pub image_indices: [u32; 2],
 }
 
+/// What the fingers of one hand touch on its controller. `None`: the controller does not tell.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VrTouch {
+    /// The index finger is on the trigger.
+    pub trigger: Option<bool>,
+    /// The thumb is on a button, the stick or its rest.
+    pub thumb: Option<bool>,
+}
+
 /// Polled VR controller sticks, triggers, grips, face/menu buttons, and 6DoF hand poses.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VrControllerState {
@@ -945,6 +954,9 @@ pub struct VrControllerState {
     pub right_trigger: f32,
     pub left_grip: bool,
     pub right_grip: bool,
+    /// How far each grip is squeezed, left and right.
+    pub squeeze: [f32; 2],
+    pub touch: [VrTouch; 2],
     pub a: bool,
     pub b: bool,
     pub a_touch: bool,
@@ -1019,6 +1031,11 @@ struct ControllerActions {
     glove_space: XrSpace,
     eye_gaze_pose: XrAction,
     eye_gaze_space: XrSpace,
+    /// Trigger, stick, and on the left also X, Y and the thumb's rest: only for the drawn fingers.
+    /// Null where the runtime has no room for them.
+    trigger_touch: [XrAction; 2],
+    stick_touch: [XrAction; 2],
+    left_thumb_touch: [XrAction; 3],
     left_haptic: XrAction,
     right_haptic: XrAction,
     haptic_active: [bool; 2],
@@ -2349,6 +2366,24 @@ impl OpenXrSession {
                 false
             }
         };
+        let touched = |act: XrAction| -> Option<bool> {
+            if act == XR_NULL_HANDLE {
+                return None;
+            }
+            let gi = XrActionStateGetInfo { ty: XR_TYPE_ACTION_STATE_GET_INFO, next: ptr::null(), action: act, subactionPath: XR_NULL_PATH };
+            let mut st = XrActionStateBoolean {
+                ty: XR_TYPE_ACTION_STATE_BOOLEAN,
+                next: ptr::null_mut(),
+                currentState: XR_FALSE,
+                changedSinceLastSync: XR_FALSE,
+                lastChangeTime: 0,
+                isActive: XR_FALSE,
+            };
+            let ok = xr_succeeded(unsafe { (self.fns.get_bool)(self.session, &gi, &mut st) }) && st.isActive != XR_FALSE;
+            ok.then_some(st.currentState != XR_FALSE)
+        };
+        // The thumb is somewhere on them: known once any of its places is.
+        let any_touched = |places: &[XrAction]| places.iter().filter_map(|&p| touched(p)).reduce(|a, b| a || b);
         let locate = |space: XrSpace| -> (XrPosef, bool, bool) {
             if space == XR_NULL_HANDLE || display_time == 0 {
                 return (XrPosef::IDENTITY, false, false);
@@ -2375,8 +2410,16 @@ impl OpenXrSession {
         let (right_x, right_y) = get_v2(a.right_stick);
         let left_trigger = get_f(a.left_trigger);
         let right_trigger = get_f(a.right_trigger);
-        let left_grip = get_f(a.left_grip) > 0.5;
-        let right_grip = get_f(a.right_grip) > 0.5;
+        let squeeze = [get_f(a.left_grip), get_f(a.right_grip)];
+        let [left_grip, right_grip] = squeeze.map(|v| v > 0.5);
+        let [lx, ly, rest] = a.left_thumb_touch;
+        let touch = [
+            VrTouch { trigger: touched(a.trigger_touch[0]), thumb: any_touched(&[a.stick_touch[0], lx, ly, rest]) },
+            VrTouch {
+                trigger: touched(a.trigger_touch[1]),
+                thumb: any_touched(&[a.stick_touch[1], a.btn_a_touch, a.btn_b_touch, a.right_thumbrest]),
+            },
+        ];
         let a_btn = get_b(a.btn_a);
         let b_btn = get_b(a.btn_b);
         let a_touch = get_b(a.btn_a_touch);
@@ -2448,6 +2491,8 @@ impl OpenXrSession {
             right_trigger,
             left_grip,
             right_grip,
+            squeeze,
+            touch,
             a: a_btn,
             b: b_btn,
             a_touch,
@@ -2667,6 +2712,7 @@ fn init_controller_actions(
                 XR_NULL_HANDLE
             }
         };
+        let touch_button = |name: &[u8], label: &[u8]| make_action(name, label, XR_ACTION_TYPE_BOOLEAN_INPUT).unwrap_or(XR_NULL_HANDLE);
         let a = ControllerActions {
             set,
             left_stick: make_action(b"left_stick", b"Left Stick", XR_ACTION_TYPE_VECTOR2F_INPUT)?,
@@ -2687,6 +2733,19 @@ fn init_controller_actions(
             btn_menu: make_action(b"btn_menu", b"Menu Button", XR_ACTION_TYPE_BOOLEAN_INPUT)?,
             left_haptic: make_action(b"left_haptic", b"Left Controller Haptics", XR_ACTION_TYPE_VIBRATION_OUTPUT)?,
             right_haptic: make_action(b"right_haptic", b"Right Controller Haptics", XR_ACTION_TYPE_VIBRATION_OUTPUT)?,
+            trigger_touch: [
+                touch_button(b"left_trigger_touch", b"Left Trigger Touch"),
+                touch_button(b"right_trigger_touch", b"Right Trigger Touch"),
+            ],
+            stick_touch: [
+                touch_button(b"left_stick_touch", b"Left Stick Touch"),
+                touch_button(b"right_stick_touch", b"Right Stick Touch"),
+            ],
+            left_thumb_touch: [
+                touch_button(b"btn_x_touch", b"X Button Touch"),
+                touch_button(b"btn_y_touch", b"Y Button Touch"),
+                touch_button(b"left_thumbrest", b"Left Thumbrest Touch"),
+            ],
             btn_view: frame_button(b"btn_view", b"View Button"),
             left_bumper: frame_button(b"left_bumper", b"Left Bumper (LB)"),
             right_bumper: frame_button(b"right_bumper", b"Right Bumper (RB)"),
@@ -2728,6 +2787,23 @@ fn init_controller_actions(
                 && let Some(binding) = xr_path(fns,instance,"/user/hand/left/input/aim/pose") {
                 bindings.push(XrActionSuggestedBinding{action:a.left_pointer,binding});
             }
+            let with_pointer = bindings.len();
+            // Where the fingers are, for the drawn hands. The first ones a runtime may do without.
+            let left_thumb = match profile {
+                "/interaction_profiles/oculus/touch_controller" => Some(["x/touch", "y/touch", "thumbrest/touch"]),
+                "/interaction_profiles/valve/index_controller" => Some(["a/touch", "b/touch", "trackpad/touch"]),
+                _ => None,
+            };
+            if let Some(left_thumb) = left_thumb {
+                let both = [(a.trigger_touch, "trigger/touch"), (a.stick_touch, "thumbstick/touch")];
+                let both = both.iter().flat_map(|&([l, r], part)| [(l, "left", part), (r, "right", part)]);
+                for (action, hand, part) in both.chain(a.left_thumb_touch.into_iter().zip(left_thumb).map(|(act, part)| (act, "left", part))) {
+                    let path = xr_path(fns, instance, &format!("/user/hand/{hand}/input/{part}"));
+                    if let Some(binding) = path.filter(|_| action != XR_NULL_HANDLE) {
+                        bindings.push(XrActionSuggestedBinding { action, binding });
+                    }
+                }
+            }
             let mut info = XrInteractionProfileSuggestedBinding {
                 ty: XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING,
                 next: ptr::null(),
@@ -2735,9 +2811,12 @@ fn init_controller_actions(
                 countSuggestedBindings: bindings.len() as u32,
                 suggestedBindings: bindings.as_ptr(),
             };
-            for count in [bindings.len(), with_grips, original] {
+            for count in [bindings.len(), with_pointer, with_grips, original] {
                 info.countSuggestedBindings = count as u32;
-                if xr_succeeded(unsafe { (fns.suggest_bindings)(instance, &info) }) { return true; }
+                if xr_succeeded(unsafe { (fns.suggest_bindings)(instance, &info) }) {
+                    super::vr_log(&format!("vr: controller profile {profile}: {count} of {} bindings taken", bindings.len()));
+                    return true;
+                }
             }
             false
         };
