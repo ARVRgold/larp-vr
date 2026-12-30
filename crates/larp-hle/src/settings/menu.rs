@@ -752,7 +752,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
             })
             .collect(),
         VrRow::TimeOfDay => vec!["Auto".into(), "Morning (7:00)".into(), "Afternoon (14:00)".into(), "Evening (18:30)".into(), "Night (22:30)".into()],
-        VrRow::PerfOverlay => vec!["Off".into(), "Small (Compact In-VR Pill)".into(), "Medium (Full Stats)".into()],
+        VrRow::PerfOverlay => vec!["Off".into(), "Small (One Line)".into(), "Medium (All Details)".into()],
         VrRow::MenuScreen => VR_MENU_SCREEN_STEPS
             .iter()
             .map(|&d| match d {
@@ -1450,7 +1450,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::RtHistoryFix => ("RT Stereo History Fix", "AER and Synced Stereo only. Shortens the history of ray-traced light, so that one eye's picture does not ghost into the other. With GI as well, shadows get grainier."),
         VrRow::RtReflHistory => ("RT Reflection History", "How many pictures ray-traced reflections are smoothed over. 4 gives clean water with little ghosting, 1 does not smooth at all."),
         VrRow::TimeOfDay => ("Time of Day", "Sets the game's clock to morning, afternoon, evening or night at once."),
-        VrRow::PerfOverlay => ("Performance Overlay (F9)", "Shows the frame rate inside the headset. Small is one line, Medium shows everything. F9 on the keyboard does the same."),
+        VrRow::PerfOverlay => ("Frame Rate Counter (F9)", "Shows the frame rate inside the headset. Small is one line, Medium shows everything. F9 on the keyboard does the same."),
         VrRow::MenuScreen => ("Menu & Cutscene Screen", "How large the floating screen for the game's own menus and cutscenes is. Smaller is easier to take in at once. Follow Game FOV is the old behaviour."),
         VrRow::Fov => ("FOV", "How wide the view is. Raise it if you see black edges, lower it for a sharper picture. 95 degrees fills most headsets."),
         VrRow::AimHud3d => ("3D Aim HUD", "AFW and OSR only. While you aim on foot or with Vehicle Head Aim, the crosshair sits as far away as the target, so that you do not see it double."),

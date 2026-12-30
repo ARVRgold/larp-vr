@@ -104,6 +104,7 @@ fn large(s: &State) -> Vec<Big> {
     }
     all.extend([
         big(Item::Vr(VrRow::StereoMode), "3D mode", ["Native Stereo draws both eyes for every picture.", "Alternate AER draws them in turn and asks for less."]),
+        big(Item::Vr(VrRow::PerfOverlay), "Frame rate counter", ["Shows in the headset how many pictures", "you get in a second. Changes at once."]),
         big(Item::Vr(VrRow::FirstPerson), "Camera", ["First person: through the character's eyes.", "Third person: from behind."]),
         big(Item::Vr(VrRow::HudScale), "Map and HUD position", ["Smaller brings the map and messages closer to", "the middle, where they are easier to read."]),
         big(Item::Vr(VrRow::BodyModel), "Arms and body", ["Whether you see arms only, or arms", "and a body when you look down."]),
@@ -430,6 +431,7 @@ fn icon(item: Item) -> Icon {
         Item::Vr(VrRow::HudScale) => Icon::Map,
         Item::Vr(VrRow::BodyModel) => Icon::Person,
         Item::Vr(VrRow::DpadMod) => Icon::Cross,
+        Item::Vr(VrRow::PerfOverlay) => Icon::Speed,
         Item::Vr(VrRow::PhoneControls | VrRow::PhoneSize) => Icon::Phone,
         Item::Opt(_) => Icon::Speed,
         _ => Icon::Button,
@@ -630,7 +632,7 @@ pub(super) mod tests {
         assert_eq!(pointed(&mut s, at(1, 10.0), false), (true, true));
         assert_eq!(current(&s), Some(Item::Vr(VrRow::Resolution)));
         // Scrolled down to the lists, a heading is nothing to press.
-        for _ in 0..4 {
+        for _ in 0..5 {
             scroll(&mut s, true);
         }
         assert!(matches!(lines(&s, START_PAGE)[s.menu.top[START_PAGE]], Line::Head(_)));
