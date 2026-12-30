@@ -18,7 +18,8 @@ const PLACE: (u64, usize) = (0x53E2_5C7A_DC65_CCAE, 0x03C1_36D0);
 const TURN: (u64, usize) = (0x0121_BBE1_6337_CEB2, 0x03C1_4D00);
 const WAKE: (u64, usize) = (0x0F1D_F8CF_8EFC_EE52, 0x044F_BB70);
 const FROZEN: (u64, usize) = (0xA848_BFF0_F7C2_B682, 0x03C0_DE10);
-const COMMANDS: [(u64, usize); 7] = [ATTACH, DETACH, ATTACHED, PLACE, TURN, WAKE, FROZEN];
+const FREEZE: (u64, usize) = (0x294E_68AB_8261_0485, 0x03C0_8A00);
+const COMMANDS: [(u64, usize); 8] = [ATTACH, DETACH, ATTACHED, PLACE, TURN, WAKE, FROZEN, FREEZE];
 /// Its own functions: their first bytes, and their place.
 const PHYSICS_COMPONENT: ([u8; 8], usize) = ([0xb8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8d, 0x15], 0x050B_B780);
 const SET_VELOCITY: ([u8; 8], usize) = ([0x56, 0x57, 0x48, 0x83, 0xec, 0x48, 0x48, 0x8b], 0x001E_3B80);
@@ -36,6 +37,12 @@ const REACH_ON: f32 = 0.21;
 const LONG: f32 = 1.3;
 const WIDE: f32 = 0.75;
 const LEAST: f32 = 0.015;
+/// The same for what the title keeps frozen: goods, not furniture.
+const GOODS_LONG: f32 = 0.95;
+const GOODS_WIDE: f32 = 0.60;
+/// What stands this near on top of something comes loose with it, this often on top of each other.
+const ON_TOP: f32 = 0.05;
+const STACK: usize = 4;
 /// How deep in the hand its surface sits (m).
 const DEEP: f32 = 0.055;
 /// The push, how long it has to show, and what counts as moved (m/s, ms, m).
@@ -71,8 +78,8 @@ type Sits = [V; 4];
 
 enum Hand {
     Empty,
-    /// Pushed since then, from this place.
-    Pushed(Thing, Instant, V),
+    /// Pushed since then, from this place. The room it took, if it was frozen.
+    Pushed(Thing, Instant, V, Option<(V, V)>),
     Held(Thing),
 }
 
@@ -93,6 +100,8 @@ struct Store {
     fixed: Vec<(u64, V, Instant)>,
     /// Where the palms were.
     swing: [VecDeque<(Instant, V)>; 2],
+    /// What has a mark.
+    marked: Vec<Thing>,
     /// The doors around, and what the hands do with them.
     doors: Vec<door::Door>,
     door_hands: door::Hands,
@@ -117,6 +126,7 @@ impl Store {
             took: Duration::ZERO,
             fixed: Vec::new(),
             swing: [VecDeque::new(), VecDeque::new()],
+            marked: Vec::new(),
             doors: Vec::new(),
             door_hands: door::Hands::NONE,
             door_near: [false; 2],
@@ -137,6 +147,8 @@ static SHOWN: Mutex<[Option<(Instant, Matrix)>; 2]> = Mutex::new([None; 2]);
 static NEAR: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static CLOSED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static FREE: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+/// What the marks are on, in the world, and a bit for each in reach.
+static MARKS: Mutex<Option<(Instant, [Option<V>; vr::MARKS], u32)>> = Mutex::new(None);
 /// Something the title picks up itself lies at the feet of the player.
 static PICKUP: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicU64 = AtomicU64::new(0);
@@ -246,12 +258,17 @@ pub(super) fn handle(base: usize, entity: usize) -> [u64; 2] {
     out
 }
 
+/// The part of it that moves, 0 for what has none.
+fn physics(base: usize, entity: usize) -> usize {
+    // SAFETY: as in `handle`; what has no physics gives 0.
+    let of = unsafe { std::mem::transmute::<usize, extern "system" fn(u32) -> usize>(base + PHYSICS_COMPONENT.1) };
+    read::<u32>(entity + 0x9c).map_or(0, |id| of(id))
+}
+
 pub(super) fn set_velocity(base: usize, entity: usize, v: V) -> bool {
     #[repr(C, align(16))]
     struct Four([f32; 4]);
-    let Some(id) = read::<u32>(entity + 0x9c) else { return false };
-    // SAFETY: as in `handle`; what has no physics gives 0.
-    let physics = unsafe { std::mem::transmute::<usize, extern "system" fn(u32) -> usize>(base + PHYSICS_COMPONENT.1) }(id);
+    let physics = physics(base, entity);
     if physics == 0 {
         return false;
     }
@@ -260,6 +277,58 @@ pub(super) fn set_velocity(base: usize, entity: usize, v: V) -> bool {
     let set = unsafe { std::mem::transmute::<usize, extern "system" fn(usize, *const Four)>(base + SET_VELOCITY.1) };
     set(physics, &v);
     true
+}
+
+/// Whether the title keeps it where it is.
+fn frozen(base: usize, t: Thing) -> bool {
+    // SAFETY: takes the entity and gives a yes or no.
+    unsafe { run(base, FROZEN, Args::default().entity(handle(base, t.at)), 1) as u32 != 0 }
+}
+fn freeze(base: usize, t: Thing, on: bool) {
+    // SAFETY: a live object and a yes or no.
+    unsafe { run(base, FREEZE, Args::default().entity(handle(base, t.at)).yes(on), 0) };
+}
+
+/// The room something takes that is small enough to be taken.
+fn room(t: Thing) -> Option<(V, V)> {
+    let (_, lo, hi) = model(t).filter(|m| goods(m.1, m.2))?;
+    spans(&read::<Matrix>(t.at + 0x40)?, lo, hi)
+}
+
+/// Lets loose what stood on something that was taken away, and what stands on that.
+fn topple(base: usize, pool: &Pool, around: &[Thing], t: Thing, from: (V, V)) {
+    let near: Vec<_> = around.iter().filter(|o| **o != t && pool.alive(**o)).filter_map(|&o| Some((o, room(o)?))).filter(|o| length(sub(o.1.0, from.0)) < 2.5).collect();
+    let up = stands_on(&near.iter().map(|o| o.1).collect::<Vec<_>>(), from);
+    let gone = up.into_iter().map(|i| near[i].0).filter(|&o| loose(base, o) && frozen(base, o)).inspect(|&o| {
+        freeze(base, o, false);
+        push(base, o, 0.0);
+    }).count();
+    if gone > 0 {
+        vr::log_msg(&format!("vr: grab: {gone} on top of it came loose"));
+    }
+}
+
+/// The corners of the box around a thing's box, along the world's axes.
+fn spans(rows: &Matrix, lo: V, hi: V) -> Option<(V, V)> {
+    let (axes, at) = (basis(*rows)?, world(rows[3]));
+    let (middle, half) = (scale(add(lo, hi), 0.5), scale(sub(hi, lo), 0.5));
+    let c: V = std::array::from_fn(|i| at[i] + (0..3).map(|k| axes[k][i] * middle[k]).sum::<f32>());
+    let h: V = std::array::from_fn(|i| (0..3).map(|k| axes[k][i].abs() * half[k]).sum());
+    Some((sub(c, h), add(c, h)))
+}
+
+/// Which of these boxes stand on that one, or on one that does.
+fn stands_on(all: &[(V, V)], from: (V, V)) -> Vec<usize> {
+    let (mut out, mut under): (Vec<usize>, _) = (Vec::new(), vec![from]);
+    for _ in 0..STACK {
+        let next: Vec<usize> = (0..all.len()).filter(|i| !out.contains(i)).filter(|&i| {
+            let (lo, hi) = all[i];
+            under.iter().any(|u| (lo[2] - u.1[2]).abs() < ON_TOP && (0..2).all(|k| lo[k] < u.1[k] - 0.01 && hi[k] > u.0[k] + 0.01))
+        }).collect();
+        under = next.iter().map(|&i| all[i]).collect();
+        out.extend(next);
+    }
+    out
 }
 
 /// A thing at rest sleeps, and asleep it takes no velocity: woken first.
@@ -281,6 +350,8 @@ const PART: usize = 1024;
 /// How near things are kept in mind, and how near they are asked for their box (m).
 const AROUND: f32 = 5.0;
 const CLOSE: f32 = 1.5;
+/// Within which there are marks on them (m).
+const MARKED: f32 = 2.5;
 /// Which use of a slot it is.
 const USE_NO: u32 = 0x07FE_0000;
 
@@ -345,6 +416,13 @@ fn fits(lo: V, hi: V) -> bool {
     s.iter().all(|v| v.is_finite()) && s[0] <= LONG && s[1] <= WIDE && s[1] >= LEAST && s[2] >= 0.0
 }
 
+/// The same for what is frozen.
+fn goods(lo: V, hi: V) -> bool {
+    let mut s = sub(hi, lo);
+    s.sort_by(|a, b| b.total_cmp(a));
+    fits(lo, hi) && s[0] <= GOODS_LONG && s[1] <= GOODS_WIDE
+}
+
 /// The point of the box nearest to `p`, then a little towards its middle: the fingers go round it.
 fn nearest(lo: V, hi: V, p: V) -> V {
     std::array::from_fn(|i| p[i].clamp(lo[i], hi[i].max(lo[i])))
@@ -355,6 +433,28 @@ fn inside(lo: V, hi: V, p: V) -> V {
     let to = sub(scale(add(lo, hi), 0.5), p);
     let l = length(to);
     if l > 1e-3 { add(p, scale(to, deep.min(l) / l)) } else { p }
+}
+
+/// Where the way from the middle of the box to the eye leaves the box.
+fn front(lo: V, hi: V, eye: V) -> V {
+    let middle = scale(add(lo, hi), 0.5);
+    let way = sub(eye, middle);
+    let part = (0..3).map(|i| (hi[i] - lo[i]) * 0.5 / way[i].abs().max(1e-4)).fold(1.0, f32::min);
+    add(middle, scale(way, part))
+}
+
+/// With the camera at `cam`: shows the marks there.
+pub(super) fn marks(cam: &Matrix, live: bool) {
+    static ON: AtomicBool = AtomicBool::new(false);
+    let marks = (*MARKS.lock().unwrap_or_else(|e| e.into_inner())).filter(|m| live && m.0.elapsed() < FRESH).zip(basis(*cam));
+    if marks.is_none() && !ON.swap(marks.is_some(), Relaxed) {
+        return;
+    }
+    ON.store(marks.is_some(), Relaxed);
+    let (at, near) = marks.map_or(([None; vr::MARKS], 0), |((_, at, near), [r, f, u])| {
+        (at.map(|p| p.map(|p| { let d = sub(p, world(cam[3])); [dot(r, d), dot(u, d), -dot(f, d)] })), near)
+    });
+    vr::show_marks(at, near);
 }
 
 /// How fast the hand is now, over the last 25 ms and more.
@@ -595,12 +695,15 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
                 vr::pulse(k, 0.25, 30);
                 Hand::Empty
             }
-            Hand::Pushed(t, at, from) if pool.alive(t) => {
+            Hand::Pushed(t, at, from, was_frozen) if pool.alive(t) => {
                 let here = read::<[f32; 4]>(t.at + 0x70).map_or(from, world);
                 if length(sub(here, from)) > MOVED {
                     match poses[k].filter(|_| closed[k]) {
                         Some(pose) if take(base, player, t, k, &pose, lookup) => {
                             vr::pulse(k, 0.7, 60);
+                            if let Some(room) = was_frozen {
+                                topple(base, &pool, &s.around, t, room);
+                            }
                             Hand::Held(t)
                         }
                         _ => Hand::Empty,
@@ -616,15 +719,25 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
                     }
                     s.fixed.push((hash, here, now));
                     s.near[k] = None;
+                    if was_frozen.is_some() {
+                        freeze(base, t, true);
+                    }
                     Hand::Empty
                 } else {
                     push(base, t, PUSH);
-                    Hand::Pushed(t, at, from)
+                    Hand::Pushed(t, at, from, was_frozen)
                 }
             }
             _ => match s.near[k].filter(|t| pressed && pool.alive(*t)) {
-                Some(t) if push(base, t, PUSH) => Hand::Pushed(t, now, read::<[f32; 4]>(t.at + 0x70).map_or([0.0; 3], world)),
-                _ => Hand::Empty,
+                Some(t) => {
+                    let was_frozen = room(t).filter(|_| frozen(base, t));
+                    if was_frozen.is_some() {
+                        freeze(base, t, false);
+                    }
+                    let from = read::<[f32; 4]>(t.at + 0x70).map_or([0.0; 3], world);
+                    if push(base, t, PUSH) { Hand::Pushed(t, now, from, was_frozen) } else { Hand::Empty }
+                }
+                None => Hand::Empty,
             },
         };
     }
@@ -685,18 +798,22 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     s.took = s.took.max(began.elapsed());
     if s.looked.is_none_or(|at| now.saturating_duration_since(at) > Duration::from_millis(50)) {
         s.looked = Some(now);
-        let close = |t: &&Thing| pool.alive(**t) && read::<[f32; 4]>(t.at + 0x70).map(world).is_some_and(|p| points.iter().any(|&q| length(sub(p, q)) < CLOSE));
-        let near = if things { s.around.iter().filter(close).copied().collect() } else { Vec::new() };
-        look(base, s, &pool, near, poses, closed, now);
+        let within = if vr::hand_marks() != 0 && vr::current_weapon() == 0 { MARKED } else { CLOSE };
+        let close = |t: &&Thing| pool.alive(**t) && read::<[f32; 4]>(t.at + 0x70).map(world).is_some_and(|p| points.iter().any(|&q| length(sub(p, q)) < within));
+        let at_hand = |t: &Thing| read::<[f32; 4]>(t.at + 0x70).map(world).is_some_and(|p| points.iter().any(|&q| length(sub(p, q)) < CLOSE));
+        let near: Vec<Thing> = if things { s.around.iter().filter(close).copied().collect() } else { Vec::new() };
+        PICKUP.store(near.iter().any(|t| read::<u32>(t.at + 0x9c).is_some_and(|id| is_pickup(base, id)) && at_hand(t)), Release);
+        look(base, s, &pool, near, poses, closed, frame.map(|f| world(f.view[3])), now);
     }
 }
 
 /// Finds what is in reach of the open hands among `things`.
-fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Option<Pose>; 2], closed: [bool; 2], now: Instant) {
+#[allow(clippy::too_many_arguments)]
+fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Option<Pose>; 2], closed: [bool; 2], eye: Option<V>, now: Instant) {
     let seeks: [bool; 2] = std::array::from_fn(|k| poses[k].is_some() && !closed[k] && matches!(s.hand[k], Hand::Empty));
     let palms: Vec<V> = (0..2).filter(|&k| seeks[k]).filter_map(|k| poses[k].map(|p| p.palm(k))).collect();
     let took = std::mem::take(&mut s.took);
-    PICKUP.store(things.iter().any(|t| read::<u32>(t.at + 0x9c).is_some_and(|id| is_pickup(base, id))), Release);
+
     // Each: how near its box is to a palm.
     let boxes: Vec<_> = things.iter().filter_map(|&t| Some((t, model(t)?, read::<Matrix>(t.at + 0x40)?))).collect();
     for k in 0..2 {
@@ -720,6 +837,27 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
             vr::pulse(k, 0.35, 50);
         }
     }
+    let shown = eye.filter(|_| vr::hand_marks() != 0 && !palms.is_empty() && vr::current_weapon() == 0 && !vr::radial_wheel_open()).map(|eye| {
+        // What is in reach, then what had a mark, then the nearest.
+        let mut all: Vec<_> = boxes.iter().filter(|(t, (_, lo, hi), _)| fits(*lo, *hi) && !HOLDS.iter().any(|h| h.load(Acquire) == t.at)).filter_map(|(t, (hash, lo, hi), rows)| {
+            let (axes, at) = (basis(*rows)?, world(rows[3]));
+            if s.fixed.iter().any(|f| f.0 == *hash && length(sub(f.1, at)) < 0.01 && now.saturating_duration_since(f.2) < FIXED) {
+                return None;
+            }
+            let p = front(*lo, *hi, axes.map(|a| dot(a, sub(eye, at))));
+            let p = add(at, std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * p[k]).sum()));
+            let first = if s.near.contains(&Some(*t)) { 0 } else if s.marked.contains(t) { 1 } else { 2 };
+            Some((first, palms.iter().map(|&q| length(sub(p, q))).fold(f32::MAX, f32::min), *t, p))
+        }).collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        all.truncate(10);
+        all.retain(|m| m.0 == 0 || loose(base, m.2));
+        all.truncate(vr::MARKS);
+        all
+    }).unwrap_or_default();
+    s.marked = shown.iter().map(|m| m.2).collect();
+    let near = shown.iter().enumerate().filter(|(_, m)| m.0 == 0).map(|(i, _)| 1 << i).sum();
+    *MARKS.lock().unwrap_or_else(|e| e.into_inner()) = (!shown.is_empty()).then(|| (now, std::array::from_fn(|i| shown.get(i).map(|m| m.3)), near));
     if chatty() {
         static SEEN: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
         static SCANS: AtomicU32 = AtomicU32::new(0);
@@ -746,11 +884,13 @@ fn is_pickup(base: usize, id: u32) -> bool {
     of(id) != 0
 }
 
-/// No pickup, hanging on nothing and not frozen.
+/// No pickup and hanging on nothing. Frozen only if it is small, and by choice.
 fn loose(base: usize, t: Thing) -> bool {
     let Some(id) = read::<u32>(t.at + 0x9c) else { return false };
-    // SAFETY: each takes the entity and gives a yes or no.
-    !is_pickup(base, id) && ![ATTACHED, FROZEN].into_iter().any(|c| unsafe { run(base, c, Args::default().entity(handle(base, t.at)), 1) } as u32 != 0)
+    // SAFETY: takes the entity and gives a yes or no.
+    let hangs = || unsafe { run(base, ATTACHED, Args::default().entity(handle(base, t.at)), 1) as u32 != 0 };
+    let small = || vr::hand_goods() != 0 && physics(base, t.at) != 0 && model(t).is_some_and(|m| goods(m.1, m.2));
+    !is_pickup(base, id) && !hangs() && (!frozen(base, t) || small())
 }
 
 #[cfg(test)]
@@ -767,6 +907,33 @@ mod tests {
         let b = |x: f32, y: f32, z: f32| fits([-x / 2.0, -y / 2.0, 0.0], [x / 2.0, y / 2.0, z]);
         assert!(b(0.13, 0.13, 0.12) && b(0.35, 0.35, 0.7) && b(0.05, 0.05, 1.1));
         assert!(!b(1.0, 0.1, 2.1) && !b(0.2, 0.2, 6.0) && !b(1.2, 1.2, 0.5) && !b(0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn what_stands_on_a_can_comes_down_with_it() {
+        let b = |x: f32, z: f32| ([x, 0.0, z], [x + 0.2, 0.2, z + 0.2]);
+        // Two in a row at the bottom, one across both, one on top of that; one far up, one beside.
+        let all = [b(0.2, 0.0), b(0.1, 0.2), b(0.1, 0.41), b(0.0, 1.5), b(0.6, 0.2)];
+        assert_eq!(stands_on(&all, b(0.0, 0.0)), [1, 2]);
+        assert!(stands_on(&all, all[2]).is_empty());
+        let (lo, hi) = spans(&turned(turn_about([0.0, 0.0, 1.0], 90.0), [1.0, 2.0, 3.0]), [0.0, 0.0, 0.0], [0.4, 0.2, 0.1]).unwrap();
+        assert!(length(sub(sub(hi, lo), [0.2, 0.4, 0.1])) < 1e-4 && (lo[2] - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_pail_is_goods_and_a_cabinet_is_not() {
+        let b = |x: f32, y: f32, z: f32| goods([-x / 2.0, -y / 2.0, 0.0], [x / 2.0, y / 2.0, z]);
+        assert!(b(0.48, 0.46, 0.43) && b(0.11, 0.05, 0.05) && b(0.85, 0.52, 0.58));
+        assert!(!b(1.02, 0.65, 0.5) && !b(1.2, 0.2, 0.2));
+    }
+
+    #[test]
+    fn a_mark_is_on_the_side_that_is_seen() {
+        let (lo, hi) = ([-0.1, -0.2, 0.0], [0.1, 0.2, 0.6]);
+        assert!(length(sub(front(lo, hi, [0.0, -2.0, 0.3]), [0.0, -0.2, 0.3])) < 1e-5);
+        assert!(length(sub(front(lo, hi, [0.0, 0.0, 5.0]), [0.0, 0.0, 0.6])) < 1e-5);
+        let p = front(lo, hi, [1.0, -1.0, 1.3]);
+        assert!((p[0] - 0.1).abs() < 1e-5 && p[1] > -0.2 && p[2] < 0.6);
     }
 
     #[test]

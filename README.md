@@ -21,7 +21,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 
 **Hands and body**
 - **Reload by hand:** take a magazine at your belt and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses how much helps your hand, or none of it.
-- **Loose things** can be picked up, carried and thrown with either hand.
+- **Loose things** can be picked up, carried and thrown with either hand. So can the goods on shop shelves; what stands on them comes down with them. A small ring marks what is near, and turns pink when a hand can take it.
 - **Doors** follow the hand that holds them, and open for one that pushes.
 - **People:** with empty hands, close a grip on someone to grab them. Someone knocked out is searched with a short squeeze. Keep the grip closed and that arm, leg or shirt stays in your hand: the limp body hangs from it, drags along behind you, and flies when you swing it and let go. *People by Hand* can also carry them on the shoulder instead, the way the game does.
 - **Ladders** are climbed hand over hand, and food is eaten at your mouth.

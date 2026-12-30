@@ -1426,11 +1426,37 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         float3 lc = float3(lcxy, unpack_h2(hand_l1).x) - eye_o;
         float cover = 0.0;
         float rim = 0.0;
+        // From 8 on they are marks on what the hands can take: a dot in a ring, with a dark
+        // outline, larger and filled for those in reach (a bit each).
+        float mode = (flags & F_RETICLE) != 0u ? 0.0 : unpack_h2(hand_l1).y;
+        bool marks = mode > 7.5;
+        if (marks)
+        {
+            uint reach = (uint)(mode - 7.5);
+            [unroll]
+            for (int mi = 0; mi < 3; ++mi)
+            {
+                float3 m3 = mi == 0 ? rc : mi == 1 ? rt : lc;
+                if (m3.z < -0.05)
+                {
+                    bool held = (reach >> mi & 1u) != 0u;
+                    // As large as on the thing itself, but never too small to see.
+                    float size = max((held ? 0.020 : 0.015) / -m3.z, held ? 0.016 : 0.012);
+                    float at = length(px - m3.xy / -m3.z) / size;
+                    float soft = (left_t + right_t) / ((float)eye_w * size);
+                    float off = held ? at - 0.80 : min(abs(at - 0.80) - 0.13, at - 0.30);
+                    c.rgb *= 1.0 - 0.55 * saturate((0.20 - off) / soft + 0.5);
+                    c.rgb = lerp(c.rgb, held ? float3(1.0, 0.36, 0.61) : float3(1.0, 1.0, 1.0), 0.92 * saturate(0.5 - off / soft));
+                    if (held)
+                        c.rgb = lerp(c.rgb, float3(1.0, 1.0, 1.0), saturate(0.5 - (at - 0.32) / soft));
+                }
+            }
+        }
         [unroll]
         for (int hi = 0; hi < 2; ++hi)
         {
             float3 c3 = hi == 0 ? rc : lc;
-            if (c3.z < -0.05)
+            if (c3.z < -0.05 && !marks)
             {
                 float2 ct = c3.xy / -c3.z;
                 float rad = 0.022 / -c3.z;
@@ -1439,7 +1465,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
                 rim = max(rim, smoothstep(rad * 0.55, rad * 0.80, dd) * (1.0 - smoothstep(rad * 0.80, rad, dd)));
             }
         }
-        if (rc.z < -0.05 && rt.z < -0.05)
+        if (rc.z < -0.05 && rt.z < -0.05 && !marks)
         {
             float2 a2 = rc.xy / -rc.z;
             float2 b2 = rt.xy / -rt.z;

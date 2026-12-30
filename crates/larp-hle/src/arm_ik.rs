@@ -296,6 +296,7 @@ pub fn camera(cam: Matrix, moved: V) {
             crate::vehicle::is_cinematic_camera_active(), crate::mouselook::look_locked(), vr::grip_samples().is_some(),
         ));
     }
+    grab::marks(&cam, frame.is_some() && !vr::in_vehicle());
     publish(frame);
 }
 

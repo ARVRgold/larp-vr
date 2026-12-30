@@ -300,6 +300,8 @@ enum VrRow {
     PhoneSize,
     Holsters,
     HandGrab,
+    HandGoods,
+    HandMarks,
     HandDoors,
     HandPeople,
     HandClimb,
@@ -386,6 +388,8 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::PhoneSize,
     VrRow::Holsters,
     VrRow::HandGrab,
+    VrRow::HandGoods,
+    VrRow::HandMarks,
     VrRow::HandDoors,
     VrRow::HandPeople,
     VrRow::HandClimb,
@@ -802,7 +806,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::AimEye => vec!["Off (Both Eyes)".into(), "Right Eye".into(), "Left Eye".into()],
         VrRow::Holsters => vec!["Off".into(), "Last Weapon".into(), "Each Its Own".into()],
         VrRow::VehicleHands => vec!["On the Wheel".into(), "Yours".into()],
-        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::WheelLaser | VrRow::VehicleForward | VrRow::StickDrives | VrRow::HandGrab | VrRow::HandDoors | VrRow::HandClimb | VrRow::HandFood => vec!["Off".into(), "On".into()],
+        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::WheelLaser | VrRow::VehicleForward | VrRow::StickDrives | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandClimb | VrRow::HandFood => vec!["Off".into(), "On".into()],
         VrRow::HandPeople => vec!["Off".into(), "Hold in the Hand".into(), "Carry on the Shoulder".into()],
         VrRow::ButtonLayout => vec!["Classic".into(), "One Job Per Hand".into()],
         VrRow::HandSteering => HAND_STEERING_STEPS.iter().map(|n| if *n == 0 { "Off".into() } else { format!("{n}%") }).collect(),
@@ -979,6 +983,8 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::PhoneSize => vr::phone_larger() as usize,
         VrRow::Holsters => vr::holsters() as usize,
         VrRow::HandGrab => vr::hand_grab() as usize,
+        VrRow::HandGoods => vr::hand_goods() as usize,
+        VrRow::HandMarks => vr::hand_marks() as usize,
         VrRow::HandDoors => vr::hand_doors() as usize,
         VrRow::HandPeople => vr::hand_people() as usize,
         VrRow::HandClimb => vr::hand_climb() as usize,
@@ -1369,6 +1375,8 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::PhoneSize => vr::set_phone_larger(idx as u32),
         VrRow::Holsters => vr::set_holsters(idx as u32),
         VrRow::HandGrab => vr::set_hand_grab(idx as u32),
+        VrRow::HandGoods => vr::set_hand_goods(idx as u32),
+        VrRow::HandMarks => vr::set_hand_marks(idx as u32),
         VrRow::HandDoors => vr::set_hand_doors(idx as u32),
         VrRow::HandPeople => vr::set_hand_people(idx as u32),
         VrRow::HandClimb => vr::set_hand_climb(idx as u32),
@@ -1492,6 +1500,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HandDoors => ("Doors by Hand", "With One Job Per Hand. Take a door with an empty hand and close the grip: it follows your hand. Or push it open. A locked door stays shut; where the game offers to break it open, hit it hard. Off: doors open as you walk into them, which they always do."),
         VrRow::HandPeople => ("People by Hand", "With One Job Per Hand and empty hands. Close a grip on someone to grab them; they will not like it. Someone knocked out: a short squeeze searches them. Keep squeezing to hold them by that arm or leg and drag them along, or to lift them onto your shoulder."),
         VrRow::HandClimb => ("Ladders by Hand", "With One Job Per Hand. Walk up to a ladder to get on it. Then close a grip and pull your hand down to climb, hand over hand. Push it up to go down. The left stick works as well."),
+        VrRow::HandGoods => ("Goods on Shelves", "On: small things the game keeps fixed in place, like the goods in a shop, can be picked up too. What stands on them comes loose with them. Off: only things that already lie loose."),
+        VrRow::HandMarks => ("Mark What You Can Take", "With empty hands, a small white ring shows on things near you that you can pick up. It turns pink when a hand can reach it: close the grip there."),
         VrRow::HandFood => ("Eat with Your Hand", "With food or a drink in your hand, bring it to your mouth: each time you take a bite or a sip."),
         VrRow::Holsters => ("Holsters", "Each Its Own: pistols at your hips, long guns behind your shoulders, knives and grenades at your chest. Close the right grip where it buzzes to draw. With a weapon in the hand it goes back, or to an empty place, where it stays from then on."),
         VrRow::WheelLaser => ("Weapon Wheel Laser", "While the weapon wheel is open, point at what you want with the right controller and let go of the grip. The right stick works as well."),
@@ -2634,14 +2644,14 @@ fn vr_value_at(item: VrRow) -> u16 {
 fn left_out(item: VrRow) -> bool {
     match item {
         VrRow::DpadMod | VrRow::PhoneControls => larp_gpu::vr::one_job_per_hand(),
-        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandDoors | VrRow::HandPeople | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
+        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
         _ => false,
     }
 }
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandDoors | VrRow::HandPeople | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
+        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
         _ if left_out(item) => ("Classic only", Tone::Fixed),
         VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists
         | VrRow::ViewTilt | VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => ("restart", Tone::Later),

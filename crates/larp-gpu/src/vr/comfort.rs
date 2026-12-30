@@ -69,6 +69,10 @@ option!(WEAPON_SEAT, weapon_seat, set_weapon_seat, 1, 1);
 option!(HOLSTERS, holsters, set_holsters, 2, 2);
 /// Loose things are picked up with the grips and thrown. Only with [`one_job_per_hand`].
 option!(HAND_GRAB, hand_grab, set_hand_grab, 1, 1);
+/// So are small things the title keeps frozen, the goods on a shelf.
+option!(HAND_GOODS, hand_goods, set_hand_goods, 1, 1);
+/// What a free hand can take near the player has a small mark on it.
+option!(HAND_MARKS, hand_marks, set_hand_marks, 1, 1);
 /// Doors follow a hand that holds them and open for one that pushes. As above.
 option!(HAND_DOORS, hand_doors, set_hand_doors, 1, 1);
 /// A grip closed on somebody holds them, with nothing in the hands. As above. Who is knocked out
