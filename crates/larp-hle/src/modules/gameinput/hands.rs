@@ -1,7 +1,7 @@
 //! One job per hand (`larp_gpu::vr::one_job_per_hand`). The right hand holds the weapon: its grip is
 //! LB, the click of its stick crouches and, held, takes cover. The left hand is the D-pad while its
 //! grip is held, steers, and holds the phone, whose keys are then its own X and Y. At the wheel the
-//! right grip shoots.
+//! right grip shoots and X, held, is the weapon wheel.
 use super::{A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP, VIEW, X, Y};
 use std::time::{Duration, Instant};
 
@@ -105,6 +105,7 @@ pub(super) struct Hands {
     cover: Press,
     map: Press,
     lights: Press,
+    camera: Press,
     shift: Option<Shift>,
     direction: u32,
     /// When the stick was pushed that way.
@@ -114,17 +115,25 @@ pub(super) struct Hands {
     b: Option<(Instant, bool)>,
     /// When a press of B began that may be the first of two.
     first: Option<Instant>,
+    /// When X went down at the wheel.
+    x: Option<Instant>,
 }
 
 impl Hands {
     pub(super) const fn new() -> Self {
         const FREE: Press = Press(None);
-        Self { lb: FREE, rb: FREE, crouch: FREE, cover: FREE, map: FREE, lights: FREE, shift: None, direction: 0, pushed: None, click: None, b: None, first: None }
+        Self { lb: FREE, rb: FREE, crouch: FREE, cover: FREE, map: FREE, lights: FREE, camera: FREE, shift: None, direction: 0, pushed: None, click: None, b: None, first: None, x: None }
     }
 
     pub(super) fn step(&mut self, i: &Held, now: Instant) -> Given {
         let mut out = Given::default();
-        let [a, b, x, y] = i.keys;
+        let [a, b, mut x, y] = i.keys;
+        let mut chooses = false;
+        if i.place == Place::Wheel && !i.phone {
+            [x, chooses] = self.x_at_the_wheel(x, now);
+        } else {
+            self.x = None;
+        }
         for (on, button) in [(a, if i.phone { X } else { A }), (x, if i.phone { A } else { X }), (y, if i.phone { B } else { Y })] {
             if on {
                 out.buttons |= button;
@@ -145,8 +154,10 @@ impl Hands {
             if i.place == Place::Wheel { lb = alone } else { rb = alone }
         } else {
             self.shift = None;
+            // The hand that steers does not keep the weapon wheel open.
+            lb &= i.place != Place::Wheel || i.phone || !i.steers;
         }
-        if self.lb.step(lb, now) {
+        if self.lb.step(lb || chooses, now) {
             out.buttons |= LEFT_SHOULDER;
         }
         if self.rb.step(rb, now) {
@@ -155,6 +166,16 @@ impl Hands {
         self.click(i, now, &mut out);
         out.buttons |= if i.phone { if b { Y } else { 0 } } else { self.b(i, b, now) };
         out
+    }
+
+    /// X itself, for a tap, and whether it is the weapon wheel's button, held.
+    fn x_at_the_wheel(&mut self, down: bool, now: Instant) -> [bool; 2] {
+        let since = |at: Instant| now.saturating_duration_since(at);
+        let chooses = down && since(*self.x.get_or_insert(now)) >= PRESS;
+        if !down && self.x.take().is_some_and(|at| since(at) < PRESS) {
+            self.camera.tap(now);
+        }
+        [self.camera.step(false, now), chooses]
     }
 
     /// The left grip: with its stick the D-pad. Whether it is the title's button, RB, or at the
@@ -352,6 +373,17 @@ mod tests {
         for (pressed, given) in [([true, false, false, false], X), ([false, true, false, false], Y), ([false, false, true, false], A), ([false, false, false, true], B)] {
             assert_eq!(buttons(&[(0, keys(pressed))]), [given]);
         }
+    }
+
+    #[test]
+    fn x_held_at_the_wheel_is_the_weapon_wheel_while_the_other_hand_steers() {
+        let x = |down, wheel| Held { place: Place::Wheel, wheel, grips: [true, false], keys: [false, false, down, false], ..REST };
+        assert_eq!(buttons(&[(0, x(true, false)), (190, x(true, false)), (210, x(true, false)), (900, x(true, true)), (1500, x(false, true)), (1800, x(false, false))]),
+            [0, 0, LEFT_SHOULDER, LEFT_SHOULDER, 0, 0]);
+        // A tap is X, for long enough.
+        assert_eq!(buttons(&[(0, x(true, false)), (90, x(false, false)), (250, x(false, false)), (300, x(false, false))]), [0, X, X, 0]);
+        let on_foot = Held { keys: [false, false, true, false], ..REST };
+        assert_eq!(buttons(&[(0, on_foot), (900, on_foot)]), [X, X]);
     }
 
     #[test]

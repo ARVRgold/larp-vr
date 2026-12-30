@@ -3132,7 +3132,7 @@ mod host {
         let Given { mut buttons, crouch, cover, stick_taken } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
         let looks_behind = vr.right_stick_click && !larp_gpu::vr::look_behind_off();
         super::VR_ASKS.store(u32::from(crouch) | u32::from(cover) << 1 | u32::from(looks_behind) << 2, Ordering::Relaxed);
-        larp_gpu::vr::set_hand_steers(place == Place::Wheel && !input.wheel);
+        larp_gpu::vr::set_hand_steers(place == Place::Wheel);
         larp_game::prompts::on_the_other_hand(match place {
             Place::Menu | Place::Wheel | Place::Air => 0,
             // Y, B, A and X; LB and RB.
