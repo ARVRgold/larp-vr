@@ -2394,7 +2394,7 @@ pub fn set_stereo_converged(on: bool) {
 /// When True Stereo (AER or Synced Sequential) is active, returns `Some((eye_0_or_1, signed_half_ipd_metres))`
 /// so the title renders alternating Left (`-IPD/2`) and Right (`+IPD/2`) geometric eye cameras!
 pub fn aer_next_eye_shift() -> Option<(u32, f32)> {
-    if !stereo_true() || !head_tracking_live() {
+    if !stereo_true() || !stereo_on_live() {
         return None;
     }
     if native_stereo() {return Some((0,0.0));}

@@ -322,15 +322,13 @@ unsafe extern "C" fn propagate_cam_frame_hook(
     let photo_mode = crate::mouselook::photo_mode_active();
     larp_gpu::vr::set_radial_wheel_open(radial);
     larp_gpu::vr::set_photo_mode_open(photo_mode);
-    // The scripted VIVR director can bypass look_pull entirely.
+    // Keep `camera_hook_recently_live()` alive during live 3D cutscenes, VIVR, and radial
+    // wheels (when `look_pull` pauses) so `stereo_on` stays true and cutscenes stay 3D stereo.
+    let menu = crate::mouselook::vr_menu_screen_active();
     if vivr_live && !frame.is_null() {
-        let menu = crate::mouselook::vr_menu_screen_active();
         larp_gpu::vr::set_menu_screen_open(menu);
-        if !menu && !in_cutscene && !photo_mode {
-            larp_gpu::vr::mark_camera_hook_live();
-        }
-    } else if radial && !in_cutscene && !photo_mode {
-        // Safety net in case `look_pull` pauses while a radial wheel is open.
+    }
+    if !frame.is_null() && !menu && !photo_mode && (vivr_live || in_cutscene || radial) {
         larp_gpu::vr::mark_camera_hook_live();
     }
     if !frame.is_null() && larp_gpu::vr::head_on_live() && !in_cutscene && !photo_mode {
