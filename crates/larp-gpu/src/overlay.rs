@@ -115,6 +115,16 @@ pub mod pad {
     pub const Y: u32 = 1 << 11;
     pub const MENU: u32 = 1 << 12;
     pub const THUMBREST: u32 = 1 << 13;
+    /// Places on the player's body, which then stands where a controller has nothing to mark.
+    pub const RIGHT_HIP: u32 = 1 << 14;
+    pub const LEFT_HIP: u32 = 1 << 15;
+    pub const RIGHT_SHOULDER: u32 = 1 << 16;
+    pub const LEFT_SHOULDER: u32 = 1 << 17;
+    pub const CHEST: u32 = 1 << 18;
+    pub const BELT: u32 = 1 << 19;
+    pub const FACE: u32 = 1 << 20;
+    pub const BODY: u32 = RIGHT_HIP | LEFT_HIP | RIGHT_SHOULDER | LEFT_SHOULDER | CHEST | BELT | FACE;
+    pub const LEFT: u32 = LEFT_STICK | LEFT_CLICK | LEFT_TRIGGER | LEFT_GRIP | X | Y | MENU;
 }
 
 /// Plain rows' heights that a row of large buttons and one of controllers take.

@@ -1,7 +1,7 @@
 //! F10 only. The panel grid remains the authority for slider input and text bounds. It looks like
 //! the title's own pages: an evening's purple and pink, slanted capitals, a white bar on what is
 //! chosen.
-use super::{Band, CELL_W, Look, Panel, Picture, Row, Span, Tone, painted::canvas::Face, row_height, size, top};
+use super::{pad, Band, CELL_W, Look, Panel, Picture, Row, Span, Tone, painted::canvas::Face, row_height, size, top};
 
 mod art;
 mod paint;
@@ -122,8 +122,18 @@ fn pads(s: &mut Surface, row: &Row, (y, w): (u32, u32), lit: u32) -> Option<()> 
     const SIDE: f32 = 22.0;
     const WIDE: f32 = 158.0;
     let (y, w) = (y as f32, w as f32);
-    art::controller(s, (SIDE, y), 1.0, lit)?;
-    art::controller(s, (w - SIDE, y), -1.0, lit)?;
+    // The player's body takes the place of the controller that has nothing to show.
+    let body = lit & pad::BODY != 0;
+    if body && lit & pad::LEFT == 0 {
+        art::body(s, (SIDE + WIDE / 2.0, y), lit)?;
+    } else {
+        art::controller(s, (SIDE, y), 1.0, lit)?;
+    }
+    if body && lit & pad::LEFT != 0 {
+        art::body(s, (w - SIDE - WIDE / 2.0, y), lit)?;
+    } else {
+        art::controller(s, (w - SIDE, y), -1.0, lit)?;
+    }
     let space = w - 2.0 * (SIDE + WIDE + 12.0);
     let tall = 30.0 + 21.0 * (row.spans.len() as f32 - 1.0).max(0.0);
     let mut at = y + 65.0 - (tall / 2.0).min(60.0) + 14.0;
