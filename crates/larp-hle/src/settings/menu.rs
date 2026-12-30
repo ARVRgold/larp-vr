@@ -182,7 +182,7 @@ const VR_ALTERNATE_OUTPUTS: &[(&str, u32, bool)] = &[
 // still a launcher flag on mode 5, appended after the standard projections.
 const ALTERNATE_AER_INDEX: usize = 8;
 const NONLINEAR_INDEX: usize = ALTERNATE_AER_INDEX + 1;
-const DUAL_PASS_MODE: u32 = 10;
+pub(super) const DUAL_PASS_MODE: u32 = 10;
 const NATIVE_OUTPUTS: [&str; 7] = ["Native 1x", "Hybrid 2x", "Hybrid 3x", "Hybrid 4x", "DLSS FG 2x", "DLSS FG 3x", "DLSS FG 4x"];
 
 // The native mode has a stable runtime ID even when Nonlinear is hidden.

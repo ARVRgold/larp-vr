@@ -360,6 +360,11 @@ impl Setting {
     }
 
 
+    /// Whether a change gives the title's internal picture another size.
+    pub fn changes_render_size(&self) -> bool {
+        matches!(self.target, Target::Upscaler | Target::UpscalerScale | Target::OutputSize { .. }) || self.key == "scaling_mode"
+    }
+
     /// Whether the option is given at the launch alone, by its environment
     /// variable: the output size, which the launcher passes through
     /// `LARP_RESOLUTION` instead of writing into `settings.ini`.

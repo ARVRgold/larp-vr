@@ -91,6 +91,9 @@ impl Opt {
     /// options does not go through the title's settings manager.
     fn when(&self, live: bool) -> When {
         match self.def.when {
+            When::Reset if self.def.changes_render_size() && native_stereo_runs() => {
+                When::Start(NATIVE_SIZE)
+            }
             When::Now if matches!(self.def.target, Target::NoFilter(_))
                 && NOFILTER_HOOK.load(Ordering::Relaxed) != NOFILTER_HOOK_PLACED =>
             {
@@ -142,6 +145,15 @@ impl Opt {
         let t = format!("{v:.3}");
         t.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
+}
+
+/// Why a change of the picture's size waits in Native Stereo.
+const NATIVE_SIZE: &str = "in Native Stereo the picture's size cannot change during play";
+
+/// The right eye's textures in Native Stereo keep the size they were made with. Going on with
+/// them after the title has made its own anew at another size crashes. The mode that runs counts.
+fn native_stereo_runs() -> bool {
+    larp_gpu::vr::active() && larp_gpu::vr::stereo_mode() == menu::DUAL_PASS_MODE
 }
 
 struct State {

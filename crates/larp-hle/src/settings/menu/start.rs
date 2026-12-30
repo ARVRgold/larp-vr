@@ -490,7 +490,8 @@ pub(super) fn show(s: &State) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::settings::menu::{Menu, START_PAGE, tests::menu_with_options, wrap};
+    use crate::settings::menu::{DUAL_PASS_MODE, Menu, START_PAGE, change, tests::menu_with_options, wrap};
+    use crate::settings::{NATIVE_SIZE, When, native_stereo_runs};
 
     /// Runs the calling test again as a process of its own with the headset on.
     pub(in crate::settings::menu) fn in_headset() -> bool {
@@ -625,6 +626,42 @@ pub(super) mod tests {
             scroll(&mut s, false);
         }
         assert_eq!(s.menu.top[START_PAGE], 0);
+    }
+
+    /// A state that saves to a file of its own.
+    pub(in crate::settings::menu) fn saving(page: usize, name: &str) -> State {
+        let mut s = opened(page);
+        s.path = std::env::temp_dir().join(format!("larp-menu-{name}-{}.ini", std::process::id()));
+        let _ = std::fs::remove_file(&s.path);
+        s
+    }
+
+    #[test]
+    fn what_resizes_the_picture_waits_for_a_restart_in_native_stereo() {
+        assert!(std::env::var_os("LARP_TEST_MENU").is_some() || !native_stereo_runs());
+        if !in_headset() {
+            return;
+        }
+        let mut s = saving(START_PAGE, "native-size");
+        let at = |s: &State, key: &str| s.opts.iter().position(|o| o.def.key == key).unwrap();
+        let waits = |s: &State, key: &str| s.opts[at(s, key)].when(true) == When::Start(NATIVE_SIZE);
+        // The mode the headset's settings start with here.
+        assert!(native_stereo_runs());
+        for key in ["upscaler", "upscaler_mode", "scaling_mode"] {
+            assert!(waits(&s, key), "{key}");
+            // Saved, and nothing of it reaches the running title.
+            let o = at(&s, key);
+            change(&mut s, o, Some(1));
+            assert_eq!((s.opts[o].wanted, s.opts[o].running, s.opts[o].queued), (Some(1), None, None), "{key}");
+        }
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("upscaler_mode = ultra quality"), "{saved}");
+        assert!(!waits(&s, "motion_blur") && !waits(&s, "taa"));
+        for mode in 0..DUAL_PASS_MODE {
+            larp_gpu::vr::set_stereo_mode(mode);
+            assert!(!waits(&s, "upscaler") && !waits(&s, "upscaler_mode") && !waits(&s, "scaling_mode"), "mode {mode}");
+        }
+        std::fs::remove_file(&s.path).unwrap();
     }
 
     #[test]
