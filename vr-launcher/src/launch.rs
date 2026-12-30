@@ -161,6 +161,78 @@ fn ensure_openxr_loader(install_dir: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Links `target_saves` (Darner Native or EngineHook's saves folder) via an NTFS
+/// directory junction to `%LOCALAPPDATA%\larp\data\7952987A\saves` so all three
+/// VR runners (Standard, Darner Native, EngineHook) share one save location.
+/// Never deletes existing user saves: if `target_saves` has files and the shared
+/// folder is empty, migrates them; if both have files, renames `target_saves` to
+/// `saves_backup_pre_sync` before linking.
+fn ensure_shared_saves(target_saves: &Path) {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    let shared = crate::config::local_app_data_larp()
+        .join("data")
+        .join("7952987A")
+        .join("saves");
+    if std::fs::create_dir_all(&shared).is_err() {
+        return;
+    }
+    if target_saves == shared {
+        return;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(target_saves) {
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return; // Already a junction / symlink.
+        }
+        let target_empty = std::fs::read_dir(target_saves)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        if target_empty {
+            let _ = std::fs::remove_dir(target_saves);
+        } else {
+            let shared_empty = std::fs::read_dir(&shared)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+            if shared_empty {
+                // Migrate existing saves into the shared folder before linking.
+                if let Ok(entries) = std::fs::read_dir(target_saves) {
+                    for entry in entries.flatten() {
+                        let dst = shared.join(entry.file_name());
+                        let _ = std::fs::rename(entry.path(), dst);
+                    }
+                }
+                let _ = std::fs::remove_dir(target_saves);
+            } else {
+                // Both have saves: keep a non-destructive backup beside it.
+                let mut bak = target_saves.with_file_name("saves_backup_pre_sync");
+                if bak.exists() {
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    bak = target_saves.with_file_name(format!("saves_backup_pre_sync_{ts}"));
+                }
+                if std::fs::rename(target_saves, &bak).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+    if let Some(parent) = target_saves.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = Command::new("cmd.exe")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &target_saves.to_string_lossy(),
+            &shared.to_string_lossy(),
+        ])
+        .status();
+}
+
 pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::Child> {
     let openxr_loader = if vr_mode {
         ensure_openxr_loader(&cfg.install_dir)
@@ -185,6 +257,7 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
         if !eh_ofa.is_file() && root_ofa.is_file() {
             let _ = std::fs::copy(&root_ofa, &eh_ofa);
         }
+        ensure_shared_saves(&runtime.join("data").join("saves").join("7952987A").join("saves"));
         cfg.save_for_mode(vr_mode).context("Failed to save settings before launch")?;
         let vr_res = cfg.vr_resolution.trim();
         let eh_res = if vr_res.is_empty() || vr_res.eq_ignore_ascii_case("auto") {
@@ -256,6 +329,14 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
         let root_ofa = cfg.install_dir.join("ofxr_ofa.dll");
         if !nl_ofa.is_file() && root_ofa.is_file() {
             let _ = std::fs::copy(&root_ofa, &nl_ofa);
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let darner_saves = PathBuf::from(local)
+                .join("darner")
+                .join("data")
+                .join("7952987A")
+                .join("saves");
+            ensure_shared_saves(&darner_saves);
         }
         if !render_pack.is_file() {
             let gen_exe = runtime.join("darner-pack-gen.exe");
