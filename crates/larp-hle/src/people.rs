@@ -1,8 +1,9 @@
 //! People held by hand (LarpCity VR, `hand_people`). A grip closed with nothing in the hands
 //!
 //! * on somebody is the title's own grapple, for as long as it stays closed and they do not get away;
-//! * on somebody knocked out is the title's button for them: a squeeze searches them, holding on
-//!   lifts them to the shoulder;
+//! * on somebody knocked out: a squeeze is the title's button for them and searches them. Holding on
+//!   takes that part of them into the hand ([`limp`]), or with `hand_people` 2 it is the title's
+//!   button again, which lifts them to the shoulder;
 //! * on who lies on the shoulder and pulled away takes them down, and a fast pull throws them.
 //!
 //! The title does the rest: how they are held, what they do about it, and who sees it.
@@ -55,6 +56,9 @@ const DOWN_FROM: u8 = 4;
 /// A grip open again this soon was a squeeze. The title searches somebody for a press shorter than
 /// 0.2 s and lifts them for a long one.
 const SQUEEZE: Duration = Duration::from_millis(350);
+/// To take them into the hand less will do, and none once the hand pulls this far (m).
+const TAKES: Duration = Duration::from_millis(230);
+const TUG: f32 = 0.07;
 /// How long that button is held for a lift. Not until they are up: the title would take what is left
 /// of it for the car next to them.
 const LIFT: Duration = Duration::from_millis(900);
@@ -96,26 +100,36 @@ enum Is {
 
 /// Somebody near, with where their joints were a moment ago.
 struct Body {
+    who: grab::Thing,
     is: Is,
     joints: [Option<V>; JOINTS.len()],
 }
 impl Body {
     /// `at`: their own point; `player`: the player's. Both are a metre above the ground they stand on.
+    /// `out`: knocked out; `held`: they hang from a hand.
     /// None: somebody who lies there of their own will is left alone.
-    fn new(joints: [Option<V>; JOINTS.len()], at: V, player: V, out: bool) -> Option<Self> {
+    fn new(who: grab::Thing, joints: [Option<V>; JOINTS.len()], at: V, player: V, out: bool, held: bool) -> Option<Self> {
         let off = sub(at, player);
         let is = match (joints[0], joints[2]) {
+            _ if held => Is::Lying,
             _ if off[0].hypot(off[1]) < 0.5 && (0.35..0.95).contains(&off[2]) => Is::Carried,
+            _ if out => Is::Lying,
             // Who sits there has the head well above the hips.
-            (Some(hips), Some(head)) if hips[2] < player[2] - 0.5 && head[2] - hips[2] < 0.35 => {
-                if !out {
-                    return None;
-                }
-                Is::Lying
-            }
+            (Some(hips), Some(head)) if hips[2] < player[2] - 0.5 && head[2] - hips[2] < 0.35 => return None,
             _ => Is::Up,
         };
-        Some(Self { is, joints })
+        Some(Self { who, is, joints })
+    }
+
+    /// The point of them a palm there takes hold of.
+    fn hold(&self, palm: V) -> Option<V> {
+        let parts = PARTS.iter().filter_map(|&(a, b, _)| Some((self.joints[a]?, self.joints[b]?)));
+        let points = parts.map(|(a, b)| {
+            let along = sub(b, a);
+            let t = (dot(sub(palm, a), along) / dot(along, along).max(1e-6)).clamp(0.0, 1.0);
+            add(a, scale(along, t))
+        });
+        points.min_by(|a, b| length(sub(*a, palm)).total_cmp(&length(sub(*b, palm))))
     }
 
     /// How far a palm is from what it can hold on to; below nothing if it is on them.
@@ -204,6 +218,10 @@ enum Grip {
     Grapples,
     /// `done`: they are on the shoulder now.
     Lifts { since: Instant, done: bool },
+    /// On somebody who lies there, and where: a squeeze or a hold.
+    Takes { since: Instant, who: grab::Thing, palm: V, at: V },
+    /// They hang from the hand.
+    Holds { who: grab::Thing, hold: limp::Hold },
     /// Where the palm was from the player's own point, and when it was last near that.
     Pulls { from: V, left: Instant },
     /// It did what it closed for.
@@ -236,6 +254,11 @@ static CARRIES: AtomicBool = AtomicBool::new(false);
 pub fn carries() -> bool {
     CARRIES.load(Acquire)
 }
+/// That hand (0 left, 1 right) has somebody limp in it.
+static HELD: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+pub fn holds(side: usize) -> bool {
+    HELD[side].load(Acquire)
+}
 
 impl Hands {
     pub(super) const NONE: Self = Self { names: None, around: Vec::new(), looked: None, near: [false; 2], grips: [Grip::Open; 2], hold: None, down: None };
@@ -253,8 +276,52 @@ impl Hands {
         let mut found: Vec<_> = found.into_iter().filter(|t| t.at != player).map(|t| (far(&t), t)).collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         let names = self.names.get_or_insert_default();
+        let held = self.grips.map(|g| if let Grip::Holds { who, .. } = g { Some(who) } else { None });
         self.around.clear();
-        self.around.extend(found.iter().take(MOST).filter_map(|(_, t)| Body::new(names.joints(t.at)?, world(read(t.at + 0x70)?), feet, is_out(base, t.at))));
+        self.around.extend(found.iter().take(MOST).filter_map(|(_, t)| Body::new(*t, names.joints(t.at)?, world(read(t.at + 0x70)?), feet, is_out(base, t.at), held.contains(&Some(*t)))));
+    }
+
+    /// Somebody taken into that hand, moved with it and let go of.
+    fn holds(&mut self, base: usize, k: usize, h: &door::Palm, on: bool, now: Instant) -> Option<(f32, u64)> {
+        let alive = |t: grab::Thing| grab::Pool::at(base + PEOPLE).is_some_and(|p| p.alive(t)) && is_out(base, t.at);
+        match self.grips[k] {
+            Grip::Takes { since, who, palm, at } => {
+                if !on || !alive(who) {
+                    self.grips[k] = Grip::Done;
+                } else if !h.closed {
+                    vr::press(Presses::Y, TAP_MS);
+                    vr::log_msg(&format!("vr: people: side={k} searches"));
+                    self.grips[k] = Grip::Open;
+                } else if now.saturating_duration_since(since) > TAKES || h.palm.is_some_and(|p| length(sub(p, palm)) > TUG) {
+                    let hold = limp::Hold::new(base, who.at, at, now);
+                    vr::log_msg(&format!("vr: people: side={k} in the hand={}", hold.is_some()));
+                    self.grips[k] = hold.map_or(Grip::Done, |hold| Grip::Holds { who, hold });
+                    return hold.map(|_| (0.8, 90));
+                }
+            }
+            Grip::Holds { who, mut hold } => {
+                if h.closed && on && alive(who) {
+                    let Some(palm) = h.palm else { return None };
+                    let went = hold.step(base, who.at, palm, h.speed, now);
+                    #[cfg(feature = "lab")]
+                    lab::average(["limp left", "limp right"][k], went.unwrap_or(0.0));
+                    self.grips[k] = Grip::Holds { who, hold };
+                    let Err(why) = went else { return None };
+                    vr::log_msg(&format!("vr: people: side={k} lost them, {why}"));
+                    self.grips[k] = Grip::Done;
+                    return Some((0.5, 80));
+                }
+                let flies = limp::thrown(h.flung).filter(|_| on && alive(who));
+                if let Some(v) = flies {
+                    grab::set_velocity(base, who.at, v);
+                }
+                vr::log_msg(&format!("vr: people: side={k} let go of them, flies={flies:.1?}"));
+                self.grips[k] = if h.closed { Grip::Done } else { Grip::Open };
+                return Some((0.25, 30));
+            }
+            _ => {}
+        }
+        None
     }
 
     /// `feet`: the player's own point. Gives what each hand feels.
@@ -264,7 +331,9 @@ impl Hands {
         // With a weapon out the button for a grapple shoots.
         let able = on && vr::current_weapon() == 0;
         for k in 0..2 {
-            if !hands[k].closed || !on {
+            felt[k] = self.holds(base, k, &hands[k], on, now);
+            HELD[k].store(matches!(self.grips[k], Grip::Holds { .. }), Release);
+            if (!hands[k].closed || !on) && !matches!(self.grips[k], Grip::Takes { .. } | Grip::Holds { .. }) {
                 if let Grip::Lifts { since, done: false } = self.grips[k] {
                     // Too soon for a lift, and what was pressed for one is over.
                     let tap = on && now.saturating_duration_since(since) < SQUEEZE;
@@ -354,7 +423,11 @@ impl Hands {
                         self.hold.get_or_insert(Hold { since: now, held: false });
                         Grip::Grapples
                     }
-                    Is::Lying => Grip::Lifts { since: now, done: false },
+                    Is::Lying if vr::hand_people() == 2 => Grip::Lifts { since: now, done: false },
+                    Is::Lying => {
+                        let who = self.around.iter().filter(|b| b.is == Is::Lying).min_by(|a, b| a.away(palm).total_cmp(&b.away(palm)));
+                        who.and_then(|b| Some(Grip::Takes { since: now, who: b.who, palm, at: b.hold(palm)? })).unwrap_or(Grip::Done)
+                    }
                     Is::Carried => Grip::Pulls { from: sub(palm, feet), left: now },
                 };
                 vr::log_msg(&format!("vr: people: side={k} {:?}", self.grips[k]));
@@ -375,6 +448,8 @@ impl Hands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const WHO: grab::Thing = grab::Thing::NONE;
 
     fn after(t: Instant, ms: u64) -> Instant {
         t + Duration::from_millis(ms)
@@ -402,29 +477,32 @@ mod tests {
     fn who_stands_is_held_by_body_or_arm() {
         let me = [10.0, 20.0, 4.5];
         let j = body([11.0, 20.0, 4.55], [11.0, 20.0, 5.05], [11.0, 20.0, 5.2], [[11.0, 19.8, 5.0], [11.0, 19.5, 5.0], [11.0, 19.2, 5.0]]);
-        let b = Body::new(j, [11.0, 20.0, 4.5], me, false).unwrap();
+        let b = Body::new(WHO, j, [11.0, 20.0, 4.5], me, false, false).unwrap();
         assert_eq!(b.is, Is::Up);
         assert!(b.away([10.75, 20.0, 4.9]) < 0.0);
         assert!(b.away([10.9, 19.3, 5.05]) < 0.0);
         assert!(b.away([10.5, 20.0, 4.9]) > 0.0);
-        assert_eq!(Body::new([None; JOINTS.len()], me, me, false).unwrap().away(me), f32::INFINITY);
+        assert_eq!(Body::new(WHO, [None; JOINTS.len()], me, me, false, false).unwrap().away(me), f32::INFINITY);
     }
 
     #[test]
     fn who_lies_sits_or_is_carried() {
         let me = [10.0, 20.0, 4.5];
         let flat = body([10.8, 20.0, 3.6], [10.8, 20.5, 3.6], [10.8, 20.7, 3.65], [[10.8, 20.4, 3.6], [11.1, 20.4, 3.55], [11.3, 20.4, 3.55]]);
-        let b = Body::new(flat, [10.8, 20.0, 3.62], me, true).unwrap();
+        let b = Body::new(WHO, flat, [10.8, 20.0, 3.62], me, true, false).unwrap();
         assert_eq!(b.is, Is::Lying);
         // On a towel in the sun.
-        assert!(Body::new(flat, [10.8, 20.0, 3.62], me, false).is_none());
+        assert!(Body::new(WHO, flat, [10.8, 20.0, 3.62], me, false, false).is_none());
         // A hand of somebody who bends down a little.
         assert!(b.away([10.7, 20.2, 4.3]) < 0.0 && b.away([10.4, 20.2, 4.2]) > 0.0);
         // Arms hanging down beside them are not on them.
         assert!(b.away([10.7, 20.2, 4.45]) > 0.0 && b.away([10.3, 20.2, 4.0]) > 0.0);
         let sits = body([10.8, 20.0, 3.65], [10.8, 20.1, 4.1], [10.8, 20.1, 4.3], [[10.8, 20.0, 4.0]; 3]);
-        assert_eq!(Body::new(sits, [10.8, 20.0, 4.5], me, false).unwrap().is, Is::Up);
-        assert_eq!(Body::new(flat, [10.0, 19.88, 5.11], me, true).unwrap().is, Is::Carried);
+        assert_eq!(Body::new(WHO, sits, [10.8, 20.0, 4.5], me, false, false).unwrap().is, Is::Up);
+        assert_eq!(Body::new(WHO, flat, [10.0, 19.88, 5.11], me, true, false).unwrap().is, Is::Carried);
+        // Out and against a wall, or hanging from the other hand.
+        assert_eq!(Body::new(WHO, sits, [10.8, 20.0, 4.5], me, true, false).unwrap().is, Is::Lying);
+        assert_eq!(Body::new(WHO, sits, [10.0, 19.88, 5.11], me, true, true).unwrap().is, Is::Lying);
     }
 
     #[test]

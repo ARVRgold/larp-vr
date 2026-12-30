@@ -93,3 +93,37 @@ pub fn tick() {
     let gave: Vec<String> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("{l} -> {}", line(base, player, l).unwrap_or_else(|| "?".to_owned()))).collect();
     let _ = std::fs::write(format!("{file}.out"), gave.join("\n"));
 }
+
+/// Numbers to try out: the file that this variable names has them, as many as `usual`, read again
+/// every half second.
+pub(super) fn numbers<const N: usize>(name: &'static str, usual: [f32; N]) -> [f32; N] {
+    static KEPT: Mutex<Vec<(&'static str, Instant, Vec<f32>)>> = Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let i = kept.iter().position(|k| k.0 == name).unwrap_or_else(|| {
+        kept.push((name, Instant::now(), Vec::new()));
+        kept.len() - 1
+    });
+    if kept[i].2.is_empty() || kept[i].1.elapsed() > Duration::from_millis(500) {
+        let text = std::env::var(name).ok().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        let found: Vec<f32> = text.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+        kept[i].1 = Instant::now();
+        kept[i].2 = if found.len() == N { found } else { usual.to_vec() };
+    }
+    std::array::from_fn(|k| kept[i].2[k])
+}
+
+/// Logs a number that changes all the time: its mean and most, every half second.
+pub(super) fn average(name: &'static str, v: f32) {
+    static KEPT: Mutex<Vec<(&'static str, Instant, f32, f32, u32)>> = Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let i = kept.iter().position(|k| k.0 == name).unwrap_or_else(|| {
+        kept.push((name, Instant::now(), 0.0, 0.0, 0));
+        kept.len() - 1
+    });
+    let k = &mut kept[i];
+    (k.2, k.3, k.4) = (k.2 + v, k.3.max(v), k.4 + 1);
+    if k.1.elapsed() > Duration::from_millis(500) {
+        vr::log_msg(&format!("vr: lab: {name} {:.3} on average, {:.3} at most, {} times", k.2 / k.4 as f32, k.3, k.4));
+        (k.1, k.2, k.3, k.4) = (Instant::now(), 0.0, 0.0, 0);
+    }
+}

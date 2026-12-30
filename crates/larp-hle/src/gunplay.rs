@@ -1671,7 +1671,7 @@ pub(super) fn hold_pose(carried: Option<&Carried>, [supported, loads]: [bool; 2]
                     // The thumb goes round it, wherever it is on the controller.
                     touch.thumb = None;
                 }
-                let holds = steers || super::grab::holds(side);
+                let holds = steers || super::grab::holds(side) || super::people::holds(side);
                 fingers::free(&fingers::Controller { touch, trigger, squeeze: cs.squeeze[side], holds, fist: fists[side] })
             })
         });

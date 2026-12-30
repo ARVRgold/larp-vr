@@ -71,8 +71,9 @@ option!(HOLSTERS, holsters, set_holsters, 2, 2);
 option!(HAND_GRAB, hand_grab, set_hand_grab, 1, 1);
 /// Doors follow a hand that holds them and open for one that pushes. As above.
 option!(HAND_DOORS, hand_doors, set_hand_doors, 1, 1);
-/// A grip closed on somebody holds them, with nothing in the hands. As above.
-option!(HAND_PEOPLE, hand_people, set_hand_people, 1, 1);
+/// A grip closed on somebody holds them, with nothing in the hands. As above. Who is knocked out
+/// 1: stays in the hand, 2: goes onto the shoulder.
+option!(HAND_PEOPLE, hand_people, set_hand_people, 2, 1);
 /// The performance panel and the practice board are a layer of their own that keeps still before
 /// the eyes; 0: drawn into the title's picture.
 option!(HEAD_PANELS, head_panels, set_head_panels, 1, 1);

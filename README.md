@@ -23,7 +23,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Reload by hand:** take a magazine at your belt and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses how much helps your hand, or none of it.
 - **Loose things** can be picked up, carried and thrown with either hand.
 - **Doors** follow the hand that holds them, and open for one that pushes.
-- **People:** with empty hands, close a grip on someone to grab them. Someone knocked out is searched with a short squeeze and lifted onto your shoulder with a long one. Pull them off to put them down, or fast to throw them.
+- **People:** with empty hands, close a grip on someone to grab them. Someone knocked out is searched with a short squeeze. Keep the grip closed and that arm, leg or shirt stays in your hand: the limp body hangs from it, drags along behind you, and flies when you swing it and let go. *People by Hand* can also carry them on the shoulder instead, the way the game does.
 - **Ladders** are climbed hand over hand, and food is eaten at your mouth.
 - **Your fingers** do what yours do on the controllers: point, thumb up, open hand, fist. With a gun the index finger lies along it until you touch the trigger.
 - **Pistols** are drawn a little larger (*Pistol Size*), and a flick of the wrist spins them on your finger until you squeeze the grip (*Spin Pistols*).

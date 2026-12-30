@@ -28,6 +28,8 @@ pub mod grab;
 mod door;
 #[path = "people.rs"]
 pub mod people;
+#[path = "limp.rs"]
+mod limp;
 #[path = "climb.rs"]
 pub mod climb;
 #[path = "food.rs"]

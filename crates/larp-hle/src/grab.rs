@@ -61,6 +61,11 @@ pub(super) struct Thing {
     use_no: u32,
 }
 
+#[cfg(test)]
+impl Thing {
+    pub(super) const NONE: Self = Self { at: 0, slot: 0, use_no: 0 };
+}
+
 /// In a hand: the thing's rows and place, seen from the wrist.
 type Sits = [V; 4];
 
@@ -241,7 +246,7 @@ pub(super) fn handle(base: usize, entity: usize) -> [u64; 2] {
     out
 }
 
-fn set_velocity(base: usize, entity: usize, v: V) -> bool {
+pub(super) fn set_velocity(base: usize, entity: usize, v: V) -> bool {
     #[repr(C, align(16))]
     struct Four([f32; 4]);
     let Some(id) = read::<u32>(entity + 0x9c) else { return false };
@@ -630,6 +635,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         palm: poses[k].map(|p| p.palm(k)).or_else(|| s.seen[k].filter(|at| now.saturating_duration_since(*at) < LOST).and(s.swing[k].back()).map(|b| b.1))
             .filter(|_| matches!(s.hand[k], Hand::Empty) && s.near[k].is_none()),
         speed: speed(&s.swing[k]),
+        flung: flight(&s.swing[k], now),
         closed: closed[k],
         pressed: presses[k],
     });

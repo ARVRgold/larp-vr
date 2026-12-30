@@ -3126,7 +3126,7 @@ mod host {
         let keys: [bool; 4] = std::array::from_fn(|k| pressed[k] && !taken[k]);
         drop(taken);
         // A thing carried past a place on the body stays in the hand. On a ladder both hold on to it.
-        let holds = crate::arm_ik::grab::holds(1);
+        let holds = crate::arm_ik::grab::holds(1) || crate::arm_ik::people::holds(1);
         let climbs = crate::arm_ik::climb::pushes().filter(|_| place == Place::Foot);
         let held = held.map(|held| held && climbs.is_none());
         let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !phone && !holds && climbs.is_none() && !crate::arm_ik::people::carries());

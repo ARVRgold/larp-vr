@@ -284,6 +284,8 @@ pub(super) struct Hands {
 pub(super) struct Palm {
     pub palm: Option<V>,
     pub speed: V,
+    /// How what it lets go of now flies.
+    pub flung: V,
     pub closed: bool,
     pub pressed: bool,
 }

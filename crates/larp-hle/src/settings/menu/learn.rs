@@ -213,7 +213,11 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         foot.insert(9, key("Either grip at a loose thing", "Pick up, throw", BOTH, "Reach for a cone, a bottle, a box. When the controller buzzes, squeeze that grip and keep it held. Let go to put it down, or swing and let go to throw it."));
     }
     if vr::hand_people() != 0 {
-        foot.insert(9, key("Grip on someone lying down", "Search, carry", BOTH, "Reach down to someone who is knocked out. A short squeeze searches their pockets. Keep the grip squeezed to lift them onto your shoulder. Then grab them there and pull: slowly puts them down, fast throws them."));
+        foot.insert(9, key("Grip on someone lying down", "Search, carry", BOTH, if vr::hand_people() == 2 {
+            "Reach down to someone who is knocked out. A short squeeze searches their pockets. Keep the grip squeezed to lift them onto your shoulder. Then grab them there and pull: slowly puts them down, fast throws them."
+        } else {
+            "Reach down to someone who is knocked out. A short squeeze searches their pockets. Keep the grip squeezed to hold them by that arm or leg: lift it, drag them along, take the other hand as well. Let go to drop them, or swing and let go to throw them."
+        }));
         foot.insert(9, key("Either grip on a person", "Grab them", BOTH, "With empty hands, reach out until you touch someone. When the controller buzzes, squeeze that grip to hold them. Open your hand to let go. This starts a fight."));
     }
     if vr::hand_climb() != 0 {
