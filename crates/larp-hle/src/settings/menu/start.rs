@@ -137,7 +137,7 @@ pub(super) fn lines(s: &State, page: usize) -> Vec<Line> {
         lines.push(Line::Head(name));
         lines.extend(on_page(s, page).into_iter().map(|o| Line::One(Item::Opt(o))));
     }
-    lines.push(Line::Head("Sticks, mouse and keyboard"));
+    lines.push(Line::Head("Sticks, buttons, mouse and keyboard"));
     lines.extend(control_rows(s).into_iter().map(|c| {
         Line::One(match c {
             ControlRow::PadSetting(o) => Item::Opt(o),
@@ -408,6 +408,8 @@ fn view(s: &State, item: Item, selected: bool) -> View {
                     ("Press a key or mouse button. Esc cancels, Delete clears.".to_owned(), Tone::Later)
                 } else if choice::restarts(s, item) {
                     takes_effect(s, item)
+                } else if matches!(c, ControlRow::Bind(_)) {
+                    ("First the button on your controllers, then the key. Only the key can be changed here.".to_owned(), Tone::Now)
                 } else {
                     ("For playing with mouse and keyboard. A change counts at once and is saved.".to_owned(), Tone::Now)
                 },
@@ -576,6 +578,10 @@ pub(super) mod tests {
             act(&mut s, DOWN);
         }
         picture(&s, "start-list2");
+        let bind = stops(&lines(&s, START_PAGE)).iter().position(|stop| matches!(stop.2, Item::Control(ControlRow::Bind(12)))).unwrap();
+        s.menu.cursor[START_PAGE] = bind;
+        act(&mut s, DOWN);
+        picture(&s, "start-keys");
         s.menu.page = LEARN_PAGE;
         picture(&s, "learn");
         for _ in 0..4 {

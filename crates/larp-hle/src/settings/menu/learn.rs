@@ -47,6 +47,62 @@ fn phone_on_b() -> bool {
     vr::phone_controls() == 2
 }
 
+/// The button of the controllers that does what a key of the keyboard does
+/// (`mnk::CONTROLS`), in the title's Default control scheme.
+pub(super) fn button(key: &str) -> Option<String> {
+    let by_hand = vr::one_job_per_hand();
+    let to = |way: &str| match (by_hand, no_dpad()) {
+        (true, _) => Some(format!("Left grip + left stick {way}")),
+        (false, true) => None,
+        (false, false) => Some(format!("{} {way}", dpad().0)),
+    };
+    let on = match key {
+        "MoveUp" => "Left stick up / right trigger",
+        "MoveDown" => "Left stick down / left trigger",
+        "MoveLeft" => "Left stick left",
+        "MoveRight" => "Left stick right",
+        "Sprint" | "Horn" | "AircraftGear" => "Left stick click",
+        "RT" => "Right trigger",
+        "LT" => "Left trigger",
+        "A" => "Left stick click / A",
+        "B" if vr::manual_reload() == 0 => "X / B",
+        "B" if by_hand => "B",
+        "B" => "Right stick click / B",
+        "X" => "A / X",
+        "Y" => "Y",
+        "LB" if by_hand => "Right grip",
+        "LB" => "Left grip",
+        "RB" if by_hand => "Hold right stick click",
+        "RB" => "Right grip",
+        "LS" if by_hand => "Right stick click",
+        "LS" if phone_on_b() => "Hold B",
+        "LS" => "B",
+        "RS" => "Right stick click",
+        "Focus" => "Both sticks clicked",
+        "Menu" => "Both grips + A",
+        "View" if by_hand || phone_on_b() => "B twice",
+        "DpadUp" if !by_hand && phone_on_b() => "B",
+        "DpadUp" => return to("up"),
+        "DpadDown" => return to("down"),
+        "DpadLeft" => return to("left"),
+        "DpadRight" => return to("right"),
+        "Handbrake" => "A",
+        "AircraftYawLeft" => "X",
+        "AircraftYawRight" | "Headlights" => "B",
+        "AircraftPitchForward" => "Left stick up",
+        "AircraftPitchBack" => "Left stick down",
+        "QuickThrow" | "Dive" if by_hand => "Left grip",
+        "QuickThrow" | "Dive" | "VehicleAim" => "Right grip",
+        "RightStickMouse" => "Right stick",
+        "LookUp" => "Right stick up",
+        "LookDown" => "Right stick down",
+        "LookLeft" => "Right stick left",
+        "LookRight" => "Right stick right",
+        _ => return None,
+    };
+    Some(on.to_owned())
+}
+
 const BOTH: u32 = pad::LEFT_GRIP | pad::RIGHT_GRIP;
 
 /// The groups of what the buttons do in the title's Default control scheme, as the settings of
@@ -499,16 +555,18 @@ fn welcome() -> Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ABOUT_ROWS, COLUMNS, start};
+    use super::super::{ABOUT_ROWS, COLUMNS, mnk, start};
     use super::*;
 
     fn every_way(mut check: impl FnMut()) {
-        for way in 0..6 * 3 * 2 * 2 * 2 {
+        for way in 0..6 * 3 * 2 * 2 * 2 * 2 * 4 {
             vr::set_dpad_mod_mode(way % 6);
             vr::set_phone_controls(way / 6 % 3);
             vr::set_holsters(way / 18 % 2);
             vr::set_manual_reload(way / 36 % 2);
-            vr::set_two_hand_grab(way / 72);
+            vr::set_two_hand_grab(way / 72 % 2);
+            vr::set_button_layout(way / 144 % 2);
+            vr::set_hand_steering(way / 288);
             check();
         }
     }
@@ -569,6 +627,27 @@ mod tests {
         assert!(practice.poll(&n, ms(2800)));
         n.pad.b = true;
         assert!(!practice.poll(&n, ms(2900)));
+    }
+
+    /// Each key of the keyboard has the controllers' button beside it.
+    #[test]
+    fn the_keys_of_the_keyboard_show_the_controllers_buttons() {
+        if !start::tests::in_headset() {
+            return;
+        }
+        every_way(|| {
+            for control in mnk::CONTROLS {
+                let on = button(control.key);
+                assert!(on.is_some() || matches!(control.key, "SwitchShoulder" | "View") || (control.key.starts_with("Dpad") && no_dpad()), "{}", control.key);
+                assert!(on.is_none_or(|on| on.len() <= 36), "{}", control.key);
+            }
+        });
+        vr::set_button_layout(1);
+        assert_eq!(["LB", "RB", "LS", "DpadUp"].map(|key| button(key).unwrap()), ["Right grip", "Hold right stick click", "Right stick click", "Left grip + left stick up"]);
+        vr::set_button_layout(0);
+        vr::set_phone_controls(0);
+        assert_eq!(["LB", "RB", "LS"].map(|key| button(key).unwrap()), ["Left grip", "Right grip", "B"]);
+        assert_eq!(button("View"), None);
     }
 
     #[test]

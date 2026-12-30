@@ -2386,7 +2386,14 @@ fn control_row_view(s: &State, r: ControlRow) -> (&'static str, String, &'static
         ),
         ControlRow::Bind(i) => {
             let m = mnk::CONTROLS[i];
-            (m.label, mnk::format_binding(m.key), "rebind", m.about)
+            let key = mnk::format_binding(m.key);
+            let button = learn::button(m.key).filter(|_| larp_gpu::vr::active());
+            (m.label, match button {
+                // It says "(unbound)" itself.
+                Some(button) if key.starts_with('(') => format!("{button}  {key}"),
+                Some(button) => format!("{button}  ({key})"),
+                None => key,
+            }, "rebind", m.about)
         }
         ControlRow::ResetDefaults => (
             "Reset Mouse & Keyboard",
@@ -2407,7 +2414,11 @@ fn show_controls(s: &State) {
     rows.push(row(
         Band::Plain,
         vec![
-            span(1, "Controller and Mouse & Keyboard (use Classic for mouse input).", Tone::Dim),
+            span(1, if larp_gpu::vr::active() {
+                "The button on your controllers, and the key in brackets."
+            } else {
+                "Controller and Mouse & Keyboard (use Classic for mouse input)."
+            }, Tone::Dim),
             span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
         ],
     ));
