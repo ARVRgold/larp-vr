@@ -16,6 +16,8 @@ pub mod proton;
 #[cfg(test)]
 mod session_test;
 mod kerosene_overlay;
+mod steering;
+pub use steering::{hand_steer, set_hand_steers};
 mod stereo;
 mod display_roll;
 pub mod aim_hud;
@@ -616,7 +618,7 @@ pub fn set_dpad_mod_mode(v: u32) {
 }
 
 pub fn dpad_mod_active(vr: &VrControllerState) -> bool {
-    dpad_modifier(dpad_mod_mode(), vr)
+    !one_job_per_hand() && dpad_modifier(dpad_mod_mode(), vr)
 }
 
 /// The right stick's click, for the title. While a held click is the D-pad modifier a short one is
@@ -629,7 +631,19 @@ pub fn right_stick_clicked(vr: &VrControllerState) -> bool {
     } else {
         vr.right_stick_click
     };
-    clicked && !look_behind_off()
+    clicked && (LOOK_BEHIND_APART.load(Ordering::Relaxed) || !look_behind_off())
+}
+
+/// "Look behind" has a source of its own in the title's input (`larp-hle` native_actions): the
+/// click itself can always be the title's, whose missions ask for it.
+pub fn set_look_behind_apart() {
+    LOOK_BEHIND_APART.store(true, Ordering::Relaxed);
+}
+static LOOK_BEHIND_APART: AtomicBool = AtomicBool::new(false);
+
+/// The D-pad modifier as it is without [`one_job_per_hand`].
+pub fn other_dpad_mod(vr: &VrControllerState) -> bool {
+    dpad_modifier(dpad_mod_mode(), vr)
 }
 
 struct StickClick {
@@ -4029,6 +4043,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut was_head_on = false;
     let mut swing_melee = SwingMelee::new();
     let mut reach = holster::Reach::default();
+    let mut wheel = steering::Wheel::default();
+    let mut seat_q = XrQuaternionf::IDENTITY;
     // Motion aim: when LT went down (`elapsed_ms`), and the last game aim sample used.
     let mut aim_start_ms: Option<u64> = None;
     let mut last_reticle_seq: u32 = 0;
@@ -4278,6 +4294,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let hand = (holsters() != 0 && base_armed && cs.right_pos_valid && frame.position_valid)
                 .then(|| [cs.right_pos.x - raw_head_pos[0], cs.right_pos.y - raw_head_pos[1], cs.right_pos.z - raw_head_pos[2]]);
             r_amp = r_amp.max(reach.step(hand, head_q, now_ms));
+            let hand = cs.left_pos_valid.then_some([cs.left_pos.x, cs.left_pos.y, cs.left_pos.z]);
+            l_amp = l_amp.max(wheel.step(cs.active && cs.left_grip && !menu_open, hand, seat_q, now_ms));
             xr.apply_haptics(l_amp, r_amp, now_ms);
         }
         let recentered = if level {
@@ -4510,6 +4528,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         } else {
             if level { center.heading.unwrap_or(head_q) } else { ref_quat.unwrap_or(XrQuaternionf::IDENTITY) }
         };
+        seat_q = active_ref;
         // Native Stereo shows a picture several refreshes after its camera pose was read. Aim that
         // pose at the refresh that will show it (`pose_lead`). An external body mod reads the
         // measured head, so its arms need the camera there too.

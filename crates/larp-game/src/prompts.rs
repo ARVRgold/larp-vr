@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, Ordering};
 
 use larp_core::pad::{
     PadControl, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
@@ -63,16 +63,23 @@ impl Style {
     }
 }
 
-/// The right stick held in is the VR controllers' direction pad, not the thumbrest.
-static DPAD_ON_STICK: AtomicBool = AtomicBool::new(false);
+/// What makes the left stick the VR controllers' direction pad: the thumbrest, the right stick held
+/// in, or the left grip.
+#[derive(Clone, Copy)]
+pub enum DpadWith {
+    Thumbrest,
+    RightStick,
+    LeftGrip,
+}
+static DPAD_WITH: AtomicU8 = AtomicU8::new(DpadWith::Thumbrest as u8);
 
 /// Says so before the title loads its icons.
-pub fn dpad_on_right_stick(yes: bool) {
-    DPAD_ON_STICK.store(yes, Ordering::Relaxed);
+pub fn dpad_with(what: DpadWith) {
+    DPAD_WITH.store(what as u8, Ordering::Relaxed);
 }
 
 fn dpad_letter() -> &'static str {
-    if DPAD_ON_STICK.load(Ordering::Relaxed) { "R" } else { "T" }
+    ["T", "R", "LG"][usize::from(DPAD_WITH.load(Ordering::Relaxed))]
 }
 
 /// An offset from an image's base to an 8-byte pointer.
@@ -299,6 +306,34 @@ const A_ICON: u32 = PAD_ICONS[6];
 const FOOT_LOOK: usize = 3;
 const DRIVE_LOOK: usize = FOOT_LOOK + FOOT_SOURCES.len() - 1;
 const LITERAL_LOOK: usize = DRIVE_LOOK + DRIVE_SOURCES.len();
+/// The pad's picture of the button that VR controllers have a button of the title's on instead
+/// ([`on_the_other_hand`]).
+const OTHER_LOOK: usize = LITERAL_LOOK + 1;
+const OTHER_PLATFORM: &[u8] = b"platform_hand";
+
+/// The button at the same place in the other hand: LB and RB, A and X, B and Y.
+fn other_hand(number: u32) -> Option<u32> {
+    let source = PAD_ICONS.iter().position(|&icon| icon == number)?;
+    let other = match source {
+        4 | 6 => source + 1,
+        5 | 7 => source - 1,
+        8 => 11,
+        11 => 8,
+        _ => return None,
+    };
+    // The pairs are Y with B and A with X.
+    PAD_ICONS.get(other).copied()
+}
+
+static OTHER_HAND: AtomicU16 = AtomicU16::new(0);
+
+/// Shows the buttons in `sources` (a bit for each of the title's sources, 0x3000 on) as the
+/// other hand's, for as long as the VR controllers have them there.
+pub fn on_the_other_hand(sources: u16) {
+    if OTHER_HAND.load(Ordering::Relaxed) != sources {
+        OTHER_HAND.store(sources, Ordering::Relaxed);
+    }
+}
 const _: () = assert!(FOOT_SOURCES[FOOT_SOURCES.len() - 1] == DRIVE_SOURCES[0] && LITERAL_LOOK - 2 <= 15);
 
 pub fn use_driving_keys(keys: Vec<(PadControl, Vec<u8>)>) {
@@ -768,12 +803,12 @@ pub(crate) const LIVE_PLATFORM: &[u8] = b"platform_live";
 /// with the marker of the look picked now ([`LOOK_MARKERS`]).
 pub(crate) const LOOK_PROBE: &[u8] = b"larp_look.Current";
 
-/// Three standard looks plus the current on-foot and driving key caps.
-pub(crate) const LOOK_MARKERS: [&[u8]; LITERAL_LOOK + 1] = [
+/// Three standard looks, the current on-foot and driving key caps, and the other hand's button.
+pub(crate) const LOOK_MARKERS: [&[u8]; OTHER_LOOK + 1] = [
     b"larp_look.L0", b"larp_look.L1", b"larp_look.L2", b"larp_look.L3", b"larp_look.L4",
     b"larp_look.L5", b"larp_look.L6", b"larp_look.L7", b"larp_look.L8", b"larp_look.L9",
     b"larp_look.L10", b"larp_look.L11", b"larp_look.L12", b"larp_look.L13",
-    b"larp_look.L14", b"larp_look.L15", b"larp_look.L16", b"larp_look.L17",
+    b"larp_look.L14", b"larp_look.L15", b"larp_look.L16", b"larp_look.L17", b"larp_look.L18",
 ];
 
 const CAP_PROBE: &[u8] = b"larp_look.Cap";
@@ -966,7 +1001,7 @@ fn live_base(
     Some(())
 }
 
-fn add_gameplay_caps(classes: &mut Vec<Vec<u8>>, number: u32, key_icons: u64, driving_icons: u64) {
+fn add_gameplay_caps(classes: &mut Vec<Vec<u8>>, number: u32, key_icons: u64, driving_icons: u64, other_icons: u64) {
     let keyboard = alternate_platform(Some(Style::KeyCaps));
     for source in FOOT_SOURCES {
         let icon = PAD_ICONS[usize::from(source)];
@@ -988,6 +1023,11 @@ fn add_gameplay_caps(classes: &mut Vec<Vec<u8>>, number: u32, key_icons: u64, dr
         A_ICON => driving(LITERAL_A_ICON),
         LITERAL_A_ICON => icon_class(keyboard, number),
         _ => driving(number),
+    });
+    classes.push(if other_icons & (1 << number) != 0 {
+        icon_class(OTHER_PLATFORM, number)
+    } else {
+        icon_class(alternate_platform(None), number)
     });
 }
 
@@ -1013,6 +1053,7 @@ pub(crate) fn with_alternates(
         .collect::<Result<_, Refusal>>()?;
     let mut copies = Vec::new();
     let mut exported = Vec::with_capacity(read.len());
+    let mut other_icons = 0u64;
     for (style, icons) in &read {
         let mut sprites: HashMap<u32, u16> = HashMap::new();
         for (sprite, name) in icons.movie.classes().ok_or(Refusal::Unreadable)? {
@@ -1031,6 +1072,13 @@ pub(crate) fn with_alternates(
             let class = icon_class(alternate_platform(*style), number);
             copies.push(gfx::SpriteCopy { from: &icons.movie, sprite, class });
             numbers |= 1 << number;
+            if style.is_none()
+                && let Some(other) = other_hand(number).filter(|&n| icons.icons.iter().any(|icon| icon.0 == n))
+                && let Some(&sprite) = sprites.get(&other)
+            {
+                copies.push(gfx::SpriteCopy { from: &icons.movie, sprite, class: icon_class(OTHER_PLATFORM, number) });
+                other_icons |= 1 << number;
+            }
         }
         exported.push(Exported { style: *style, numbers });
     }
@@ -1091,7 +1139,7 @@ pub(crate) fn with_alternates(
             };
             let mut classes = LOOKS.map(class).to_vec();
             if key_icons & (1 << number) != 0 && PAD_ICONS.contains(&number) {
-                add_gameplay_caps(&mut classes, number, key_icons, driving_icons);
+                add_gameplay_caps(&mut classes, number, key_icons, driving_icons, other_icons);
             }
             (number, classes)
         })
@@ -1276,7 +1324,7 @@ mod tests {
         assert_eq!(cap_number(b"larp_look.Capx0"), None);
         assert_eq!(cap_number(b"larp_look.Cap"), None);
         let car = KeyCapLayout::driving_with_literals(Some, &[7, 5]);
-        assert_eq!(car.marker(7), super::LOOK_MARKERS.len() - 1);
+        assert_eq!(car.marker(7), super::LITERAL_LOOK);
         assert_eq!(car.driving_label(7), Some(7));
         assert_eq!(car.driving_label(5), Some(5));
         for source in super::DRIVE_SOURCES {
@@ -1327,7 +1375,7 @@ mod tests {
             let labels = [30, 32, 31, 33].map(|number| {
                 let source = cap_number(&cap_probe(number).unwrap()).unwrap();
                 let mut names = super::LOOKS.map(|style| icon_class(alternate_platform(style), number)).to_vec();
-                add_gameplay_caps(&mut names, number, u64::MAX, 0);
+                add_gameplay_caps(&mut names, number, u64::MAX, 0, 0);
                 let class = &names[layout.marker(source)];
                 assert!(class.starts_with(alternate_platform(Some(super::Style::KeyCaps))));
                 let icon = icon_number(class).unwrap();
@@ -1835,7 +1883,7 @@ mod tests {
             let mut names = super::LOOKS
                 .map(|style| super::icon_class(super::alternate_platform(style), number))
                 .to_vec();
-            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons);
+            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, 0);
             let name = &names[layout.marker(source)];
             let &(id, _) = classes.iter().find(|(_, class)| *class == name.as_slice()).unwrap();
             let sprite = sprites.iter().find(|s| s.id == id).unwrap();
@@ -1870,6 +1918,21 @@ mod tests {
         assert_ne!(enter, selected(moved, 32).1);
         // The one square Enter glyph fills the row height. Shift and Space are wider.
         assert_eq!(enter.high.y - enter.low.y, super::TALLEST_ROW_TWIPS as i32);
+        // The button of the other hand shows that hand's picture.
+        let shown = |class: &[u8]| {
+            let &(id, _) = classes.iter().find(|(_, name)| *name == class).unwrap();
+            let shapes = super::still_shapes(sprites.iter().find(|s| s.id == id).unwrap()).unwrap();
+            shapes.into_iter().map(|id| movie.shape_look(id).unwrap()).collect::<Vec<_>>()
+        };
+        for (number, other) in [(30, 32), (32, 30), (31, 33), (33, 31), (34, 36), (36, 34)] {
+            assert_eq!(super::other_hand(number), Some(other));
+            let mut names = Vec::new();
+            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, u64::MAX);
+            let class = super::icon_class(super::OTHER_PLATFORM, number);
+            assert_eq!(names[super::OTHER_LOOK - super::FOOT_LOOK], class);
+            assert_eq!(shown(&class), shown(&super::icon_class(super::alternate_platform(None), other)));
+        }
+        assert_eq!(super::other_hand(35), None);
         let missing = draw(&|ch| if ch == '\u{21B5}' { None } else { square(ch) });
         let missing = Movie::parse(&missing).unwrap();
         assert!(!missing.classes().unwrap().iter().any(|(_, name)| *name == literal.as_slice()));

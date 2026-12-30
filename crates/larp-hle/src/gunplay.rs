@@ -1360,9 +1360,14 @@ pub fn blocks_reload(player: usize) -> bool {
         .is_some_and(|(p, at)| p == player && at.elapsed() < Duration::from_millis(500))
 }
 
-/// A short click of the right stick, on its release. Together with the left stick it is a
-/// combination of its own and does not count.
+/// B, with one job per hand. Otherwise a short click of the right stick, on its release. Together
+/// with the left stick it is a combination of its own and does not count.
 fn clicked(cs: &VrControllerState) -> bool {
+    if vr::one_job_per_hand() {
+        static WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        let down = cs.b && !(cs.left_grip && cs.right_grip) && !vr::radial_wheel_open();
+        return !WAS.swap(down, std::sync::atomic::Ordering::AcqRel) && down;
+    }
     static DOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
     let mut down = DOWN.lock().unwrap_or_else(|e| e.into_inner());
     if cs.right_stick_click {
@@ -1502,6 +1507,9 @@ pub(super) fn hold_pose(carried: Option<&Carried>, supported: bool, trigger: f32
 pub struct FingerRig {
     chains: [Vec<usize>; 5],
     below: Vec<(usize, usize, Q, V)>,
+    /// Each bone with the same one of the other hand, and the turn between the two's own axes once
+    /// the other's is mirrored.
+    pairs: Vec<(usize, usize, Q)>,
 }
 
 /// `names` are the skeleton's bone names, `rest` the inverses of their rest matrices.
@@ -1523,7 +1531,16 @@ fn finger_rig(side: usize, names: &[String], parents: &[i16], rest: &[(Q, V)]) -
             below.push((i, p, qnorm(qmul(conj(pq), q)), qrot(conj(pq), sub(at, pp))));
         }
     }
-    Some(FingerRig { chains, below })
+    let hand = |letter: &str| names.iter().position(|n| *n == format!("skel_{letter}_hand"));
+    let (own, other) = (format!("_{letter}_"), format!("_{}_", ["r", "l"][side]));
+    let pairs = hand(letter).zip(hand(["r", "l"][side])).map_or_else(Vec::new, |(here, there)| {
+        below.iter().filter_map(|&(i, ..)| {
+            let j = names.iter().position(|n| *n == names[i].replacen(&own, &other, 1)).filter(|&j| j != i)?;
+            let turn = |hand: usize, bone: usize| qnorm(qmul(conj(rest[hand].0), rest[bone].0));
+            Some((i, j, qnorm(qmul(conj(mirrored(turn(there, j))), turn(here, i)))))
+        }).collect()
+    });
+    Some(FingerRig { chains, below, pairs })
 }
 
 /// Fingers closed round a magazine, and about to pinch a round (the thumb, the index and the
@@ -1715,6 +1732,48 @@ fn fingers(rig: &FingerRig, right_hand: bool, wrist: (V, Q), palm_bones: impl Fn
         }
     }
     at
+}
+
+/// A turn as a mirror across the hand shows it.
+fn mirrored(q: Q) -> Q {
+    [-q[0], -q[1], q[2], q[3]]
+}
+
+/// Gives each hand the other's animated fingers while `over`: the phone the title has in the right
+/// hand lies in the left one. `index` and `wrists` as for [`pose_fingers`].
+pub(super) fn change_over(rigs: &[Option<FingerRig>; 2], wrists: [usize; 2], over: bool, index: impl Fn(usize) -> Option<usize>, changes: &mut [(usize, Bone)]) {
+    static WEIGHT: Mutex<f32> = Mutex::new(0.0);
+    let w = {
+        let mut weight = WEIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        *weight = (*weight + if over { 0.15 } else { -0.15 }).clamp(0.0, 1.0);
+        *weight
+    };
+    let [Some(left), Some(right)] = rigs else { return };
+    if w < 0.01 {
+        return;
+    }
+    let places: HashMap<usize, usize> = changes.iter().enumerate().map(|(k, (idx, _))| (*idx, k)).collect();
+    let place = |bone: usize| index(bone).and_then(|i| places.get(&i).copied());
+    let at = |bone: usize| place(bone).map(|k| (position(changes[k].1), qnorm(orientation(changes[k].1))));
+    let (Some(l), Some(r)) = (at(wrists[0]), at(wrists[1])) else { return };
+    let mut writes = Vec::new();
+    for (rig, here, there) in [(left, l, r), (right, r, l)] {
+        for &(i, j, axes) in &rig.pairs {
+            let Some((k, (p, q))) = place(i).zip(at(j)) else { continue };
+            let v = qrot(conj(there.1), sub(p, there.0));
+            let q = mirrored(qmul(conj(there.1), q));
+            writes.push((k, add(here.0, qrot(here.1, [v[0], v[1], -v[2]])), qnorm(qmul(here.1, qmul(q, axes)))));
+        }
+    }
+    for (k, p, q) in writes {
+        let bone = &mut changes[k].1;
+        let mut next = *bone;
+        next[..4].copy_from_slice(&qblend(orientation(*bone), q, w));
+        next[4..7].copy_from_slice(&add(scale(position(*bone), 1.0 - w), scale(p, w)));
+        if valid(next) {
+            *bone = next;
+        }
+    }
 }
 
 /// Replaces the animated fingers in `changes` by the weapon poses in force. `index` maps a
@@ -2130,6 +2189,60 @@ mod tests {
         assert!(h.pinch[2] > 0.02);
         // The fist holds things between the middle fingers and the palm.
         assert!((-0.03..0.01).contains(&h.fist[1]) && (0.02..0.05).contains(&h.fist[2]));
+    }
+
+    #[test]
+    fn the_fingers_change_hands_as_a_mirror_shows_them() {
+        // Both hands at rest are mirror images; the left one's bones have other axes of their own.
+        let own = [qnorm([0.2, -0.1, 0.4, 0.9]), UNTURNED];
+        let (mut names, mut parents, mut rest) = (vec!["root".to_owned()], vec![-1i16], vec![(UNTURNED, [0.0; 3])]);
+        let mut hands = [0; 2];
+        for (side, sign) in [(0usize, 1.0f32), (1, -1.0)] {
+            let letter = ["l", "r"][side];
+            hands[side] = names.len();
+            names.push(format!("skel_{letter}_hand"));
+            parents.push(0);
+            rest.push((UNTURNED, [0.0; 3]));
+            for f in 0..5 {
+                for j in 0..3 {
+                    parents.push(if j == 0 { hands[side] as i16 } else { names.len() as i16 - 1 });
+                    names.push(format!("skel_{letter}_finger{f}{j}"));
+                    rest.push((own[side], [0.03 * (j + 1) as f32, 0.03 - 0.015 * f as f32, 0.01 * sign]));
+                }
+            }
+        }
+        let rigs = [0, 1].map(|side| finger_rig(side, &names, &parents, &rest));
+        assert_eq!(rigs.each_ref().map(|r| r.as_ref().unwrap().pairs.len()), [15, 15]);
+        // The right index finger bends 40 degrees to its palm, both wrists somewhere else.
+        let wrists = [([1.0, 2.0, 3.0], qnorm([0.3, -0.2, 0.5, 0.8])), ([0.4, 1.0, 2.0], qnorm([-0.1, 0.6, 0.2, 0.7]))];
+        let bone = |(at, q): (V, Q)| {
+            let mut b: Bone = Default::default();
+            b[..4].copy_from_slice(&q);
+            b[4..7].copy_from_slice(&at);
+            b
+        };
+        let bent = |side: usize, bends: bool, i: usize| {
+            let ((q, at), wrist) = (rest[i], wrists[side]);
+            let (s, c) = 20f32.to_radians().sin_cos();
+            let turn = if bends && names[i].contains("finger1") { [0.0, [-s, s][side], 0.0, c] } else { UNTURNED };
+            (add(wrist.0, qrot(wrist.1, qrot(turn, at))), qnorm(qmul(wrist.1, qmul(turn, q))))
+        };
+        let all = |right_bends: bool| -> Vec<(usize, Bone)> {
+            (1..names.len()).map(|i| {
+                let side = usize::from(i >= hands[1]);
+                (i, bone(bent(side, (side == 1) == right_bends, i)))
+            }).collect()
+        };
+        let mut changes = all(true);
+        for _ in 0..8 {
+            changes = all(true);
+            change_over(&rigs, hands, true, Some, &mut changes);
+        }
+        for ((i, is), (_, wanted)) in changes.iter().zip(all(false)) {
+            near(position(*is), position(wanted), 1e-3);
+            let same = orientation(*is).iter().zip(orientation(wanted)).map(|(a, b)| a * b).sum::<f32>().abs();
+            assert!(same > 0.9999, "{} {same}", names[*i]);
+        }
     }
 
     #[test]

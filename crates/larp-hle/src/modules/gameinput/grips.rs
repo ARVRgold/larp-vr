@@ -23,6 +23,12 @@ impl Grips {
         Self { grips: [Grip { held: false, down: None, up: None }; 2], both: false }
     }
 
+    /// Whether both are held as one key. `strict`: only if they closed together, where each has
+    /// something to do that lasts.
+    pub(super) fn both(&self, held: [bool; 2], strict: bool) -> bool {
+        held == [true, true] && (!strict || self.both)
+    }
+
     /// The left and the right grip for the title. `used`: a button that they are a key with is
     /// pressed.
     pub(super) fn step(&mut self, held: [bool; 2], used: bool, now: Instant) -> [bool; 2] {

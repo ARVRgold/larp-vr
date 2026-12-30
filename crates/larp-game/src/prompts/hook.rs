@@ -733,6 +733,7 @@ fn redirected(name: &[u8]) -> Option<&'static [u8]> {
     if let Some(number) = super::cap_number(name) {
         let marker = match pick() {
             Some(Style::KeyCaps) => super::KeyCapLayout(super::KEY_CAPS.load(Ordering::Relaxed)).marker(number),
+            None if super::OTHER_HAND.load(Ordering::Relaxed) & (1 << number) != 0 => super::OTHER_LOOK,
             controller => look_index(controller),
         };
         return Some(LOOK_MARKERS[marker]);

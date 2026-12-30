@@ -1701,6 +1701,7 @@ fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[
         }
         let index = |i: usize| indices.get(i).and_then(|&v| usize::try_from(v).ok());
         if skinned {
+            gunplay::change_over(&cache.fingers, hands, hands_changed_over(), index, &mut changes);
             gunplay::pose_fingers(&cache.fingers, hands, index, &mut changes);
         }
         changes
@@ -3473,6 +3474,62 @@ pub fn phone_out() -> bool {
     seen != 0 && now_ms().saturating_sub(seen) < 300
 }
 
+/// When it was last drawn in the left hand, where `one_job_per_hand` has it.
+static PHONE_LEFT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether both hands have changed over, fingers and all.
+fn hands_changed_over() -> bool {
+    let seen = PHONE_LEFT.load(Relaxed);
+    seen != 0 && now_ms().saturating_sub(seen) < 300
+}
+
+/// A place in one hand, as the other has it: the hands' axes are ahead, up and right.
+fn mirrored(v: V) -> V {
+    [v[0], v[1], -v[2]]
+}
+
+/// The phone, held in `from`, as the other hand `to` would hold it. A flat thing looks the same
+/// from both sides of its width, which is turned back: its screen is no mirror image.
+fn in_the_other_hand(mut phone: Matrix, (origin, axes): (V, [V; 3]), from: &Wrist, to: &Wrist) -> Matrix {
+    let to_body = |v: V| axes.map(|a| dot(a, v));
+    let to_world = |v: V| -> V { std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * v[k]).sum()) };
+    let over = |v: V| qrot(to.rotation, mirrored(qrot(conj(from.rotation), v)));
+    let was = world(phone[3]);
+    let at = add(origin, to_world(add(to.to, over(sub(to_body(sub(was, origin)), from.to)))));
+    for (i, row) in phone.iter_mut().enumerate().take(3) {
+        let axis = to_world(over(to_body(xyz(*row))));
+        row[..3].copy_from_slice(&if i == WIDTH { scale(axis, -1.0) } else { axis });
+    }
+    let moved = add(xyz(phone[3]), sub(at, was));
+    phone[3][..3].copy_from_slice(&moved);
+    phone
+}
+
+#[test]
+fn the_phone_in_the_other_hand_is_no_mirror_image() {
+    let turn = |axis: V, deg: f32| turn_about(unit(axis).unwrap(), deg);
+    let hand = |to: V, rotation: Q| Wrist { from: to, to, goal: to, delta: rotation, ..Wrist::on_controller(Target { wrist: to, rotation }, 0) };
+    let (right, left) = (hand([0.3, 0.2, 0.2], turn([0.2, 1.0, 0.1], 25.0)), hand([0.35, 0.1, -0.25], turn([0.2, -1.0, 0.3], 40.0)));
+    let axes = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+    let origin = [10.0, 20.0, 3.0];
+    // Ahead of the right palm and to its left, the screen towards the player.
+    let place = |hand: &Wrist, v: V| -> V {
+        let v = add(hand.to, qrot(hand.rotation, v));
+        std::array::from_fn(|i| origin[i] + (0..3).map(|k| axes[k][i] * v[k]).sum::<f32>())
+    };
+    let at = place(&right, [0.12, 0.03, -0.04]);
+    let row = |v: V| { let d = sub(place(&right, v), place(&right, [0.0; 3])); [d[0], d[1], d[2], 0.0] };
+    let phone: Matrix = [row([0.0, 0.0, 1.0]), row([1.0, 0.0, 0.0]), row([0.0, 1.0, 0.0]), [at[0], at[1], at[2], 0.0]];
+    let new = in_the_other_hand(phone, (origin, axes), &right, &left);
+    assert!(length(sub(world(new[3]), place(&left, [0.12, 0.03, 0.04]))) < 1e-4);
+    let seen = |v: V| sub(place(&left, v), place(&left, [0.0; 3]));
+    for (row, v) in [(0, [0.0, 0.0, 1.0]), (1, [1.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0])] {
+        assert!(length(sub(xyz(new[row]), seen(v))) < 1e-4, "{row}");
+    }
+    let handed = |m: &Matrix| dot(cross(xyz(m[0]), xyz(m[1])), xyz(m[2]));
+    assert!((handed(&new) - handed(&phone)).abs() < 1e-3);
+}
+
 /// The turn that brings a phone's screen to face the eyes, by up to 35 degrees; less the further
 /// it is turned away, and none for its back.
 fn to_the_eyes(phone: &Matrix, eye: V) -> Option<Q> {
@@ -3487,6 +3544,8 @@ fn to_the_eyes(phone: &Matrix, eye: V) -> Option<Q> {
 
 /// The phone's own axis out of its screen, and its sign.
 const SCREEN: (usize, f32) = (1, -1.0);
+/// Its own axis from the left to the right of the screen.
+const WIDTH: usize = 0;
 
 /// A flat thing of a phone's size: half of it 6 to 10 cm by 3 to 5 cm by less than 1 cm.
 fn is_phone(entity: usize) -> bool {
@@ -3880,7 +3939,14 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 PHONE_SEEN.store(now_ms(), Relaxed);
                 // Out of the hand by as much as it grows, about the middle of the palm.
                 if let Some(axes) = basis(body) {
-                    let at = add(wrist.to, qrot(wrist.rotation, palm_socket()));
+                    let other = wrists[0].as_ref().filter(|l| side == 1 && vr::one_job_per_hand() && live(l) && frame.targets[0].is_some());
+                    let (mut wrist, mut socket) = (wrist, palm_socket());
+                    if let Some(left) = other.map(|l| &l.motion) {
+                        new = in_the_other_hand(new, (world(body[3]), axes), wrist, left);
+                        (wrist, socket) = (left, mirrored(socket));
+                        PHONE_LEFT.store(now_ms(), Relaxed);
+                    }
+                    let at = add(wrist.to, qrot(wrist.rotation, socket));
                     let palm = add(world(body[3]), std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * at[k]).sum()));
                     let out_by = scale(sub(world(new[3]), palm), larger - 1.0);
                     for i in 0..3 {

@@ -35,6 +35,7 @@ mod fists;
 mod feedback;
 mod haptics;
 mod grips;
+mod hands;
 mod holster;
 mod idle;
 pub(crate) mod menumouse;
@@ -522,6 +523,19 @@ fn seen_in_vr() -> bool {
         && crate::native_actions::right_stick_context(crate::vehicle::seat) == crate::native_actions::StickContext::Idle
 }
 
+/// The pad's buttons in the order of the title's sources 0x3000 to 0x300f; the triggers are none.
+pub(crate) const SOURCE_BUTTONS: [u32; 16] = [
+    UP, RIGHT, DOWN, LEFT, Y, B, A, X, LEFT_SHOULDER, 0, LEFT_STICK, RIGHT_SHOULDER, 0, RIGHT_STICK, VIEW, MENU,
+];
+
+/// What the VR controllers ask of the actions with a source of their own
+/// (`native_actions::own_actions`), and their buttons.
+static VR_ASKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// One hand steers and the other aims: both grips held are no key of this mod.
+static GRIPS_APART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The buttons of the pads and of the keyboard's stand-in, without the VR controllers'.
+static OTHER_BUTTONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn on_foot_in_world() -> bool {
     !f10_open() && in_play() && crate::vehicle::seat() == crate::vehicle::Seat::None
 }
@@ -602,7 +616,7 @@ fn sampled_menu_held(pad: &PadState, keys: &[KeyState], back: u32, chord: bool,
         const CHORD_VR_MENU_ALT: u32 = VIEW | MENU; // DualSense Create+Options / Xbox View+Menu (never touches L1/LB!)
         const CHORD_VR_FIRST_PERSON: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | X;
         let vr_mod = larp_gpu::vr::dpad_mod_active(&vr);
-        let vr_both = vr.active && vr.left_grip && vr.right_grip;
+        let vr_both = vr.active && vr.left_grip && vr.right_grip && !GRIPS_APART.load(Ordering::Relaxed);
         if (vr_mod && vr.x)
             || (vr_both && vr.x)
             || (pad.buttons & CHORD_VR_MENU) == CHORD_VR_MENU
@@ -2099,7 +2113,10 @@ impl Hub {
                 menumouse::on_pad_activity();
                 HOST_PAD_USED.store(true, Ordering::Relaxed);
             }
+            OTHER_BUTTONS.store(host_pad.buttons, Ordering::Relaxed);
             host_pad = with_keys(host_pad, &vp);
+        } else {
+            OTHER_BUTTONS.store(u32::MAX, Ordering::Relaxed);
         }
         // Apply true roomscale follow-step walking regardless of whether the player uses
         // VR motion controllers, a gamepad, or rests a thumb on the D-pad modifier touch.
@@ -2231,6 +2248,9 @@ impl State {
             crate::mouselook::record_vr_turn(combined.right_x);
             larp_gpu::vr::set_gamepad_aiming(aiming);
             larp_gpu::vr::set_ads_held(combined.left_trigger > 0.15);
+            let asks = if holding || f10_open() { 0 } else { VR_ASKS.load(Ordering::Relaxed) };
+            let native = combined.buttons & (OTHER_BUTTONS.load(Ordering::Relaxed) | typed.buttons);
+            crate::native_actions::own_actions(native, std::array::from_fn(|i| asks & (1 << i) != 0));
         }
         self.update(devices, PAD, Some(Value::Pad(combined)), now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
@@ -2935,6 +2955,7 @@ pub(crate) fn module() -> HleModule {
 
 /// Host input: XInput pads, the keyboard while our process has focus.
 mod host {
+    use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -3023,6 +3044,151 @@ mod host {
         packets: Packets,
     }
 
+    fn stick_dz(x: f32, y: f32) -> (f32, f32) {
+        let r = (x * x + y * y).sqrt();
+        if r <= 0.08 {
+            (0.0, 0.0)
+        } else {
+            let s = ((r - 0.08) / 0.92).min(1.0) / r;
+            (x * s, y * s)
+        }
+    }
+
+    fn trig_dz(v: f32) -> f32 {
+        if v <= 0.05 { 0.0 } else { ((v - 0.05) / 0.95).min(1.0) }
+    }
+
+    /// The right stick. One that has just started a car or picked a lock would go on and swing the
+    /// view round: it rests first.
+    fn after_the_lock(used: &AtomicBool, picks: bool, stick: (f32, f32)) -> (f32, f32) {
+        let held = picks || (used.load(Ordering::Relaxed) && stick != (0.0, 0.0));
+        used.store(held, Ordering::Relaxed);
+        if held && !picks { (0.0, 0.0) } else { stick }
+    }
+
+    #[test]
+    fn a_stick_that_started_a_car_rests_before_it_turns_the_view() {
+        let used = AtomicBool::new(false);
+        let left = (-1.0, 0.0);
+        let seen = [(false, left), (true, left), (false, left), (false, left), (false, (0.0, 0.0)), (false, left)].map(|(picks, stick)| after_the_lock(&used, picks, stick).0);
+        assert_eq!(seen, [-1.0, -1.0, 0.0, 0.0, 0.0, -1.0]);
+    }
+
+    /// The pad of [`super::hands`].
+    fn one_job_per_hand(vr: &larp_gpu::vr::VrControllerState) -> PadState {
+        use super::hands::{Given, Hands, Held, Place};
+        use crate::vehicle::Seat;
+        use std::sync::Mutex;
+        static HANDS: Mutex<Hands> = Mutex::new(Hands::new());
+        static GRIPS: Mutex<super::grips::Grips> = Mutex::new(super::grips::Grips::new());
+        static HOLSTER: Mutex<super::holster::Holster> = Mutex::new(super::holster::Holster::new());
+        static FISTS: Mutex<super::fists::FistGate> = Mutex::new(super::fists::FistGate::new());
+        /// A, B, X and Y pressed with both grips belong to this mod until they are let go.
+        static TAKEN: Mutex<[bool; 4]> = Mutex::new([false; 4]);
+        static LOCK: AtomicBool = AtomicBool::new(false);
+        let now = Instant::now();
+        let world = super::in_play() && !super::f10_open();
+        let place = match crate::vehicle::seat() {
+            _ if !world => Place::Menu,
+            Seat::None => Place::Foot,
+            Seat::Driver | Seat::BoatDriver => Place::Wheel,
+            Seat::Passenger => Place::Seat,
+            Seat::AircraftPilot => Place::Air,
+        };
+        // On the phone the title puts crouching away.
+        let phone = place != Place::Menu && crate::arm_ik::phone_out() && !crate::native_actions::may_crouch();
+        let mut grips = GRIPS.lock().unwrap_or_else(|e| e.into_inner());
+        let pressed = [vr.a, vr.b, vr.x, vr.y];
+        // Each has something to do there that lasts.
+        let strict = matches!(place, Place::Wheel | Place::Air);
+        let both = grips.both([vr.left_grip, vr.right_grip], strict);
+        let chord = both && pressed.iter().any(|&p| p);
+        let held = grips.step([vr.left_grip, vr.right_grip], chord, now);
+        super::GRIPS_APART.store(strict && !grips.both([true, true], true), Ordering::Relaxed);
+        drop(grips);
+        let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+        for (taken, down) in taken.iter_mut().zip(pressed) {
+            *taken = down && (*taken || both);
+        }
+        let keys: [bool; 4] = std::array::from_fn(|k| pressed[k] && !taken[k]);
+        drop(taken);
+        let at_holster = larp_gpu::vr::holsters() != 0 && larp_gpu::vr::holster_reached() && place == Place::Foot && !phone;
+        let (right, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(held[1], at_holster, now);
+        let armed = larp_gpu::vr::current_weapon() != 0;
+        // The title turns an aircraft with both sticks and both grips.
+        let air_pad = place == Place::Air && larp_gpu::vr::other_dpad_mod(vr);
+        let input = Held {
+            place,
+            phone,
+            wheel: larp_gpu::vr::radial_wheel_open(),
+            steers: larp_gpu::vr::hand_steering() != 0,
+            magazine: armed && larp_gpu::vr::manual_reload() != 0,
+            grips: [held[0], right],
+            stick: [vr.left_x, vr.left_y],
+            left_click: vr.left_stick_click,
+            right_click: vr.right_stick_click,
+            keys,
+        };
+        let Given { mut buttons, crouch, cover, stick_taken } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
+        let looks_behind = vr.right_stick_click && !larp_gpu::vr::look_behind_off();
+        super::VR_ASKS.store(u32::from(crouch) | u32::from(cover) << 1 | u32::from(looks_behind) << 2, Ordering::Relaxed);
+        larp_gpu::vr::set_hand_steers(place == Place::Wheel && !input.wheel);
+        larp_game::prompts::on_the_other_hand(match place {
+            Place::Menu | Place::Wheel | Place::Air => 0,
+            // Y, B, A and X; LB and RB.
+            _ if phone => 0x00f0,
+            Place::Foot | Place::Seat => 0x0900,
+        });
+
+        let fist_mode = larp_gpu::vr::unarmed_fist_mode();
+        let swings = (fist_mode || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
+        for (on, button) in [
+            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper, RIGHT_SHOULDER), (swings, X),
+            (vr.dpad_up, UP), (vr.dpad_down, DOWN), (vr.dpad_left, LEFT), (vr.dpad_right, RIGHT),
+            (vr.view, VIEW), (vr.menu || (both && vr.a), MENU),
+            (air_pad && vr.left_y > 0.45, UP), (air_pad && vr.left_y < -0.45, DOWN),
+            (air_pad && vr.left_x < -0.45, LEFT), (air_pad && vr.left_x > 0.45, RIGHT),
+        ] {
+            if on {
+                buttons |= button;
+            }
+        }
+        let (mut left_x, mut left_y) = if stick_taken || air_pad { (0.0, 0.0) } else { stick_dz(vr.left_x, vr.left_y) };
+        let picks = crate::native_actions::right_stick_context(crate::vehicle::seat) == crate::native_actions::StickContext::Minigame;
+        let (right_x, right_y) = after_the_lock(&LOCK, picks, stick_dz(vr.right_x, vr.right_y));
+        if !larp_gpu::vr::in_vehicle() && (left_x != 0.0 || left_y != 0.0) && !phone {
+            let yaw_off = larp_gpu::vr::move_yaw_offset();
+            if yaw_off.abs() > 1e-4 {
+                let (s, c) = yaw_off.sin_cos();
+                (left_x, left_y) = ((left_x * c - left_y * s).clamp(-1.0, 1.0), (left_y * c + left_x * s).clamp(-1.0, 1.0));
+            }
+        }
+        if let Some(steer) = larp_gpu::vr::hand_steer()
+            && place == Place::Wheel
+        {
+            left_x = (left_x + steer).clamp(-1.0, 1.0);
+        }
+        let pointed = menumouse::vr_pointer(larp_gpu::vr::map_pointer_uv(), trig_dz(vr.right_trigger), right_y);
+        buttons |= pointed.buttons;
+        let triggers = [trig_dz(vr.left_trigger), trig_dz(vr.right_trigger)];
+        let mut fists = FISTS.lock().unwrap_or_else(|e| e.into_inner());
+        let [left_trigger, right_trigger] = if fist_mode {
+            fists.pass(triggers, now)
+        } else {
+            *fists = super::fists::FistGate::new();
+            triggers
+        };
+        PadState {
+            buttons,
+            left_trigger: if swings { 0.0 } else { left_trigger },
+            right_trigger: if pointed.takes_right || swings { 0.0 } else { right_trigger },
+            left_x,
+            left_y,
+            right_x,
+            right_y: if pointed.takes_right { 0.0 } else { right_y },
+        }
+    }
+
     /// Converts OpenXR VR controller sticks, triggers, grips, and buttons into a `PadState`.
     pub(super) fn vr_controller_pad(mut vr: larp_gpu::vr::VrControllerState) -> Option<PadState> {
         if crate::settings::trigger_spent(vr.right_trigger) {
@@ -3033,6 +3199,12 @@ mod host {
             MENU_X.store(false, std::sync::atomic::Ordering::Relaxed);
             return None;
         }
+        if larp_gpu::vr::one_job_per_hand() {
+            return Some(one_job_per_hand(&vr));
+        }
+        super::GRIPS_APART.store(false, Ordering::Relaxed);
+        larp_gpu::vr::set_hand_steers(false);
+        larp_game::prompts::on_the_other_hand(0);
         let mut buttons = 0u32;
         let thumbrest_mod = larp_gpu::vr::dpad_mod_active(&vr);
         let both_grips = vr.left_grip && vr.right_grip;
@@ -3084,6 +3256,11 @@ mod host {
         if larp_gpu::vr::right_stick_clicked(&vr) {
             buttons |= RIGHT_STICK;
         }
+        let looks_behind = vr.right_stick_click && !larp_gpu::vr::look_behind_off();
+        super::VR_ASKS.store(
+            u32::from(buttons & B != 0) | u32::from(buttons & RIGHT_SHOULDER != 0) << 1 | u32::from(looks_behind) << 2,
+            Ordering::Relaxed,
+        );
         if vr.dpad_up {
             buttons |= UP;
         }

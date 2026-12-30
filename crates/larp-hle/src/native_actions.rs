@@ -110,6 +110,14 @@ const HASH_SCRIPT_RT: u32 = joaat("INPUT_SCRIPT_RT");
 // Drill-specific controls identified by @Strykus in PR #1084.
 const DEFAULT_DRILL_SIGNATURE: [u32; 3] = [0x296A_FCEA, 0xB291_5FE0, 0x597C_337F];
 
+/// LarpCity VR: actions that get a source of their own in VR ([`own_actions`]) in place of the pad's
+/// button, whose other uses the title keeps: a scene that asks for the right stick's click gets it,
+/// and the same click crouches where the title lets the player crouch.
+const OWN_ACTIONS: [u32; 3] = [joaat("INPUT_DUCK"), joaat("INPUT_COVER"), joaat("INPUT_LOOK_BEHIND")];
+const OWN_SRC_BASE: u32 = BUTTON_SRC_BASE + SLOT_COUNT as u32;
+const CROUCH: usize = 0;
+const LOOK_BEHIND: usize = 2;
+
 /// Button copy sources (`0x1020..=0x1028`) and analog combo sources (`0x2200..=0x2208`).
 /// Never overlaps `0x1040`/`0x1041` (cursor buttons).
 const BUTTON_SRC_BASE: u32 = 0x1020;
@@ -543,6 +551,8 @@ struct EngineState {
     created: Vec<CreatedMap>,
     /// Whether all KBM source records (`0x1020..`, `0x2200..`) have been pre-registered.
     sources_registered: bool,
+    /// Mapping address -> the set it has with an own source, and the pad's buttons it had before.
+    detached: HashMap<u64, (u64, u16)>,
 }
 
 fn engine_state() -> std::sync::MutexGuard<'static, EngineState> {
@@ -576,6 +586,27 @@ impl StickContext {
         }
     }
 }
+
+/// The title's buttons without the VR controllers' (`native`), and what those ask of the actions
+/// with a source of their own: crouch, cover, look behind.
+pub(crate) fn own_actions(native: u32, asked: [bool; 3]) {
+    let bits = asked.iter().enumerate().fold(native & 0xffff, |all, (i, &on)| all | u32::from(on) << (16 + i));
+    OWN_ASKED.store(bits, Ordering::Release);
+}
+static OWN_ASKED: AtomicU32 = AtomicU32::new(0);
+/// The pad's source (0..16) each action had, or 16.
+static OWN_BUTTON: [AtomicU8; 3] = [const { AtomicU8::new(16) }; 3];
+static OWN_STATE: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static MAY_CROUCH: AtomicBool = AtomicBool::new(false);
+
+/// Whether the title would let the player crouch now: on foot, and not in a scene, on the phone or
+/// in a menu. Known in VR only.
+pub(crate) fn may_crouch() -> bool {
+    MAY_CROUCH.load(Ordering::Acquire)
+}
+
+/// The pad's buttons as the title's source numbers have them (0x3000..).
+const SOURCE_BUTTONS: [u32; 16] = crate::modules::gameinput::SOURCE_BUTTONS;
 
 pub(crate) fn right_stick_context(seat: impl FnOnce() -> crate::vehicle::Seat) -> StickContext {
     StickContext::resolve(STICK_CONTEXT.load(Ordering::Acquire), seat)
@@ -730,7 +761,8 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             && matches!(seat, Seat::Driver | Seat::BoatDriver | Seat::Passenger))
             .then_some(seat);
 
-        if cfg.enabled {
+        let in_vr = larp_gpu::vr::active();
+        if cfg.enabled || in_vr {
             // SAFETY: verified RVAs for this build on the title's input-update thread.
             unsafe { subscribe_keyboard(base) };
         }
@@ -770,6 +802,14 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
                 );
             }
             let patch_native = cfg.enabled && subscribed;
+            if in_vr && subscribed {
+                if (due_scan || changed)
+                    && let Some((count, cptr)) = controls_header(base as u64)
+                {
+                    detach_actions(base, &mut st, count, cptr);
+                }
+                note_crouch(base as u64, &st);
+            }
             if changed {
                 LAYOUT.store(0, Ordering::Release);
             }
@@ -808,6 +848,10 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             unlock(base + SYSTEM_LOCK);
         }
 
+        if subscribed && in_vr {
+            // SAFETY: as below.
+            unsafe { feed_own_actions(base) };
+        }
         if subscribed {
             let cfg = if seat == Seat::AircraftPilot {
                 mnk::pilot_native_actions(cfg, vk_down)
@@ -850,7 +894,7 @@ fn reset_slot_states() {
     for s in &SLOT_BTN_STATE {
         s.store(0, Ordering::Relaxed);
     }
-    for s in &SLOT_COMBO_STATE {
+    for s in SLOT_COMBO_STATE.iter().chain(&OWN_STATE) {
         s.store(0, Ordering::Relaxed);
     }
 }
@@ -1024,7 +1068,10 @@ unsafe fn read_layout(base: u64, count: usize, cptr: u64, st: &EngineState, cand
         if let Some(&Some(target)) = st.layout_targets.get(usize::from(ctl))
             && let Some(mask) = unsafe { active_pad_sources(base, mapping, control_enabled(cptr, count, ctl)) }
         {
-            masks.include(target, mask);
+            // An action with a source of its own still belongs to the button it had.
+            let set = unsafe { ((mapping + 0x10) as *const u64).read_unaligned() };
+            let had = st.detached.get(&mapping).filter(|d| d.0 == set && unsafe { control_enabled(cptr, count, ctl) });
+            masks.include(target, had.map_or(mask, |d| d.1));
         }
     }
     masks.resolve(st.layout_seat)
@@ -1657,6 +1704,109 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState, count: usize, cptr: u6
 
     if newly_patched > 0 {
         tracing::debug!(newly_patched, total = st.patched.len(), "native actions: mapping scan updated");
+    }
+}
+
+/// Gives every mapping of [`OWN_ACTIONS`] its own source in place of the pad's button.
+unsafe fn detach_actions(base: usize, st: &mut EngineState, count: usize, cptr: u64) {
+    let alloc: extern "win64" fn(usize, usize) -> usize = unsafe { std::mem::transmute(base + GAME_ALLOC) };
+    let find_insert: extern "win64" fn(usize, *mut u8, *const u32) -> usize =
+        unsafe { std::mem::transmute(base + MAP_FIND_INSERT) };
+    let append: extern "win64" fn(usize, usize, usize) = unsafe { std::mem::transmute(base + LIST_APPEND) };
+    for ctl in 0..count {
+        let hash = unsafe { control_hash(cptr, ctl) };
+        let Some(action) = OWN_ACTIONS.iter().position(|&own| own == hash) else {
+            continue;
+        };
+        let source = OWN_SRC_BASE + action as u32;
+        let object = cptr + (ctl * CONTROL_SIZE) as u64;
+        let n = unsafe { ((object + 4) as *const u32).read_unaligned() } as usize;
+        let list = unsafe { ((object + 8) as *const u64).read_unaligned() };
+        if n == 0 || n > 64 || !ptr_ok(list) {
+            continue;
+        }
+        for k in 0..n {
+            let m = unsafe { ((list + (k * 8) as u64) as *const u64).read_unaligned() };
+            if !ptr_ok(m) {
+                continue;
+            }
+            let set = unsafe { ((m + 0x10) as *const u64).read_unaligned() };
+            if !ptr_ok(set) || st.detached.get(&m).is_some_and(|d| d.0 == set) {
+                continue;
+            }
+            let class = unsafe { (m as *const u64).read_unaligned() }.wrapping_sub(base as u64);
+            let cap = unsafe { (set as *const u32).read_unaligned() } as usize;
+            let cnt = unsafe { ((set + 4) as *const u32).read_unaligned() } as usize;
+            let entries = unsafe { ((set + 8) as *const u64).read_unaligned() };
+            if !matches!(class, CLASS_PLAIN | CLASS_STEPS | CLASS_THRESHOLD) || cnt == 0 || cnt > 32 || cap < cnt || !ptr_ok(entries) {
+                continue;
+            }
+            let was: Vec<[u32; 3]> = (0..cnt).map(|j| unsafe { ((entries + (j * 12) as u64) as *const [u32; 3]).read_unaligned() }).collect();
+            let alone = |e: &[u32; 3]| (0x3000..0x3010).contains(&e[0]) && e[1] == NO_SOURCE;
+            let had = was.iter().filter(|e| alone(e)).fold(0u16, |all, e| all | 1 << (e[0] - 0x3000));
+            if had == 0 {
+                st.detached.insert(m, (set, 0));
+                continue;
+            }
+            let new_set = alloc(8, 0x10 + cnt * 12);
+            if new_set == 0 {
+                continue;
+            }
+            // SAFETY: a fresh block of the title's heap with as many entries as before, so that the
+            // mapping's own arrays still fit; under its lock, on its input thread.
+            unsafe {
+                (new_set as *mut [u32; 2]).write_unaligned([cnt as u32; 2]);
+                ((new_set + 8) as *mut u64).write_unaligned((new_set + 0x10) as u64);
+                for (j, e) in was.iter().enumerate() {
+                    let e = if alone(e) { [source, NO_SOURCE, e[2]] } else { *e };
+                    ((new_set + 0x10 + j * 12) as *mut [u32; 3]).write_unaligned(e);
+                }
+                std::sync::atomic::fence(Ordering::Release);
+                ((m + 0x10) as *mut u64).write_volatile(new_set as u64);
+                if ((m + 0x41) as *const u8).read() == 1 {
+                    let was: Vec<_> = was.iter().map(|e| (e[0], e[1], e[2])).collect();
+                    mirror_active_listing(find_insert, append, base, m, &was, source);
+                }
+            }
+            if OWN_BUTTON[action].swap(had.trailing_zeros() as u8, Ordering::AcqRel) == 16 {
+                larp_gpu::vr::log_msg(&format!("vr: own source for {} (was pad source {})", ["crouch", "cover", "look behind"][action], had.trailing_zeros()));
+            }
+            st.detached.insert(m, (new_set as u64, had));
+            if action == LOOK_BEHIND {
+                larp_gpu::vr::set_look_behind_apart();
+            }
+        }
+    }
+}
+
+/// Crouching's mapping is active, and the title has not switched the control off.
+unsafe fn note_crouch(base: u64, st: &EngineState) {
+    let Some((count, cptr)) = (unsafe { controls_header(base) }) else { return };
+    let may = st.detached.iter().any(|(&m, d)| unsafe {
+        d.1 != 0 && ((m + 0x10) as *const u64).read_unaligned() == d.0 && ((m + 0x41) as *const u8).read() == 1 && {
+            let ctl = ((m + 0x18) as *const u16).read_unaligned();
+            usize::from(ctl) < count && control_hash(cptr, usize::from(ctl)) == OWN_ACTIONS[CROUCH] && control_enabled(cptr, count, ctl)
+        }
+    });
+    MAY_CROUCH.store(may, Ordering::Release);
+}
+
+/// Presses and lifts the own sources: for the button each action had, on a real pad or the keyboard,
+/// and for what the VR controllers ask.
+unsafe fn feed_own_actions(base: usize) {
+    let set: extern "win64" fn(usize, *mut f32, u32, *const u32, f32) = unsafe { std::mem::transmute(base + KBM_SET_SOURCE) };
+    let asked = OWN_ASKED.load(Ordering::Acquire);
+    for (action, state) in OWN_STATE.iter().enumerate() {
+        let had = usize::from(OWN_BUTTON[action].load(Ordering::Acquire));
+        let Some(&button) = SOURCE_BUTTONS.get(had) else { continue };
+        let down = asked & (1 << (16 + action)) != 0 || asked & button != 0;
+        let value = if down { 1.0f32 } else { 0.0 };
+        let mut now = f32::from_bits(state.load(Ordering::Relaxed));
+        if now != value {
+            let flags: u32 = if down { 7 } else { 0xb };
+            set(base + KBM_DEVICE, &mut now, OWN_SRC_BASE + action as u32, &flags, value);
+            state.store(value.to_bits(), Ordering::Relaxed);
+        }
     }
 }
 

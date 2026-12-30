@@ -363,7 +363,11 @@ pub fn run(
         }
     }
     if larp_gpu::vr::active() { larp_gpu::vr::finish_dual_pass_setup(); }
-    larp_game::prompts::dpad_on_right_stick(larp_gpu::vr::dpad_mod_mode() == 5);
+    larp_game::prompts::dpad_with(match larp_gpu::vr::dpad_mod_mode() {
+        _ if larp_gpu::vr::one_job_per_hand() => larp_game::prompts::DpadWith::LeftGrip,
+        5 => larp_game::prompts::DpadWith::RightStick,
+        _ => larp_game::prompts::DpadWith::Thumbrest,
+    });
     // In-engine No-Nudity / CERO modesty filter hooks (opt-in via F10 -> VR or LARP_NO_NUDITY=1).
     // SAFETY: image mapped at `base`, no title thread runs yet.
     unsafe { larp_hle::modesty::install(image.base()) };
