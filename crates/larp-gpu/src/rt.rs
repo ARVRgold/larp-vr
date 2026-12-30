@@ -785,6 +785,20 @@ static P: [[AtomicU64; 4]; larp_shader::emit::sites::PROGRAMS] =
 #[cfg(feature = "diagnostics")]
 static DECLARED: Mutex<Vec<(String, [u64; 3])>> = Mutex::new(Vec::new());
 
+/// `LARP_VR_RAY_LOG=1`: each program that traces rays, once.
+fn name_once(hash: &str) {
+    static SEEN: Mutex<Option<Vec<String>>> = Mutex::new(None);
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var("LARP_VR_RAY_LOG").as_deref() == Ok("1")) {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = seen.get_or_insert_default();
+        if !seen.iter().any(|h| h == hash) {
+            seen.push(hash.to_owned());
+            crate::vr::log_msg(&format!("vr: rays traced by {hash}"));
+        }
+    }
+}
+
 /// Counts `what` for the program with this hash (as logs name it): in [`P`] if it is in the
 /// table, else (diagnostics builds) in [`DECLARED`]: a structure slot outside the table is
 /// one a replacement declares.
@@ -2433,6 +2447,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
             | "fb515ca95d694c18" // RTShadowTrace32HQ_Tiled
             | "ffd9788ba9fec033" // RTShadowTrace32TemporalHQ_OneOver2RPP_Tiled
     );
+    name_once(hash);
     let is_rt_refl = matches!(
         hash,
         "08e50a381bf0a55d"       // RaytraceVBuffer_RayBinning_ShaderBinning_Shared

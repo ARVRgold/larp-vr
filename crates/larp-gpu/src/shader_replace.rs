@@ -407,7 +407,34 @@ struct Interface {
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let key = (ReplacementHash::parse(hash)?, stage);
+    if key == BUILT_IN && no_fringes() {
+        return built_in();
+    }
     files().active(key, crate::host::shadow_od())
+}
+
+/// For the headset: the copy that puts coloured fringes on the edges of the title's films, without
+/// them (`vr/no_fringes.hlsl`). The passes after it are left out (`dof::Role::EdgeBlur`).
+const BUILT_IN: ReplacementKey = (ReplacementHash(0x43b4_c00d_725a_c9c7), "pixel");
+
+fn no_fringes() -> bool {
+    crate::vr::active() && crate::vr::film_blur() == 0 && larp_shader::emit::promote_bindings_enabled()
+}
+
+fn built_in() -> Option<&'static File> {
+    static FILE: OnceLock<Option<File>> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/no-fringes.dxil")).to_vec();
+        match parse(Path::new("43b4c00d725ac9c7.pixel.dxil"), bytes, false) {
+            // The scene, the second view of the title's table at root parameter 0, as a 2D texture.
+            Ok((_, file)) => Some(File { tsrvs: vec![(0, 0, 1, 2)], ..file }),
+            Err(why) => {
+                tracing::warn!("the films keep their coloured fringes: {why}");
+                None
+            }
+        }
+    })
+    .as_ref()
 }
 
 /// Reads the folder, once. Called at the start of `larp run` and
@@ -440,6 +467,9 @@ fn files() -> &'static Replacements {
 /// and `.interface`), for the pipeline warm manifest (`pipeline::manifest`).
 pub(crate) fn identity() -> [u8; 32] {
     match FOLDER.get() {
+        Some(Ok(files)) if no_fringes() => {
+            *blake3::hash(&[&files.identity(crate::host::shadow_od())[..], b"no fringes"].concat()).as_bytes()
+        }
         Some(Ok(files)) => files.identity(crate::host::shadow_od()),
         _ => *blake3::hash(b"no shader replacements").as_bytes(),
     }
@@ -1166,13 +1196,17 @@ fn load(path: &Path) -> Result<(ReplacementKey, File), String> {
 }
 
 fn load_file(path: &Path, bundled: bool) -> Result<(ReplacementKey, File), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("unreadable: {e}"));
+    parse(path, bytes?, bundled)
+}
+
+fn parse(path: &Path, mut bytes: Vec<u8>, bundled: bool) -> Result<(ReplacementKey, File), String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let Some((hash, stage, kind)) = key(name, ".dxil") else {
         return Err(
             "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.dxil (or .views, a declaration)".to_owned()
         );
     };
-    let mut bytes = std::fs::read(path).map_err(|e| format!("unreadable: {e}"))?;
     let c = Container::parse(&bytes).map_err(|e| format!("its container does not parse ({e})"))?;
     if c.size != bytes.len() {
         return Err(format!("{} bytes, its container {}", bytes.len(), c.size));
@@ -1199,7 +1233,7 @@ fn load_file(path: &Path, bundled: bool) -> Result<(ReplacementKey, File), Strin
         bytes,
         digest_set,
         probe: if bundled && stage == "compute" && !digest_set {
-            probe_variant(hash, u128::from_be_bytes(digest))
+            probe_variant(hash, u128::from_be_bytes(digest)).filter(|i| !(REFLECTIONS..PROBES.len()).contains(i) || reflect_eye())
         } else { None },
         bindings,
         views: Vec::new(),
@@ -1375,8 +1409,15 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 
 include!("../native_probes.rs");
 const PROBE_CODE: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/probe_variants.rs"));
+/// `LARP_VR_REFLECT_EYE=0`: both eyes' reflections start between the eyes again.
+fn reflect_eye() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_VR_REFLECT_EYE").as_deref() != Ok("0"))
+}
 pub(crate) const USER_NATIVE_PROBE: u32 = 0x10c;
 pub(crate) const USER_NATIVE_SHADOW: u32 = 0x10d;
+/// c6.w of the tracers of reflections: `vr::mirrors_together`.
+pub(crate) const USER_NATIVE_MIRROR: u32 = 0x10f;
 pub(crate) fn shadow_variant(name: &str) -> Option<usize> {
     LOCAL_SHADOWS.iter().position(|&(id, _)| id == name)
 }
@@ -1395,15 +1436,23 @@ fn probe_variant(hash: ReplacementHash, digest: u128) -> Option<usize> {
     }).map(|i| PROBES.len() + LOCAL_SHADOWS.len() + i))
 }
 
-// c5.xyz of the existing compute root constants. Keep the unmodified program
-// if a different layout uses these words or the larger root would not fit.
+// c5.xyz of the existing compute root constants, or all of c6 in the
+// tracers of reflections. Keep the unmodified program if a different layout
+// uses these words or the larger root would not fit.
 fn install_probe(host: &mut HostShader, i: usize) -> bool {
-    if host.user_data.iter().any(|u| (20..23).contains(&u.index)) { return false; }
+    let mirrors = (REFLECTIONS..PROBES.len()).contains(&i);
+    let first = if mirrors { 24 } else { 20 };
+    if host.user_data.iter().any(|u| (first..first + if mirrors { 4 } else { 3 }).contains(&u.index)) { return false; }
     let kind = if i < PROBES.len() { USER_NATIVE_PROBE } else { USER_NATIVE_SHADOW };
     let old_len = host.user_data.len();
     for axis in 0..3 {
         host.user_data.push(UserData {
-            index: 20 + axis, root: RootType::Other(kind), slot: 0, dword: axis,
+            index: first + axis, root: RootType::Other(kind), slot: 0, dword: axis,
+        });
+    }
+    if mirrors {
+        host.user_data.push(UserData {
+            index: first + 3, root: RootType::Other(USER_NATIVE_MIRROR), slot: 0, dword: 0,
         });
     }
     if host.root_dwords() > larp_shader::emit::ROOT_SIGNATURE_DWORDS {
@@ -1416,7 +1465,7 @@ fn install_probe(host: &mut HostShader, i: usize) -> bool {
 
 #[test]
 fn native_probe_programs_are_signed_and_limited_to_known_variants() {
-    assert_eq!(PROBES.len(), 12);
+    assert_eq!(PROBES.len(), REFLECTIONS + 6);
     assert_eq!(LOCAL_SHADOWS.len(), 7);
     assert_eq!(SUN_SHADOWS.len(),4);
     assert_eq!(PROBE_CODE.len(), PROBES.len() + LOCAL_SHADOWS.len()+SUN_SHADOWS.len());
@@ -1582,7 +1631,8 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         return None;
     }
     *host = with;
-    if !file.probe.is_some_and(|i| install_probe(host, i)) {
+    let native = file.probe.is_some_and(|i| install_probe(host, i));
+    if !native {
         host.dxil = file.bytes.clone();
         if file.probe.is_some() {
             crate::vr::log_msg(&format!("[dual-probe] skipped {hash}: incompatible root layout"));
@@ -2178,6 +2228,15 @@ mod tests {
         assert_eq!(host.user_data_dwords(),24);
         assert_eq!(host.user_data.len(),3);
         assert!(!super::install_probe(&mut host, 1));
+        let mut mirrors = too_large.clone();
+        assert!(!super::install_probe(&mut mirrors, super::REFLECTIONS) && mirrors.user_data.is_empty());
+        mirrors.root_srvs.clear();
+        assert!(super::install_probe(&mut mirrors, super::REFLECTIONS));
+        assert_eq!((mirrors.user_data_dwords(), mirrors.user_data.len()), (28, 4));
+        // Each constant is told by its own code, the translator's among them.
+        let mut codes = [super::USER_NATIVE_PROBE, super::USER_NATIVE_SHADOW, super::USER_NATIVE_MIRROR, larp_shader::emit::USER_TERRAIN_ORIGIN];
+        codes.sort_unstable();
+        assert!(codes.windows(2).all(|w| w[0] != w[1]));
         assert_eq!(host.dxil,super::PROBE_CODE[0]);
     }
 

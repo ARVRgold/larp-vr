@@ -25,7 +25,8 @@ option!(VIRTUAL_STOCK, virtual_stock, set_virtual_stock, 3);
 /// How the left hand takes a weapon: 0 left trigger near it, 1 automatic when near.
 option!(TWO_HAND_GRAB, two_hand_grab, set_two_hand_grab, 1);
 // Weapon magazines, slides and finger poses by hand.
-option!(MANUAL_RELOAD, manual_reload, set_manual_reload, 1);
+/// 1 a magazine near its well is drawn to it and goes home by itself, 2 only the hand moves it.
+option!(MANUAL_RELOAD, manual_reload, set_manual_reload, 2);
 option!(WEAPON_FINGERS, weapon_fingers, set_weapon_fingers, 1, 1);
 /// How a revolver is loaded: 0 round by round, 1 all rounds together.
 option!(REVOLVER_RELOAD, revolver_reload, set_revolver_reload, 1, 1);
@@ -51,8 +52,11 @@ pub fn held_size() -> f32 {
 /// Guns sit in the hand where the title's own animation holds them, the barrel in line with the
 /// forearm and the web of the thumb on the backstrap; 0: at the palm and 11 degrees down.
 option!(WEAPON_SEAT, weapon_seat, set_weapon_seat, 1, 1);
-/// The right grip at the hip or behind the shoulder draws the weapon and puts it away.
-option!(HOLSTERS, holsters, set_holsters, 1);
+/// The right grip closed at a place on the body draws a weapon or puts it away: 1 at the right hip
+/// and behind the right shoulder the last one, 2 each weapon has its own place.
+option!(HOLSTERS, holsters, set_holsters, 2, 2);
+/// Loose things are picked up with the grips and thrown. Only with [`one_job_per_hand`].
+option!(HAND_GRAB, hand_grab, set_hand_grab, 1, 1);
 /// The right controller points at the settings menu's rows and its trigger chooses them.
 option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
 /// How far the player is with the controls: 0 never told where to learn them, 1 told, 2 practised.
@@ -82,6 +86,70 @@ pub fn set_hand_steering(n: u32) {
 /// and its X and Y; 1 the right one, as the title has it, with B to take it out, the right stick to
 /// move on it and the title's own keys.
 option!(PHONE_HAND, phone_hand, set_phone_hand, 1);
+/// Cutscenes: 0 the title's wide picture on a panel of `menu_screen_deg`, which makes everything in
+/// it smaller, 1 all round the player and as large as life, 2 the title's own shots on a flat screen
+/// of that size, for which the head does not move the camera.
+option!(CUTSCENE_VIEW, cutscene_view, set_cutscene_view, 2, 1);
+/// The title's films keep their blur and coloured fringes towards the edges of the view. They only
+/// look right from one place, and in the headset the eyes go there.
+option!(FILM_BLUR, film_blur, set_film_blur, 1);
+/// The mirrors of the vehicle the player sits in: 0 as the title has them, 1 turned to the player's
+/// head and with nearly the same view for both eyes. They are hardly wider than the eyes are apart:
+/// as they are, one eye sees the road and the other the inside of the vehicle.
+option!(CAR_MIRRORS, car_mirrors, set_car_mirrors, 1, 1);
+static MIRRORS_TOGETHER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The player looks out of a vehicle's inside.
+pub fn set_mirrors_together(on: bool) {
+    MIRRORS_TOGETHER.store(on && car_mirrors() != 0, Relaxed);
+}
+/// How far each eye's mirrors are seen from the middle of the eyes instead: 0 not at all, 1 all the way.
+pub fn mirrors_together() -> f32 {
+    if MIRRORS_TOGETHER.load(Relaxed) { 0.75 } else { 0.0 }
+}
+/// The title looks at a thing up close through a narrow lens from elsewhere than the player's eyes:
+/// a keypad, a cap being tried on. Life-size it would be small and far, so it is flat in every view.
+static CLOSE_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_close_up(on: bool) {
+    if CLOSE_UP.swap(on, Relaxed) != on {
+        vr_log(&format!("vr: close-up={on}"));
+    }
+}
+pub fn life_size_cutscene() -> bool {
+    super::in_cutscene() && cutscene_view() == 1 && !CLOSE_UP.load(Relaxed)
+}
+pub fn flat_cutscene() -> bool {
+    super::in_cutscene() && (cutscene_view() == 2 || CLOSE_UP.load(Relaxed))
+}
+/// How much taller than its shot a flat cutscene is drawn on a picture of `aspect`. The shots are
+/// framed for 16:9: a narrower picture of the same height would cut off their sides.
+fn open_matte(aspect: f32) -> f32 {
+    if flat_cutscene() && aspect.is_finite() { taller(aspect) } else { 1.0 }
+}
+fn taller(aspect: f32) -> f32 {
+    (16.0 / 9.0 / aspect.clamp(0.5, 4.0)).max(1.0)
+}
+/// The vertical view in degrees that has the sides of a 16:9 shot of `fov` degrees too.
+pub fn open_matte_fov(fov: f32, aspect: f32) -> f32 {
+    let by = open_matte(aspect);
+    if by == 1.0 || !(1.0..=120.0).contains(&fov) { fov } else { opened(fov, by) }
+}
+fn opened(fov: f32, by: f32) -> f32 {
+    (((fov * 0.5).to_radians().tan() * by).atan() * 2.0).to_degrees()
+}
+#[cfg(test)]
+mod matte {
+    #[test]
+    fn a_flat_shot_keeps_the_sides_of_its_film() {
+        let aspect = 2688.0 / 2496.0;
+        let by = super::taller(aspect);
+        for fov in [12.0_f32, 27.0, 50.0] {
+            let wide = |fov: f32, aspect: f32| (fov * 0.5).to_radians().tan() * aspect;
+            assert!((wide(super::opened(fov, by), aspect) - wide(fov, 16.0 / 9.0)).abs() < 1e-5);
+        }
+        assert_eq!(super::taller(16.0 / 9.0), 1.0);
+        assert_eq!(super::taller(21.0 / 9.0), 1.0);
+    }
+}
 pub fn phone_in_left_hand() -> bool {
     one_job_per_hand() && phone_hand() == 0
 }

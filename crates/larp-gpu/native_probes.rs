@@ -1,3 +1,5 @@
+/// The first of [`PROBES`] that traces reflections.
+const REFLECTIONS: usize = 12;
 // Source program, ray sites, DXIL digest of the release package and local SDK build.
 // Restrict the offset to known bundled GI programs. Never patch mod shaders.
 const PROBES: &[(&str, usize, u128, u128)] = &[
@@ -13,6 +15,13 @@ const PROBES: &[(&str, usize, u128, u128)] = &[
     ("d5f6125b52723fc9", 5, 0xd9b1ed4b221a0d454fa544748b9f82f7, 0xd8d129e2098ba95f7a86288c913fc661),
     ("f22a76fcb967ee59", 5, 0xe769f3a4718b20b028a4b36bb972a980, 0xcb2f5bd36bbb560fba9a03eb3f435c43),
     ("f76abe011ea678b3", 3, 0x7a28422526512970fa66a6c7d39afa25, 0xaf8fe42bc2fa7d4d99c03482c68779d5),
+    // From here on what mirrors and reflections hit (`REFLECTIONS`).
+    ("08e50a381bf0a55d", 3, 0x4ca3fa20f7a3c549441c35303431eb14, 0x4ca3fa20f7a3c549441c35303431eb14),
+    ("0fa0a1fcb90a8d21", 3, 0xb8595427122711b460ec2b62fe1d11b1, 0xb8595427122711b460ec2b62fe1d11b1),
+    ("381ef16494cc782d", 7, 0x61e060beb0f923f3c4b4c32014b548af, 0x61e060beb0f923f3c4b4c32014b548af),
+    ("41d9434155880e8a", 3, 0xfd87cb5587a85dd5f86579203a7890de, 0xfd87cb5587a85dd5f86579203a7890de),
+    ("6d7fe7745ab9c6d8", 7, 0xbbb1ea9175f7f6ffba1daf6d6bdbc83f, 0xbbb1ea9175f7f6ffba1daf6d6bdbc83f),
+    ("8e5d070d8d4793ea", 7, 0x30b6e186140153509ed289883e502830, 0x30b6e186140153509ed289883e502830),
 ];
 
 // Native Stereo local-light shadow tracers for the bundled shaders.

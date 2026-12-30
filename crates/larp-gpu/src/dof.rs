@@ -61,6 +61,9 @@ pub enum Role {
     SkipComposite,
     /// The temporal resolve of a frame with the effect: not a pass of it.
     AwareResolve,
+    /// Not of this effect: the blur towards the edges of the view in the title's films, laid over
+    /// the picture by a mask.
+    EdgeBlur,
 }
 
 /// A program of the effect: the first 16 digits of its container's hash
@@ -140,6 +143,14 @@ pub const PROGRAMS: &[Program] = &[
     p("b8f550455b003db7", "PS_MainBlur_63780026", Role::Blur),
     p("fc1d3a0b71275bae", "PS_Composite_1c84c9be", Role::Composite),
     p("456f02b52910aabc", "PS_CompositeIndirectDrawBlend_b2bfd10d", Role::Composite),
+    // (the pass before these, `PS_GaussianAberrativePrePassWithVignette`, hands on the picture and
+    // is replaced instead: `shader_replace::BUILT_IN`)
+    p("5510a9fd27ceb4b1", "PS_GaussianPyramidSynthesisWithVignette_297e5e00", Role::EdgeBlur),
+    p("3cc5f0b4115b5bbc", "PS_GaussianPyramidFastSynthesisWithVignette_297e5e00", Role::EdgeBlur),
+    p("3157921b1e07da2a", "PS_GaussianSeparableHorizontalWithVignette_3f8cc731", Role::EdgeBlur),
+    p("8c5d1f200e7040d9", "PS_GaussianSeparableVerticalWithVignette_3f8cc731", Role::EdgeBlur),
+    p("4dc6841e5b45691c", "PS_DirectionalWithVignette_dc766d7f", Role::EdgeBlur),
+    p("f9b31c81189311d1", "PS_RadialWithVignette_dc766d7f", Role::EdgeBlur),
 ];
 
 /// The effect's program with this hash (16 lower-case hex digits), if it

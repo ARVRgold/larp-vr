@@ -402,6 +402,12 @@ pub(crate) fn on_two_wheels() -> bool {
     ON_TWO_WHEELS.load(Ordering::Relaxed)
 }
 
+/// The vehicle [`seat`] last found the player in; 0 for none.
+static VEHICLE: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn vehicle() -> Option<usize> {
+    usize::try_from(VEHICLE.load(Ordering::Relaxed)).ok().filter(|v| *v != 0)
+}
+
 /// Where the local player sits (`None` on foot, out of play, or unhooked).
 pub fn seat() -> Seat {
     static LAST: AtomicU8 = AtomicU8::new(0);
@@ -417,7 +423,9 @@ pub fn seat() -> Seat {
                 (Seat::None, None, false)
             } else {
                 let handle = ((player + 0x9c) as *const u32).read_unaligned();
-                match vehicle_ped_is_in(base, player, handle) {
+                let vehicle = vehicle_ped_is_in(base, player, handle);
+                VEHICLE.store(vehicle.unwrap_or(0), Ordering::Relaxed);
+                match vehicle {
                     None => (Seat::None, None, false),
                     Some(veh) if is_driver_of(base, veh, player) => {
                         let vt = vehicle_model_type(veh);

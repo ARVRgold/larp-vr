@@ -152,9 +152,7 @@ fn keys() -> Vec<(&'static str, Vec<Key>)> {
         ]);
     }
     let mut weapons = Vec::new();
-    if vr::holsters() != 0 {
-        weapons.push(key("Right grip at your hip", "Draw, put away", pad::RIGHT_GRIP, "Reach to your right hip or behind your right shoulder. When the controller buzzes, squeeze the grip: it draws your weapon, and there again it puts it away."));
-    }
+    weapons.extend(holster());
     weapons.extend([
         key("Left grip", "Draw, put away", pad::LEFT_GRIP, "A short squeeze draws your weapon or puts it away."),
         key("Hold left grip + right stick", "Weapon wheel", pad::LEFT_GRIP | pad::RIGHT_STICK, "Hold the left grip, choose with the right stick and let go. The right grip changes between weapons and items. B drops what you chose!"),
@@ -197,7 +195,7 @@ fn keys() -> Vec<(&'static str, Vec<Key>)> {
 
 /// The same with one job for each hand.
 fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
-    let foot = vec![
+    let mut foot = vec![
         key("Left stick", "Walk", pad::LEFT_STICK, "Walks the way you push it, seen from where you look."),
         key("Right stick", "Turn", pad::RIGHT_STICK, "Turns you to the left and right. You can also just turn yourself."),
         key("Left stick click", "Run", pad::LEFT_CLICK, "Press the left stick in while you walk to run. In the water it swims faster."),
@@ -210,6 +208,9 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         key("Left grip", "Scan, throw, dive", pad::LEFT_GRIP, "A short squeeze, without the stick. The game shows it when it has something for it. In the water it dives."),
         key("Both sticks clicked", "Focus", pad::LEFT_CLICK | pad::RIGHT_CLICK, "Press both sticks in together."),
     ];
+    if vr::hand_grab() != 0 {
+        foot.insert(9, key("Either grip at a loose thing", "Pick up, throw", BOTH, "Reach for a cone, a bottle, a box. When the controller buzzes, squeeze that grip and keep it held. Let go to put it down, or swing and let go to throw it."));
+    }
     let mut phone = if phone_on_b() {
         vec![
             key("B", "Phone", pad::B, "On foot with empty hands: tap B. The phone comes out in your right hand."),
@@ -236,16 +237,14 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         key("Left grip + left stick left", "Radio, vehicle", LEFT_HAND, "On foot the radio. In a vehicle a tap is the turn signal; keep it pushed for the vehicle's menu."),
     ]);
     let mut weapons = Vec::new();
-    if vr::holsters() != 0 {
-        weapons.push(key("Right grip at your hip", "Draw, put away", pad::RIGHT_GRIP, "Reach to your right hip or behind your right shoulder. When the controller buzzes, squeeze the grip: it draws your weapon, and there again it puts it away."));
-    }
+    weapons.extend(holster());
     weapons.extend([
         key("Right grip", "Draw, put away, pick up", pad::RIGHT_GRIP, "A short squeeze draws your weapon, puts it away, or picks up what lies in front of you."),
         key("Hold right grip + right stick", "Weapon wheel", pad::RIGHT_GRIP | pad::RIGHT_STICK, "Hold the right grip, choose with the right stick and let go. The left grip changes between weapons and items. B drops what you chose!"),
         key("Hold left trigger", "Aim", pad::LEFT_TRIGGER, "Hold it and point your right hand. With binoculars it looks through them."),
         key("Right trigger", "Shoot", pad::RIGHT_TRIGGER, "Shoots at where the weapon points."),
         if vr::manual_reload() != 0 {
-            key("B", "Reload by hand", pad::B | pad::LEFT_TRIGGER, "Drops the magazine. The new one is at your belt: reach down with the left hand, hold its grip or trigger, and push it up into the weapon. If the weapon was empty, draw the slide.")
+            key("Left grip at your belt", "Reload by hand", pad::LEFT_GRIP | pad::B, "Takes a new magazine. Bring it to the weapon from below: it goes in by itself. If the weapon was empty, draw the slide back then. B drops a magazine that is not empty yet.")
         } else {
             key("X", "Reload", pad::X, "Reloads the weapon in your hand.")
         },
@@ -294,6 +293,15 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         ("Car, motorcycle and boat", wheel),
         ("Flying", air),
     ]
+}
+
+/// The places on the body.
+fn holster() -> Option<Key> {
+    match vr::holsters() {
+        0 => None,
+        1 => Some(key("Right grip at your hip", "Draw, put away", pad::RIGHT_GRIP, "Reach to your right hip or behind your right shoulder. When the controller buzzes, squeeze the grip: it draws your weapon, and there again it puts it away.")),
+        _ => Some(key("Right grip at your body", "Draw, put away", pad::RIGHT_GRIP, "Where it buzzes. Pistols are at your hips, long guns behind your shoulders, knives and grenades at your chest. Put one away at an empty place and it stays there.")),
+    }
 }
 
 fn two_hands() -> Key {
@@ -403,6 +411,8 @@ struct Now {
     armed: bool,
     wheel: bool,
     menu: bool,
+    /// A hand has a thing it picked up.
+    holds: bool,
 }
 
 impl Now {
@@ -417,6 +427,7 @@ impl Now {
             armed: vr::current_weapon() != 0,
             wheel: vr::radial_wheel_open(),
             menu,
+            holds: (0..2).any(crate::arm_ik::grab::holds),
         }
     }
 
@@ -530,7 +541,7 @@ fn steps() -> Vec<Step> {
             // Held first, and then let go.
             if by_hand {
                 after((Now::takes, "Left hand down to your belt, then hold its grip"),
-                    step("Left grip at your belt", "Takes a new magazine. Push it into the gun from below, then let go of the grip.", pad::LEFT_GRIP, 0, |n| !n.takes()))
+                    step("Left grip at your belt", "Takes a new magazine. Bring it to the gun from below, then let go of the grip.", pad::LEFT_GRIP, 0, |n| !n.takes()))
             } else {
                 after((Now::takes, "Left hand to your belt, then hold the left trigger"),
                     step("Left trigger at your belt", "Takes a new magazine. Push it into the gun from below, then let go of the trigger.", pad::LEFT_TRIGGER, 0, |n| !n.takes()))
@@ -545,14 +556,17 @@ fn steps() -> Vec<Step> {
         all.push(after(ARMED, step("X", "Reloads.", pad::X, 0, |n| n.armed && n.pad.x && !n.both())));
     }
     let (how, away) = if vr::holsters() != 0 {
-        (("Right grip at your hip", pad::RIGHT_GRIP), "Reach to your right hip. When it buzzes, squeeze: this puts the weapon away.")
+        (("Right grip at your hip", pad::RIGHT_GRIP), "Reach to your right hip. When it buzzes, squeeze: the weapon goes there.")
     } else if by_hand {
         (("Right grip", pad::RIGHT_GRIP), "A short squeeze puts the weapon away.")
     } else {
         (("Left grip", pad::LEFT_GRIP), "A short squeeze puts the weapon away.")
     };
+    all.push(after(ARMED, step(how.0, away, how.1, 300, |n| n.foot && !n.armed)));
+    if by_hand && vr::hand_grab() != 0 {
+        all.push(after(EMPTY, step("Either grip at a loose thing", "A cone, a bottle, a box: squeeze where it buzzes. Swing and let go to throw it.", BOTH, 0, |n| n.holds)));
+    }
     all.extend([
-        after(ARMED, step(how.0, away, how.1, 300, |n| n.foot && !n.armed)),
         after(FOOT, step(how.0, "The same again takes it out.", how.1, 300, |n| n.armed)),
         after(FOOT, step("Y", "Stand next to a car and press it to get in.", pad::Y, 0, |n| n.play && !n.foot)),
         after(SEATED, step("Right trigger", "Drives. The left stick steers.", pad::RIGHT_TRIGGER | pad::LEFT_STICK, 1200, |n| !n.foot && n.pad.right_trigger > 0.3)),
@@ -718,7 +732,7 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
             lesson.new = None;
             vr::set_controls_learned(1);
             vr::save_settings();
-        } else if !n.play || !n.pad.active {
+        } else if !n.play || !n.pad.active || vr::in_cutscene() {
             lesson.new = None;
         } else {
             let since = now.saturating_duration_since(*lesson.new.get_or_insert(now));
@@ -758,12 +772,13 @@ mod tests {
         for way in 0..6 * 3 * 2 * 2 * 2 * 2 * 4 * 2 {
             vr::set_dpad_mod_mode(way % 6);
             vr::set_phone_controls(way / 6 % 3);
-            vr::set_holsters(way / 18 % 2);
+            vr::set_holsters(way / 18 % 2 * (1 + way / 72 % 2));
             vr::set_manual_reload(way / 36 % 2);
             vr::set_two_hand_grab(way / 72 % 2);
             vr::set_button_layout(way / 144 % 2);
             vr::set_hand_steering(way / 288 % 4 * 50);
             vr::set_phone_hand(way / 1152);
+            vr::set_hand_grab(way / 4 % 2);
             check();
         }
     }
@@ -845,7 +860,7 @@ mod tests {
             assert_eq!(on("Hold with both hands"), [if vr::two_hand_grab() == 0 { "Left trigger at the weapon" } else { "Left hand at the weapon" }]);
             assert_eq!((on("Walk").len(), on("Talk to people").len(), on("Take cover").len(), on("Recenter the view").len()), (1, 1, 1, 1));
             let reload = on(if vr::manual_reload() != 0 { "Reload by hand" } else { "Reload" });
-            assert_eq!(reload, [if vr::manual_reload() == 0 { "X" } else if by_hand { "B" } else { "Right stick click" }]);
+            assert_eq!(reload, [if vr::manual_reload() == 0 { "X" } else if by_hand { "Left grip at your belt" } else { "Right stick click" }]);
             // No button of one layout in what is told about the other.
             let steps = steps();
             for on in keys.iter().map(|k| k.on).chain(steps.iter().map(|s| s.on)) {

@@ -20,6 +20,12 @@ pub mod gunplay;
 mod body;
 #[path = "facing.rs"]
 mod facing;
+#[path = "grab.rs"]
+pub mod grab;
+#[path = "arsenal.rs"]
+pub mod arsenal;
+#[path = "mirrors.rs"]
+pub mod mirrors;
 use facing::{Facing, Follow};
 
 type Matrix = [[f32; 4]; 4];
@@ -202,6 +208,19 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         posture,
         when: Instant::now(),
     })
+}
+/// How far the title's camera at `cam` is from everywhere the player's eyes can be (m).
+pub fn off_the_eyes(cam: [f32; 4]) -> Option<f32> {
+    let base = Some(BASE.load(Acquire)).filter(|&b| b != 0)?;
+    let player = read::<usize>(base.checked_add(PLAYER_SLOT)?).filter(|&p| p >= 65536)?;
+    let body = read::<Matrix>(player.checked_add(0x40)?)?;
+    let at = basis(body)?.map(|a| dot(a, sub(world(cam), world(body[3]))));
+    Some(beyond(at)).filter(|d| d.is_finite())
+}
+/// From the body's middle: to the right, ahead, up. Bent forward the eyes are half a metre ahead.
+fn beyond(at: V) -> f32 {
+    const ROOM: [[f32; 2]; 3] = [[-0.25, 0.25], [-0.20, 0.60], [-0.50, 0.95]];
+    length(std::array::from_fn(|i| at[i] - at[i].clamp(ROOM[i][0], ROOM[i][1])))
 }
 pub fn camera(cam: Matrix, moved: V) {
     let base = BASE.load(Acquire);
@@ -1464,7 +1483,8 @@ pub struct Restore {
 }
 impl Drop for Restore {
     fn drop(&mut self) {
-        for &(addr, value) in &self.entries {
+        // The last one written first: two of them can be one place.
+        for &(addr, value) in self.entries.iter().rev() {
             // SAFETY: same title call, same leased buffer, no retained pointer.
             unsafe {
                 addr.write_unaligned(value);
@@ -1733,11 +1753,19 @@ fn primary(instance: usize, out: usize) -> bool {
     instance != 0 && matches!(out.checked_sub(instance), Some(0x268 | 0x2a8))
 }
 
+
 /// # Safety
 /// Called only for a live title palette build. The returned guard must remain
 /// on this thread until that build completes, then be dropped immediately.
 pub unsafe fn before(s: usize, out: usize) -> Option<Restore> {
-    if !vr::larp_arms() || s < 65536 {
+    if s < 65536 {
+        return None;
+    }
+    // SAFETY: the same callback.
+    if let Some(turned) = unsafe { mirrors::before(s) } {
+        return Some(turned);
+    }
+    if !vr::larp_arms() {
         return None;
     }
     gunplay::show(s, 4);
@@ -3801,6 +3829,13 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 w.motion = w.motion.moved_to(t);
             }
         }
+    }
+    if let Some(new) = grab::placed(entity, player, &wrists, &frame, rows) {
+        // SAFETY: the title's own output matrix, checked for null above.
+        unsafe {
+            out.write_unaligned(new);
+        }
+        return;
     }
     if let Some(posed) = posed_wrists.filter(|_| attached_to(record, player)) {
         let watch = watch.filter(|w| w.bones.contains(&bone));

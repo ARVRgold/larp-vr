@@ -307,6 +307,72 @@ mod third_person_tests {
 
 mod stereo_eye;
 
+/// Where the title's camera stands on foot in first person.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shot {
+    /// At the player's eyes.
+    Eyes,
+    /// Elsewhere: the view goes where the title looks, and the arms are the title's.
+    Away,
+    /// Elsewhere with a narrow lens: shown flat.
+    CloseUp,
+}
+
+/// Something in the hands is being looked through, or was a moment ago: the lens takes its time to
+/// come back.
+fn looks_through() -> bool {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if larp_gpu::vr::ads_held() || crate::arm_ik::phone_out() {
+        *last = Some(std::time::Instant::now());
+    }
+    last.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(600))
+}
+
+/// `LARP_VR_SHOTS=0`: every camera counts as the player's eyes.
+fn shot(frame: *const [[f32; 4]; 4], scope: bool) -> Shot {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static WAS: Mutex<Shot> = Mutex::new(Shot::Eyes);
+    if !*ON.get_or_init(|| std::env::var("LARP_VR_SHOTS").as_deref() != Ok("0")) {
+        return Shot::Eyes;
+    }
+    // SAFETY: the title's own camera, its lens at +0x50.
+    let (at, lens) = unsafe { ((*frame)[3], (frame as *const u8).add(0x50).cast::<f32>().read_unaligned()) };
+    let mut was = WAS.lock().unwrap_or_else(|e| e.into_inner());
+    let now = crate::arm_ik::off_the_eyes(at).map_or(Shot::Eyes, |off| next_shot(*was, off, lens, scope));
+    if now != *was {
+        larp_gpu::vr::log_msg(&format!("vr: title's camera {:?} -> {now:?} off={:.2?} lens={lens:.1}", *was, crate::arm_ik::off_the_eyes(at)));
+        *was = now;
+    }
+    now
+}
+
+/// `off`: how far from the player's eyes. `scope`: something in the hands is being looked through.
+fn next_shot(was: Shot, off: f32, lens: f32, scope: bool) -> Shot {
+    let close = was == Shot::CloseUp;
+    if off > if close { 0.02 } else { 0.05 } && lens < if close { 34.0 } else { 30.0 } && (close || !scope) {
+        Shot::CloseUp
+    } else if off > if was == Shot::Eyes { 0.35 } else { 0.20 } {
+        Shot::Away
+    } else {
+        Shot::Eyes
+    }
+}
+
+#[test]
+fn a_camera_elsewhere_is_told_from_the_eyes_and_a_scope() {
+    use Shot::*;
+    let run = |steps: &[(f32, f32, bool)]| {
+        let mut was = Eyes;
+        steps.iter().map(|&(off, lens, scope)| { was = next_shot(was, off, lens, scope); was }).collect::<Vec<_>>()
+    };
+    // The keypad: a look from behind, then over the shoulder up close, and back.
+    assert_eq!(run(&[(0.0, 55.0, false), (1.4, 50.0, false), (0.12, 18.0, false), (0.04, 31.0, false), (0.0, 55.0, false)]), [Eyes, Away, CloseUp, CloseUp, Eyes]);
+    // Binoculars at the eyes, and a scope while lying down.
+    assert_eq!(run(&[(0.0, 12.0, true), (0.3, 12.0, true)]), [Eyes, Eyes]);
+    assert_eq!(run(&[(0.3, 55.0, false), (0.36, 55.0, false), (0.25, 55.0, false), (0.1, 55.0, false)]), [Eyes, Away, Away, Eyes]);
+}
+
 unsafe extern "C" fn propagate_cam_frame_hook(
     frame: *mut [[f32; 4]; 4],
     cam: *mut u8,
@@ -316,10 +382,15 @@ unsafe extern "C" fn propagate_cam_frame_hook(
     let orig: PropagateCamFrameFn = unsafe { std::mem::transmute(orig_addr) };
 
     let vivr_live = larp_gpu::vr::vivr::camera_live();
-    let in_cutscene = crate::vehicle::cinematic_for_view(vivr_live);
-    larp_gpu::vr::set_in_cutscene(in_cutscene);
     let radial = crate::mouselook::radial_wheel_active();
     let photo_mode = crate::mouselook::photo_mode_active();
+    let cinematic = crate::vehicle::cinematic_for_view(vivr_live);
+    let walks = !vivr_live && !cinematic && !photo_mode && !radial && !frame.is_null() && crate::firstperson::on()
+        && larp_gpu::vr::display_mode() == 0 && crate::vehicle::seat() == crate::vehicle::Seat::None;
+    let shot = if walks { shot(frame, looks_through()) } else { Shot::Eyes };
+    let in_cutscene = cinematic || shot == Shot::CloseUp;
+    larp_gpu::vr::set_close_up(shot == Shot::CloseUp);
+    larp_gpu::vr::set_in_cutscene(in_cutscene);
     larp_gpu::vr::set_radial_wheel_open(radial);
     larp_gpu::vr::set_photo_mode_open(photo_mode);
     // The scripted VIVR director can bypass look_pull entirely.
@@ -347,9 +418,11 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         if vr_fov >= 55.0 {
             let fov_ptr = unsafe { (frame as *mut u8).add(0x50).cast::<f32>() };
             let cur_fov = unsafe { fov_ptr.read_unaligned() };
-            aim_zoom = !cur_fov.is_finite() || cur_fov < 30.0;
+            // A close-up's narrow lens is no scope: life-size, the player stands where the camera does.
+            let least = if larp_gpu::vr::life_size_cutscene() { 1.0 } else { 30.0 };
+            aim_zoom = !cur_fov.is_finite() || cur_fov < least;
             // Override normal gameplay cameras (skip sniper/zoom scopes < 30 deg), allowing both widening and reduction.
-            if cur_fov.is_finite() && cur_fov >= 30.0 {
+            if cur_fov.is_finite() && cur_fov >= least {
                 unsafe { fov_ptr.write_unaligned(vr_fov) };
             }
         }
@@ -543,9 +616,17 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 // residual so the player's body & walking direction smoothly match where you look.
                 let gta_yaw = f[1][1].atan2(f[1][0]);
                 let gta_pitch = f[1][2].clamp(-1.0, 1.0).asin();
-                let look_locked = crate::mouselook::look_locked();
+                // Another camera of the title turns the view along with it, and where one begins
+                // or ends the player looks where the title does.
+                let away = shot == Shot::Away;
+                let look_locked = crate::mouselook::look_locked() || away;
                 let target_yaw = {
+                    static WAS_AWAY: AtomicBool = AtomicBool::new(false);
                     let mut guard = FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+                    if WAS_AWAY.swap(away, Ordering::Relaxed) != away {
+                        *guard = None;
+                        *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
                     let a = match *guard {
                         Some(mut prev)
                             if prev.recenter_gen == hd.recenter_gen
@@ -655,8 +736,11 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             }
         }
 
+        let vehicle = crate::vehicle::vehicle().filter(|_| in_vehicle && !is_third_person && !in_cutscene);
+        larp_gpu::vr::set_mirrors_together(vehicle.is_some());
+        crate::arm_ik::mirrors::look(vehicle, f[3], total_delta);
         // Use the center camera, before any per-eye shift.
-        if !larp_gpu::vr::synced_freeze_active() {
+        if !larp_gpu::vr::synced_freeze_active() && shot != Shot::Away {
             crate::arm_ik::camera(*f, total_delta);
         }
 
@@ -783,8 +867,26 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         larp_gpu::vr::set_move_yaw_offset(0.0);
         larp_gpu::vr::set_cam_residual(0.0, 0.0);
     }
+    if in_cutscene && !frame.is_null() && !(larp_gpu::vr::head_on_live() && !photo_mode) {
+        open_shot(unsafe { (frame as *mut u8).add(0x50).cast::<f32>() });
+    }
 
     unsafe { orig(frame, cam, vp) };
+}
+
+/// Draws a flat cutscene with the sides its shot has on a wide screen, see `vr::open_matte`.
+fn open_shot(fov: *mut f32) {
+    /// What was written last: a frame that comes again already has it.
+    static WROTE: AtomicU32 = AtomicU32::new(0);
+    let shot = unsafe { fov.read_unaligned() };
+    if shot.to_bits() == WROTE.load(Ordering::Relaxed) {
+        return;
+    }
+    let open = larp_gpu::vr::open_matte_fov(shot, larp_gpu::vr::scene_aspect());
+    if open != shot {
+        WROTE.store(open.to_bits(), Ordering::Relaxed);
+        unsafe { fov.write_unaligned(open) };
+    }
 }
 
 /// Installs the `CViewportGame::PropagateFromCamFrame` hook when `LARP_VR=1`.

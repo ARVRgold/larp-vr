@@ -13,15 +13,22 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Learn page:** what every button does, and a practice that shows one thing at a time while you play and goes on when you have done it.
 - **Laser pointer** on the menu, and both grips together stay out of the game while you open it.
 - **Quest button names** in the game's hints: LG and RG for the grips (*Buttons in the Game's Hints*).
-- *Phone:* **B Opens** takes the phone out with B, and the right stick moves on it. Off at first.
-- *D-pad button:* hold the right stick click and use the left stick. The thumbrest stays the default.
-- *Holsters:* draw the weapon at the hip or behind the shoulder with the right grip. Off at first.
+- **One job per hand:** the right hand has the weapons, the left hand the phone, the D-pad and the magazines. A short squeeze of the right grip draws or puts away, holding it opens the weapon wheel. The right stick click crouches, held it takes cover. *Classic* keeps the earlier buttons, with their own choices for the phone and the D-pad.
+- *Phone:* in the left hand, on the left grip and stick, or in the right hand, opened with B.
+- *Steering By Hand:* hold the left grip in a car, on a motorcycle or in a boat and move your hand. The stick steers as before.
+- *Holsters:* each weapon has its own place: pistols at the hips, long guns behind the shoulders, knives and grenades at the chest. Close the right grip there to draw one or put it away. *Last Weapon* has the right hip and shoulder only.
 
 **Hands and body**
+- **Reload by hand:** take a magazine at your belt and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses how much helps your hand, or none of it.
+- **Loose things** can be picked up, carried and thrown with either hand.
 - **Guns lie in the hand** the way the game's own animation holds them. *Gun Grip* brings back the earlier hold.
 - **Binoculars, knives and other tools** also sit as the game holds them.
 - **The wrist watch stays on the wrist**, with its dial and strap.
 - Hands meet the controllers for tall and short characters, the shirt stays in place when a hand comes near, elbows stay on their own side, clothes follow the body, and the player shows again after a scope or binoculars.
+
+**Cars and cutscenes**
+- **Mirrors follow your head** and show both eyes the road behind you (*Car Mirrors*). The game aims the one in the middle once, when you get in.
+- **Cutscenes** all round you and as large as life (*True Size*), or on a *Flat Screen*. The game's blur at the edges of its films is left out.
 
 **Picture and delay**, all off at first, Native Stereo only
 - *Parallel Drawing* uses more CPU cores for both eyes.
@@ -188,7 +195,7 @@ See the [upgrade instructions and VR guide](VR-README.md) before updating from v
 | Open / Close **VR Settings Menu** | `F10` | `View + Menu` (`Create + Options`) or `LB + RB + View` |
 | **Recenter** VR View | `F8` | `LB + RB + Y` (`L1 + R1 + Triangle`) |
 | Toggle **First / Third Person** | `F7` | `F10 → VR → Camera Perspective` |
-| Toggle **Performance Overlay** | `F9` | `F10 → VR → Performance Overlay` |
+| Toggle **Frame Rate Counter** | `F9` | `F10 → VR → Frame Rate Counter` |
 
 ### VR Controllers (Quest/Touch, Index, WMR, Vive)
 | VR Controller Input | Gamepad Mapping |

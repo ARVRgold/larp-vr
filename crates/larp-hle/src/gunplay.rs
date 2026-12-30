@@ -179,6 +179,10 @@ struct Reload {
     loaded: i32,
     /// Rounds the hand took from the belt together.
     carry: i32,
+    /// A magazine on the rest of its way home by itself: since when, and from where.
+    home: Option<(Instant, f32)>,
+    /// How far along the well's line the one in the hand was: a fast push jumps over its mouth.
+    came: Option<f32>,
     /// The clip of the step before.
     seen: i32,
     emptied: bool,
@@ -186,7 +190,7 @@ struct Reload {
 }
 impl Default for Reload {
     fn default() -> Self {
-        Self { mag: Mag::Seated, rack: false, on_slide: None, touched: false, was_trigger: false, was_button: false, out: false, open: 0.0, loaded: 0, carry: 1, seen: 0, emptied: false, when: None }
+        Self { mag: Mag::Seated, rack: false, on_slide: None, touched: false, was_trigger: false, was_button: false, out: false, open: 0.0, loaded: 0, carry: 1, home: None, came: None, seen: 0, emptied: false, when: None }
     }
 }
 
@@ -207,6 +211,8 @@ struct Input {
     whole: bool,
     /// A pump gun is pumped by hand after each shot.
     pumped: bool,
+    /// What the hand brings is drawn to its place, and goes home by itself.
+    guided: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -274,6 +280,29 @@ fn slid(m: &Mech, t: f32) -> f32 {
     if m.pistol { 0.050 * t } else { 0.0 }
 }
 
+/// How far in a guided load has to be to go home by itself, and how long that takes.
+const HOME: f32 = 0.6;
+const HOMEWARD: Duration = Duration::from_millis(70);
+
+/// A magazine close to its well turns to it and is drawn to its mouth: its pose, and how much of
+/// that is the well's.
+fn drawn_in(m: &Mech, q: Q, p: V) -> (Q, V, f32) {
+    let mouth = sub(m.seat, scale(m.up, m.travel));
+    let d = sub(p, mouth);
+    let near = ((0.15 - length(d)) / 0.08).clamp(0.0, 1.0);
+    let much = near * ((dot(qrot(q, m.up), m.up) - 0.2) / 0.4).clamp(0.0, 1.0);
+    let much = much * much * (3.0 - 2.0 * much);
+    let on = add(mouth, scale(m.up, dot(d, m.up).min(0.0)));
+    (partly(q, much), add(p, scale(sub(on, p), much)), much)
+}
+
+/// A turn, that much of its way to none.
+fn partly(q: Q, much: f32) -> Q {
+    let to = if q[3] < 0.0 { -much } else { much };
+    let k = 1.0 - much;
+    qnorm([q[0] * k, q[1] * k, q[2] * k, q[3] * k + to])
+}
+
 impl Reload {
     fn step(&mut self, m: &Mech, i: &Input) -> Output {
         if let Some(drum) = &m.drum {
@@ -299,8 +328,14 @@ impl Reload {
                 out.events.push(Event::Eject);
             }
         }
+        // For a new one an empty weapon lets the old one go by itself.
+        let spent = i.guided && self.mag == Mag::Seated && i.clip <= 0 && !self.rack;
         match self.mag {
-            Mag::Falling(..) | Mag::Out if pressed && i.at_belt && i.left.is_some() && i.total > i.clip.max(0) => {
+            Mag::Falling(..) | Mag::Out | Mag::Seated if pressed && i.at_belt && i.left.is_some() && i.total > i.clip.max(0) && (spent || self.mag != Mag::Seated) => {
+                if spent {
+                    self.touched = true;
+                    out.events.push(Event::Eject);
+                }
                 self.mag = Mag::Hand;
                 out.events.push(Event::Take);
             }
@@ -314,13 +349,24 @@ impl Reload {
             let upright = dot(qrot(q, m.up), m.up);
             let ahead = qrot(q, [1.0, 0.0, 0.0])[0];
             let railed = matches!(self.mag, Mag::Rail(_));
-            let fits = if railed {
-                aside < 0.10 && along > -m.travel - 0.07
-            } else {
-                aside < 0.04 && (-m.travel - 0.035..0.02).contains(&along) && upright > 0.77 && ahead > 0.3
+            let fits = match (railed, i.guided) {
+                (true, false) => aside < 0.10 && along > -m.travel - 0.07,
+                (true, true) => aside < 0.14 && along > -m.travel - 0.02,
+                (false, false) => aside < 0.04 && (-m.travel - 0.035..0.02).contains(&along) && upright > 0.77 && ahead > 0.3,
+                (false, true) => {
+                    let mouth = -m.travel * 0.35;
+                    let through = along < 0.06 && self.came.is_some_and(|came| came < mouth);
+                    aside < 0.07 && along > -m.travel - 0.005 && (along < mouth || through) && upright > 0.5 && ahead > 0.0
+                }
             };
+            self.came = Some(along);
+            let mut home = None;
             if !squeeze {
                 self.mag = match self.mag {
+                    Mag::Rail(t) if i.guided && t > 0.3 => {
+                        home = Some(t);
+                        Mag::Rail(t)
+                    }
                     Mag::Rail(t) => Mag::Falling(i.now, UNTURNED, sub(m.seat, scale(m.up, (1.0 - t) * m.travel))),
                     _ => Mag::Falling(i.now, q, p),
                 };
@@ -330,20 +376,25 @@ impl Reload {
                 }
                 let t = (1.0 + along / m.travel).clamp(0.0, 1.0);
                 self.mag = Mag::Rail(t);
-                if t >= 0.92 {
-                    self.mag = Mag::Seated;
-                    out.events.push(Event::Seat);
-                    if i.clip > 0 || m.slide.is_none() {
-                        out.events.push(Event::Fill);
-                    } else {
-                        self.rack = true;
-                    }
-                }
+                home = (t >= if i.guided { HOME } else { 0.92 }).then_some(t);
             } else {
                 self.mag = Mag::Hand;
             }
-        } else if matches!(self.mag, Mag::Hand | Mag::Rail(_)) {
-            self.mag = Mag::Out;
+            if let Some(t) = home {
+                self.mag = Mag::Seated;
+                self.home = i.guided.then_some((i.now, t));
+                out.events.push(Event::Seat);
+                if i.clip > 0 || m.slide.is_none() {
+                    out.events.push(Event::Fill);
+                } else {
+                    self.rack = true;
+                }
+            }
+        } else {
+            self.came = None;
+            if matches!(self.mag, Mag::Hand | Mag::Rail(_)) {
+                self.mag = Mag::Out;
+            }
         }
         // The slide waits at the back with an empty chamber. The hand can draw it at any time;
         // let go after most of its way it loads.
@@ -380,23 +431,41 @@ impl Reload {
             let back = (pull.now - pull.began) * m.slide_travel();
             out.left = Some((sub(pull.from, [back, 0.0, 0.0]), q));
         }
+        let (mut held, hand) = (None, conj(turn));
+        let mut on_rail = |t: f32| {
+            let p = sub(m.seat, scale(m.up, (1.0 - t) * m.travel));
+            held = Some((sub(sub(p, qrot(hand, off)), scale(m.up, slid(m, t))), hand));
+            Some((UNTURNED, p, 1.0))
+        };
+        if !matches!(self.mag, Mag::Seated) {
+            self.home = None;
+        }
         out.mag = match self.mag {
-            Mag::Seated => self.touched.then_some((UNTURNED, m.seat, 1.0)),
+            Mag::Seated => match self.home.map(|(at, t)| (i.now.saturating_duration_since(at).as_secs_f32() / HOMEWARD.as_secs_f32(), t)) {
+                // The hand goes with it.
+                Some((k, t)) if k < 1.0 => on_rail(t + (1.0 - t) * k),
+                _ => {
+                    self.home = None;
+                    self.touched.then_some((UNTURNED, m.seat, 1.0))
+                }
+            },
             Mag::Out => Some((UNTURNED, m.seat, 0.0)),
             Mag::Falling(at, q, p) => {
                 let t = i.now.saturating_duration_since(at).as_secs_f32();
                 Some((qmul(turn_about([0.0, 1.0, 0.0], t * 200.0), q), add(p, scale(i.down, 4.905 * t * t)), 1.0))
             }
-            Mag::Hand => carried.map(|(q, p)| (q, p, 1.0)),
-            Mag::Rail(t) => {
-                let p = sub(m.seat, scale(m.up, (1.0 - t) * m.travel));
-                let hand = conj(turn);
-                let hand_at = sub(sub(p, qrot(hand, off)), scale(m.up, slid(m, t)));
-                out.left = Some((hand_at, hand));
-                Some((UNTURNED, p, 1.0))
-            }
+            Mag::Hand => carried.map(|(q, p)| {
+                let (q, p, drawn) = if i.guided { drawn_in(m, q, p) } else { (q, p, 0.0) };
+                if drawn > 0.0 {
+                    let hand = qnorm(qmul(q, conj(turn)));
+                    held = Some((sub(p, qrot(hand, off)), hand));
+                }
+                (q, p, 1.0)
+            }),
+            Mag::Rail(t) => on_rail(t),
         };
-        out.busy = matches!(self.mag, Mag::Hand | Mag::Rail(_)) || self.on_slide.is_some();
+        out.left = held.or(out.left);
+        out.busy = matches!(self.mag, Mag::Hand | Mag::Rail(_)) || self.on_slide.is_some() || self.home.is_some();
         out
     }
 
@@ -477,7 +546,7 @@ impl Reload {
             let fits = if railed {
                 aside < 0.08 && along > -m.travel - 0.05
             } else {
-                aside < if together { 0.045 } else { 0.035 } && (-m.travel - 0.03..0.02).contains(&along) && dot(qrot(q, m.up), up) > 0.70
+                aside < match (together, i.guided) { (_, true) => 0.065, (true, _) => 0.045, _ => 0.035 } && (-m.travel - 0.03..0.02).contains(&along) && dot(qrot(q, m.up), up) > 0.70
             };
             if !squeeze || close {
                 self.mag = match self.mag {
@@ -490,7 +559,7 @@ impl Reload {
                 }
                 let t = (1.0 + along / m.travel).clamp(0.0, 1.0);
                 self.mag = Mag::Rail(t);
-                if t >= 0.92 {
+                if t >= if i.guided { HOME } else { 0.92 } {
                     self.loaded += self.carry;
                     self.mag = Mag::Out;
                     out.events.push(Event::Seat);
@@ -594,7 +663,7 @@ impl Reload {
             let fits = if railed {
                 aside < 0.09 && along > -m.travel - 0.05
             } else {
-                aside < 0.05 && (-m.travel - 0.03..0.03).contains(&along) && dot(qrot(q, m.up), m.up) > 0.4
+                aside < if i.guided { 0.075 } else { 0.05 } && (-m.travel - 0.03..0.03).contains(&along) && dot(qrot(q, m.up), m.up) > 0.4
             };
             if !squeeze {
                 self.mag = match self.mag {
@@ -607,7 +676,7 @@ impl Reload {
                 }
                 let t = (1.0 + along / m.travel).clamp(0.0, 1.0);
                 self.mag = Mag::Rail(t);
-                if t >= 0.90 {
+                if t >= if i.guided { HOME } else { 0.90 } {
                     self.rack |= i.clip == 0;
                     self.loaded += 1;
                     self.mag = Mag::Out;
@@ -1402,6 +1471,17 @@ pub(super) fn pumped() -> f32 {
     PUMPED.load(Acquire) as f32 * 1e-6
 }
 
+/// What the left and the right hand feel of it: how strong, and for how long (ms).
+fn felt(event: Event) -> [(f32, u64); 2] {
+    match event {
+        Event::Eject => [(0.0, 0), (0.45, 45)],
+        Event::Take | Event::Enter => [(0.40, 45), (0.0, 0)],
+        Event::Seat => [(0.90, 70), (0.55, 70)],
+        Event::Rack => [(0.70, 60), (0.55, 60)],
+        Event::Fill | Event::Hold => [(0.0, 0); 2],
+    }
+}
+
 /// One step per camera: reload, magazine in hand and finger poses. Returns whether the left
 /// hand is taken by the reload.
 pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Option<&Carried>, head: Option<V>, down: V) -> bool {
@@ -1447,6 +1527,7 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         holds: MEASURED.lock().unwrap_or_else(|e| e.into_inner()).map_or(USUAL_HOLDS, |(h, _)| h),
         whole: vr::revolver_reload() != 0,
         pumped: vr::shotgun_pump() != 0,
+        guided: vr::manual_reload() == 1,
     };
     let mut states = STATES.lock().unwrap_or_else(|e| e.into_inner());
     let i = states.iter().position(|(m, _)| *m == model).unwrap_or_else(|| {
@@ -1458,6 +1539,9 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     for &event in &out.events {
         vr::log_msg(&format!("vr: reload {event:?} model={model:08x} left={left:.3?}"));
         play(&ammo, event);
+        for (hand, (strength, ms)) in felt(event).into_iter().enumerate().filter(|(_, p)| p.1 != 0) {
+            vr::pulse(hand, strength, ms);
+        }
         match event {
             // A magazine leaves the round in the chamber; a cylinder is emptied.
             Event::Eject => set_clip(&ammo, if mech.drum.is_some() { 0 } else { ammo.clip.min(1) }),
@@ -1475,9 +1559,24 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     SHOWN_ON.store(skeleton, Release);
     drop(shown);
     PUMPED.store(if mech.tube { (out.slide * mech.slide_travel() * 1e6) as usize } else { 0 }, Release);
+    // Where the hand is let go of, it comes back to the controller's place within a moment.
+    static AWAY: Mutex<Option<(Instant, V, Q)>> = Mutex::new(None);
+    let mut away = AWAY.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((p, q)) = out.left {
-        targets[0] = Some(Target { wrist: add(origin, qrot(turn, p)), rotation: qnorm(qmul(turn, q)) });
+        let (wrist, rotation) = (add(origin, qrot(turn, p)), qnorm(qmul(turn, q)));
+        *away = targets[0].map(|t| (input.now, sub(wrist, t.wrist), qnorm(qmul(rotation, conj(t.rotation)))));
+        targets[0] = Some(Target { wrist, rotation });
+    } else if let (Some((at, by, turned)), Some(t)) = (*away, &mut targets[0]) {
+        let k = input.now.saturating_duration_since(at).as_secs_f32() / 0.16;
+        if k < 1.0 {
+            let k = k * k * (3.0 - 2.0 * k);
+            t.wrist = add(t.wrist, scale(by, 1.0 - k));
+            t.rotation = qnorm(qmul(partly(turned, k), t.rotation));
+        } else {
+            *away = None;
+        }
     }
+    drop(away);
     if out.busy {
         let hash = GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| g.hash);
         if let Some(s) = hash.and_then(spec) {
@@ -1848,7 +1947,7 @@ mod tests {
         Mech { seat: [-0.01, 0.0, -0.02], up: unit([0.29, 0.0, 0.957]).unwrap(), travel: 0.10, slide: Some([0.0, 0.0, 0.03]), pistol: true, drum: None, tube: false, pump: false }
     }
     fn input(now: Instant) -> Input {
-        Input { now, left: Some(([0.3, 0.3, -0.5], UNTURNED)), at_belt: false, trigger: 0.0, button: false, clip: 5, total: 40, max: 17, down: [0.0, 0.0, -1.0], holds: USUAL_HOLDS, whole: false, pumped: true }
+        Input { now, left: Some(([0.3, 0.3, -0.5], UNTURNED)), at_belt: false, trigger: 0.0, button: false, clip: 5, total: 40, max: 17, down: [0.0, 0.0, -1.0], holds: USUAL_HOLDS, whole: false, pumped: true, guided: false }
     }
     /// The wrist that holds a magazine upright `below` its seat and `aside` of it.
     fn wrist_for(m: &Mech, below: f32, aside: f32) -> (V, Q) {
@@ -1914,6 +2013,70 @@ mod tests {
             let o = s.step(&m, &Input { clip: 17, ..input(at(1160)) });
             assert!(!o.busy && o.slide == 0.0 && o.mag == Some((UNTURNED, m.seat, 1.0)));
         }
+    }
+
+    #[test]
+    fn a_guided_magazine_is_drawn_to_its_well_and_goes_home_by_itself() {
+        for m in [pistol(), Mech { pistol: false, travel: 0.15, ..pistol() }] {
+            let mut s = Reload::default();
+            let t0 = Instant::now();
+            let at = |ms: u64| t0 + Duration::from_millis(ms);
+            let held = |ms, left| Input { trigger: 1.0, clip: 0, guided: true, left: Some(left), ..input(at(ms)) };
+            // With rounds left the belt gives nothing until the button; empty, the old one goes by itself.
+            let belt = ([0.0, 0.3, -0.6], UNTURNED);
+            assert!(s.step(&m, &Input { at_belt: true, clip: 3, ..held(0, belt) }).events.is_empty());
+            s.step(&m, &Input { trigger: 0.0, ..held(10, belt) });
+            let o = s.step(&m, &Input { at_belt: true, ..held(20, belt) });
+            assert!(o.events == [Event::Eject, Event::Take] && o.left.is_none());
+            // From far away the hand is its own; closer it bends to the well without a jump.
+            let mut before: Option<(V, V)> = None;
+            let mut ms = 20;
+            for step in 0..75 {
+                ms += 10;
+                let below = m.travel + 0.20 - step as f32 * 0.003;
+                let raw = wrist_for(&m, below, 0.06);
+                let o = s.step(&m, &held(ms, raw));
+                let now = (o.mag.unwrap().1, o.left.map_or(raw.0, |l| l.0));
+                if step == 0 {
+                    assert!(o.left.is_none());
+                }
+                if let Some(b) = before {
+                    assert!(length(sub(now.0, b.0)) < 0.018 && length(sub(now.1, b.1)) < 0.018, "{step} {b:?} {now:?}");
+                }
+                before = Some(now);
+            }
+            assert!(matches!(s.mag, Mag::Rail(_)), "{:?}", s.mag);
+            // Past its middle it goes home, the hand with it, and that is all.
+            let o = s.step(&m, &held(1000, wrist_for(&m, m.travel * 0.35, 0.05)));
+            assert!(o.events == [Event::Seat] && s.rack && o.busy);
+            let o = s.step(&m, &held(1035, wrist_for(&m, m.travel * 0.35, 0.05)));
+            assert!(o.events.is_empty() && o.busy);
+            near(o.mag.unwrap().1, sub(m.seat, scale(m.up, m.travel * 0.175)), 0.003);
+            let o = s.step(&m, &held(1100, wrist_for(&m, m.travel * 0.35, 0.05)));
+            assert!(!o.busy && o.left.is_none() && o.mag == Some((UNTURNED, m.seat, 1.0)));
+            // Pushed in so fast that no image shows it in the mouth. From the side it stays out.
+            for (from, seats) in [(m.travel + 0.05, true), (m.travel * 0.2, false)] {
+                let mut s = Reload { mag: Mag::Hand, was_trigger: true, ..Reload::default() };
+                let aside = if seats { 0.02 } else { 0.12 };
+                s.step(&m, &held(1200, wrist_for(&m, from, aside)));
+                let o = s.step(&m, &held(1220, wrist_for(&m, m.travel * 0.1, 0.03)));
+                assert_eq!(o.events.contains(&Event::Seat), seats);
+            }
+            // Let go of in the well it goes home too, just inside it falls.
+            for (below, seated) in [(0.6, true), (0.9, false)] {
+                let mut s = Reload { mag: Mag::Rail(0.1), was_trigger: true, ..Reload::default() };
+                let left = wrist_for(&m, m.travel * below, 0.0);
+                s.step(&m, &held(2000, left));
+                let o = s.step(&m, &Input { trigger: 0.0, clip: 1, ..held(2010, left) });
+                assert_eq!(o.events == [Event::Seat, Event::Fill], seated);
+                assert_eq!(matches!(s.mag, Mag::Falling(..)), !seated);
+            }
+            // Beside the weapon, or upside down, it stays in the hand.
+            let mut s = Reload { mag: Mag::Hand, was_trigger: true, ..Reload::default() };
+            s.step(&m, &held(3000, wrist_for(&m, m.travel, 0.09)));
+            assert_eq!(s.mag, Mag::Hand);
+        }
+        near(qrot(partly(turn_about([0.0, 0.0, 1.0], 90.0), 0.5), [1.0, 0.0, 0.0]), unit([1.0, 1.0, 0.0]).unwrap(), 1e-4);
     }
 
     #[test]

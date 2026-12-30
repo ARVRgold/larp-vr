@@ -12,16 +12,20 @@ fn vr_history_shaders() {
     println!("cargo:rerun-if-changed=../../shaders/dxc.rs");
     println!("cargo:rerun-if-changed={reflection}");
     println!("cargo:rerun-if-changed={gi}");
+    let fringes = "src/vr/no_fringes.hlsl";
+    println!("cargo:rerun-if-changed={fringes}");
     let mask="src/vr/dual/decal/mask.hlsl";
     println!("cargo:rerun-if-changed={mask}");
     for (source, name, define) in [
         (gi, "stereo_gi.dxil", None),
         (mask, "native-mask.dxil", None),
+        (fringes, "no-fringes.dxil", None),
         (reflection, "reflection-p35-opaque.dxil", Some("REFLECTION_ALPHA=0")),
         (reflection, "reflection-p35-alpha.dxil", Some("REFLECTION_ALPHA=1")),
     ] {
         let mut command = std::process::Command::new(&compiler);
-        command.args(["-nologo", "-T", "cs_6_6", "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"]);
+        let profile = if source == fringes { "ps_6_6" } else { "cs_6_6" };
+        command.args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"]);
         if let Some(value) = define {
             command.args(["-D", value]);
         }
@@ -90,6 +94,7 @@ fn native_probe_shaders() {
     println!("cargo:rerun-if-changed={common_path}");
     let common = fs::read_to_string(common_path).unwrap();
     let gi = PROBES.iter().map(|&(id, count, _, _)| (id, count, false));
+    let mirrors = |id: &str| PROBES[REFLECTIONS..].iter().any(|p| p.0 == id);
     let local = LOCAL_SHADOWS.iter().map(|&(id, _)| (id, 1, true));
     let sun = SUN_SHADOWS.iter().map(|&(id, _, count)| (id, count, false));
     for (id, count, shadow) in gi.chain(local).chain(sun) {
@@ -105,7 +110,7 @@ fn native_probe_shaders() {
         let source = if directional { native_sun_source(&source, count) } else { source };
         let mut hlsl = String::new();
         let mut sites = 0;
-        let mut cb = false;
+        let (mut cb, mut declared) = (false, false);
         for line in source.lines() {
             if line.trim_start().starts_with("cbuffer ") && line.contains("register(b0, space0)") {
                 cb = true;
@@ -120,6 +125,9 @@ fn native_probe_shaders() {
                 } else if shadow {
                     hlsl.push_str(&format!("if (any(nativeProbeOffset != 0.0f)) {{ {ray}.Origin += nativeProbeOffset; }}\n"));
                 } else {
+                    if mirrors(id) {
+                        hlsl.push_str(&format!("nativeMirror({ray});\n"));
+                    }
                     hlsl.push_str(&format!("{ray}.Origin += nativeProbeOffset;\n"));
                 }
                 sites += 1;
@@ -127,8 +135,21 @@ fn native_probe_shaders() {
             hlsl.push_str(line);
             hlsl.push('\n');
             if cb && line.trim() == "{" {
-                hlsl.push_str("    float3 nativeProbeOffset : packoffset(c5);\n");
+                // The views' heap places take c5 in the tracers of reflections.
+                if mirrors(id) {
+                    hlsl.push_str("    float3 nativeProbeOffset : packoffset(c6);\n");
+                    hlsl.push_str("    float nativeMirrorsTogether : packoffset(c6.w);\n");
+                } else {
+                    hlsl.push_str("    float3 nativeProbeOffset : packoffset(c5);\n");
+                }
                 cb = false;
+                declared = true;
+            }
+            if declared && line.trim() == "};" {
+                declared = false;
+                if mirrors(id) {
+                    hlsl.push_str(NATIVE_MIRROR);
+                }
             }
         }
         assert_eq!(sites, count, "{id}");
@@ -143,6 +164,43 @@ fn native_probe_shaders() {
     }
     fs::write(out.join("probe_variants.rs"), variants + "]").unwrap();
 }
+
+// What a mirror near the eyes shows. The mirrors of a vehicle are hardly wider than the two eyes
+// are apart: each eye sees another part of the road, or the inside of the vehicle. So the ray's
+// direction, the view's turned back at the surface, is taken from nearer the middle of the eyes.
+// The place on the mirror stays. A second trace of the same ray, from where the first gave up,
+// goes on in the same direction.
+const NATIVE_MIRROR: &str = "
+static float3 nativeMirrorAt;
+static float3 nativeMirrorWas;
+static float3 nativeMirrorNow;
+static bool nativeMirrorSet = false;
+void nativeMirror(inout RayDesc ray)
+{
+    if (nativeMirrorsTogether == 0.0f) { return; }
+    if (!nativeMirrorSet || any(abs(ray.Direction - nativeMirrorWas) > 1e-6f))
+    {
+        nativeMirrorSet = true;
+        nativeMirrorAt = ray.Origin;
+        nativeMirrorWas = ray.Direction;
+        nativeMirrorNow = ray.Direction;
+        float away = length(ray.Origin);
+        float3 seen = ray.Origin / max(away, 1e-4f);
+        float3 normal = ray.Direction - seen;
+        float bent = dot(normal, normal);
+        float3 other = ray.Origin + nativeProbeOffset * (nativeMirrorsTogether * saturate((2.6f - away) / 0.8f));
+        if (bent > 1e-6f && dot(other, other) > 1e-4f)
+        {
+            normal *= rsqrt(bent);
+            other = normalize(other);
+            float into = dot(other, normal);
+            if (into < 0.0f) { nativeMirrorNow = other - 2.0f * into * normal; }
+        }
+    }
+    ray.Origin += (nativeMirrorNow - nativeMirrorWas) * dot(ray.Origin - nativeMirrorAt, nativeMirrorWas);
+    ray.Direction = nativeMirrorNow;
+}
+";
 
 // Rebase only the ray query, including the alpha test's world-space hit.
 // Keep the original camera-relative scalars for reprojection after the query.

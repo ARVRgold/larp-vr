@@ -68,6 +68,8 @@ pub(crate) struct Shader {
     pub(crate) hash: String,
     /// Builds or consumes data in the title's culling chain.
     cull: bool,
+    /// Its part in the title's blurs, asked at every draw.
+    blur: Option<crate::dof::Role>,
     container: Vec<u8>,
     /// Cached [`Shader::is_builder_spilled`] result (#1700).
     builder_spilled: OnceLock<bool>,
@@ -177,9 +179,11 @@ fn shared_shader(stage: &'static str, full: blake3::Hash, bytes: Cow<'_, [u8]>) 
         Entry::Vacant(entry) => {
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            let hash = full.to_hex()[..16].to_owned();
             let shader = Arc::new(Shader {
                 stage,
-                hash: full.to_hex()[..16].to_owned(),
+                blur: crate::dof::program(&hash).map(|p| p.role),
+                hash,
                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, &bytes),
                 container: bytes.into_owned(),
                 builder_spilled: OnceLock::new(),
@@ -682,6 +686,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         // (not a program's hash: nothing is found by it)
         hash: format!("{}-quad-mask", first.hash),
         cull: false,
+        blur: None,
         container: Vec::new(),
         builder_spilled: OnceLock::new(),
         translated,
@@ -1072,11 +1077,13 @@ pub(crate) fn is_skipped(this: This) -> bool {
     if crate::vr::active() {
         // Disable near-field & distant Depth of Field blur + pixel composite in VR so
         // stereo views stay razor-sharp without single-eye DoF halo/blur artifacts.
-        if shaders.iter().any(|s| {
-            crate::dof::program(&s.hash).is_some_and(|p| {
-                matches!(p.role, crate::dof::Role::Blur)
-                    || (p.stage == "pixel" && matches!(p.role, crate::dof::Role::Composite))
-            })
+        // The films' blur towards the edges of the view only looks right from one place too.
+        if shaders.iter().any(|s| match s.blur {
+            None => false,
+            Some(crate::dof::Role::Blur) => true,
+            Some(crate::dof::Role::Composite) => s.stage == "pixel",
+            Some(crate::dof::Role::EdgeBlur) => crate::vr::film_blur() == 0,
+            Some(_) => false,
         }) {
             return true;
         }
@@ -1727,7 +1734,7 @@ mod shed_tests {
         let _ = translated.set(normal);
         let quad_lock = OnceLock::new();
         let _ = quad_lock.set(quad);
-        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock }
+        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, blur: None, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock }
     }
     fn rebalance(t: &Translated) {
         if let Some(bytes) = t.dxil.lock().unwrap().take() {

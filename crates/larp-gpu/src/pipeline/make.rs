@@ -4430,7 +4430,7 @@ mod tests {
         Arc::new(Shader {
             stage,
             hash: hash.to_owned(),
-            cull: false,
+            cull: false, blur: None,
             container: Vec::new(),
             builder_spilled: OnceLock::new(),
             compile_started: Default::default(),

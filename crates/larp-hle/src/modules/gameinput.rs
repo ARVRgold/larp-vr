@@ -3113,8 +3113,16 @@ mod host {
         }
         let keys: [bool; 4] = std::array::from_fn(|k| pressed[k] && !taken[k]);
         drop(taken);
-        let at_holster = larp_gpu::vr::holsters() != 0 && larp_gpu::vr::holster_reached() && place == Place::Foot && !phone;
-        let (right, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(held[1], at_holster, now);
+        // A thing carried past a place on the body stays in the hand.
+        let holds = crate::arm_ik::grab::holds(1);
+        let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !phone && !holds);
+        // Seen only in first person.
+        let armed = if place == Place::Foot { larp_gpu::vr::current_weapon() != 0 } else { !crate::firstperson::on() || crate::arm_ik::weapon_out_in_vehicle() };
+        // A hand with nothing else to do takes what lies in its reach.
+        let phone_side = usize::from(!larp_gpu::vr::phone_in_left_hand());
+        let empty = |side: usize| place == Place::Foot && !(phone && phone_side == side) && !larp_gpu::vr::radial_wheel_open();
+        let held = crate::arm_ik::grab::claim(held, [empty(0) && !crate::arm_ik::gunplay::left_hand_busy(), empty(1) && !armed && at_holster.is_none()]);
+        let (right, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(held[1], at_holster, now, crate::arm_ik::arsenal::ask);
         // The title turns an aircraft with both sticks and both grips.
         let air_pad = place == Place::Air && larp_gpu::vr::other_dpad_mod(vr);
         let input = Held {
@@ -3123,8 +3131,8 @@ mod host {
             wheel: larp_gpu::vr::radial_wheel_open(),
             steers: larp_gpu::vr::hand_steering() != 0,
             magazine: larp_gpu::vr::current_weapon() != 0 && larp_gpu::vr::manual_reload() != 0 && place == Place::Foot,
-            // Seen only in first person.
-            armed: if place == Place::Foot { larp_gpu::vr::current_weapon() != 0 } else { !crate::firstperson::on() || crate::arm_ik::weapon_out_in_vehicle() },
+            armed,
+            draws: !armed && place == Place::Foot && crate::arm_ik::arsenal::has_last() && !crate::arm_ik::grab::pickup_near(),
             phone_right: !larp_gpu::vr::phone_in_left_hand(),
             free: crate::native_actions::may_crouch(),
             grips: [held[0], right],
@@ -3136,8 +3144,11 @@ mod host {
             busy: crate::arm_ik::gunplay::left_hand_busy(),
             triggers: [trig_dz(vr.left_trigger), trig_dz(vr.right_trigger)],
         };
-        let Given { mut buttons, crouch, cover, aims, stick_taken, right_taken, right_trigger: gas } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
+        let Given { mut buttons, crouch, cover, draws, aims, stick_taken, right_taken, right_trigger: gas } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
         let looks_behind = vr.right_stick_click && !larp_gpu::vr::look_behind_off();
+        if draws {
+            crate::arm_ik::arsenal::ask_last();
+        }
         super::VR_ASKS.store(u32::from(crouch) | u32::from(cover) << 1 | u32::from(looks_behind) << 2 | u32::from(aims) << 3, Ordering::Relaxed);
         let car = crate::vehicle::seat() == Seat::Driver && !crate::vehicle::on_two_wheels();
         larp_gpu::vr::set_hand_steers(place == Place::Wheel && !(phone && larp_gpu::vr::phone_in_left_hand()), car);
@@ -3255,11 +3266,11 @@ mod host {
             buttons |= Y;
         }
         static HOLSTER: std::sync::Mutex<super::holster::Holster> = std::sync::Mutex::new(super::holster::Holster::new());
-        let at_holster = larp_gpu::vr::holsters() != 0 && larp_gpu::vr::holster_reached() && !phone_out && !both_grips && super::on_foot_in_world();
+        let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && !phone_out && !both_grips && super::on_foot_in_world());
         static GRIPS: std::sync::Mutex<super::grips::Grips> = std::sync::Mutex::new(super::grips::Grips::new());
         let now = std::time::Instant::now();
         let [left_grip, right_grip] = GRIPS.lock().unwrap_or_else(|e| e.into_inner()).step([vr.left_grip, vr.right_grip], vr.a || vr.x || vr.y || (vr.b && crate::settings::practising()), now);
-        let (right_grip, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(right_grip, at_holster, now);
+        let (right_grip, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(right_grip, at_holster, now, crate::arm_ik::arsenal::ask);
         if left_grip || vr.left_bumper || draw {
             buttons |= LEFT_SHOULDER;
         }

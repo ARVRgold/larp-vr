@@ -6967,6 +6967,10 @@ impl State {
                 };
                 let mut probe_offset = None;
                 for u in &t.host.user_data {
+                    if u.root == RootType::Other(crate::shader_replace::USER_NATIVE_MIRROR) {
+                        values[u.index as usize] = crate::vr::mirrors_together().to_bits();
+                        continue;
+                    }
                     if matches!(u.root, RootType::Other(crate::shader_replace::USER_NATIVE_PROBE
                         | crate::shader_replace::USER_NATIVE_SHADOW | larp_shader::emit::USER_TERRAIN_ORIGIN)) {
                         // Each supported program needs a single eye offset.

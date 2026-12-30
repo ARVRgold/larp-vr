@@ -76,12 +76,12 @@ fn group(row: VrRow) -> usize {
         | HybridFill | HybridReflect => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | WeaponSeat | WeaponCalibration | TwoHandGrab | VirtualStock | ManualReload
         | RevolverReload | WeaponRecoil | ShotgunPump | WeaponSync | WeaponFingers | BarrelShots | AimDot | MotionControls | AimEye
-        | VehicleHeadAim | Holsters | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
+        | VehicleHeadAim | Holsters | HandGrab | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
         ButtonLayout | HandSteering | PhoneHand | DpadMod | PhoneControls | PhoneSize | LaserMenu | HandMarkers => 3,
-        HudScale | HudFollow | AimHud3d | MenuScreen | EdgeFade => 4,
+        HudScale | HudFollow | AimHud3d | MenuScreen | CutsceneView | EdgeFade => 4,
         ConsoleProfile | AdaptiveLod | AdaptiveCrowd | RayTracing | RtPerEye | RtHistoryFix | RtReflHistory | HairSync | FoveatedDlss
-        | CheekyPeriphDlaa | DlssNr | DlssNrStyle | Vrs => 5,
+        | CheekyPeriphDlaa | DlssNr | DlssNrStyle | Vrs | CarMirrors => 5,
         TimeOfDay | ContentFilter | NoNudity | PerfOverlay | ThrottleMirror | PacingTrace | HybridDebug => 6,
     }
 }

@@ -848,7 +848,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "aim_vignette",
         page: Page::Picture,
         label: "Aim and speed vignette",
-        about: "Experimental, game build 1.0.2.1 only. Off: no dark vignette when aiming or moving fast; the exposure then stays as it is too.",
+        about: "Experimental. Off: aiming and speed do not darken the edges or change the brightness. In VR it is off unless you choose on.",
         target: Target::ScreenEffect(ScreenEffect::AimVignette),
         choices: SWITCH,
         when: When::Start("the title's code is patched for it once, before it runs"),

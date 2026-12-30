@@ -49,10 +49,10 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, weapon_seat, set_weapon_seat, holsters, set_holsters, laser_menu, set_laser_menu, controls_learned, set_controls_learned, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
+pub use comfort::{virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, laser_menu, set_laser_menu, controls_learned, set_controls_learned, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
 mod pd;
 mod holster;
-pub use holster::holster_reached;
+pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
 mod menu_pointer;
 pub use menu_pointer::menu_pointed;
 mod ofxr_osr;
@@ -241,6 +241,10 @@ static HUD_QUAD_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Latest 3D scene aspect ratio (`src_w / src_h * 10000`), used to auto-compensate
 /// gameplay `hud_scale` inside the 16:9 `3840x2160` UI plane.
 static SCENE_ASPECT_X10000: AtomicU32 = AtomicU32::new(17778);
+/// Width by height of the picture the title draws.
+pub fn scene_aspect() -> f32 {
+    SCENE_ASPECT_X10000.load(Ordering::Relaxed) as f32 * 1e-4
+}
 /// True while GTA VI's radial weapon/equipment/radio wheel (`HUD_QUICK_SELECT`) is open.
 static RADIAL_WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
 /// True while GTA VI is on a full-screen pause, map, or frontend menu (instant Frame-0
@@ -839,6 +843,9 @@ pub fn set_aim_eye(m: u32) {
 pub fn set_ads_held(on: bool) {
     ADS_HELD.store(on, Ordering::Relaxed);
 }
+pub fn ads_held() -> bool {
+    ADS_HELD.load(Ordering::Relaxed)
+}
 
 pub fn set_move_yaw_offset(rad: f32) {
     let urad = if rad.is_finite() {
@@ -1272,6 +1279,18 @@ pub fn set_vr_rumble(low: f32, high: f32, left_trigger: f32, right_trigger: f32)
     VR_RUMBLE_LAST_MS.store(elapsed_ms(), Ordering::Relaxed);
 }
 
+/// One short pulse in a hand (0 left, 1 right) besides the title's own: until when, and how strong.
+static PULSE: [(AtomicU64, AtomicU32); 2] = [const { (AtomicU64::new(0), AtomicU32::new(0)) }; 2];
+pub fn pulse(hand: usize, strength: f32, ms: u64) {
+    let (until, amp) = &PULSE[hand.min(1)];
+    amp.store(strength.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    until.store(elapsed_ms() + ms, Ordering::Release);
+}
+fn pulsing(hand: usize) -> f32 {
+    let (until, amp) = &PULSE[hand];
+    if elapsed_ms() < until.load(Ordering::Acquire) { f32::from_bits(amp.load(Ordering::Relaxed)) } else { 0.0 }
+}
+
 static VR_CONTROLLER: Mutex<VrControllerState> = Mutex::new(VrControllerState {
     active: false,
     left_x: 0.0,
@@ -1531,11 +1550,16 @@ pub fn save_settings() {
          held_larger = {}\n\
          weapon_seat = {}\n\
          holsters = {}\n\
+         holster_places = {}\n\
+         hand_grab = {}\n\
          laser_menu = {}\n\
          controls_learned = {}\n\
          phone_controls = {}\n\
          button_layout = {}\n\
          hand_steering = {}\n\
+         cutscene_view = {}\n\
+         film_blur = {}\n\
+         car_mirrors = {}\n\
          phone_hand = {}\n\
          phone_larger = {}\n\
          revolver_reload = {}\n\
@@ -1623,11 +1647,16 @@ pub fn save_settings() {
         held_larger(),
         weapon_seat(),
         holsters(),
+        holster::kept_text(),
+        hand_grab(),
         laser_menu(),
         controls_learned(),
         phone_controls(),
         button_layout(),
         hand_steering(),
+        cutscene_view(),
+        film_blur(),
+        car_mirrors(),
         phone_hand(),
         phone_larger(),
         revolver_reload(),
@@ -1772,11 +1801,16 @@ fn load_saved_settings() {
             "body_ik" => if let Ok(n) = val.parse::<u32>() { set_body_ik(n); loaded += 1; },
             "weapon_seat" => if let Ok(n) = val.parse::<u32>() { set_weapon_seat(n); loaded += 1; },
             "held_larger" => if let Ok(n) = val.parse::<u32>() { set_held_larger(n); loaded += 1; },
+            "hand_grab" => if let Ok(n) = val.parse::<u32>() { set_hand_grab(n); loaded += 1; },
             "holsters" => if let Ok(n) = val.parse::<u32>() { set_holsters(n); loaded += 1; },
+            "holster_places" => { holster::read_kept(val); loaded += 1; },
             "laser_menu" => if let Ok(n) = val.parse::<u32>() { set_laser_menu(n); loaded += 1; },
             "controls_learned" => if let Ok(n) = val.parse::<u32>() { set_controls_learned(n); loaded += 1; },
             "phone_controls" => if let Ok(n) = val.parse::<u32>() { set_phone_controls(n); loaded += 1; },
             "button_layout" => if let Ok(n) = val.parse::<u32>() { set_button_layout(n); loaded += 1; },
+            "cutscene_view" => if let Ok(n) = val.parse::<u32>() { set_cutscene_view(n); loaded += 1; },
+            "car_mirrors" => if let Ok(n) = val.parse::<u32>() { set_car_mirrors(n); loaded += 1; },
+            "film_blur" => if let Ok(n) = val.parse::<u32>() { set_film_blur(n); loaded += 1; },
             "hand_steering" => if let Ok(n) = val.parse::<u32>() { set_hand_steering(n); loaded += 1; },
             "phone_hand" => if let Ok(n) = val.parse::<u32>() { set_phone_hand(n); loaded += 1; },
             "phone_larger" => if let Ok(n) = val.parse::<u32>() { set_phone_larger(n); loaded += 1; },
@@ -2099,7 +2133,7 @@ impl FrameModes {
             };
             let th = ((vfov * 0.5).tan() * screen_scale).clamp(0.20, 2.5);
             (th * aspect, th)
-        } else if !head_on || in_cutscene() {
+        } else if !head_on || (in_cutscene() && !life_size_cutscene()) {
             // In-game title/pause menus & cutscenes: honor the user's chosen screen height
             // directly (F10 -> VR -> Menu & Cutscene Screen) without shrinking down to narrow
             // close-up cutscene lenses (e.g. 27 deg), even when 3D stereo stays active. When set to Follow (`menu_deg == 0`),
@@ -2110,6 +2144,8 @@ impl FrameModes {
             } else {
                 (vfov * 0.5).tan().clamp(0.40, 2.0)
             };
+            // An opened shot (`open_matte`) has its whole width on it, however narrow the picture is:
+            // at the film's own height it would be wider than a headset shows.
             (th * aspect, th)
         } else if fixed_tw > 0.1 {
             (fixed_tw, fixed_tw / aspect)
@@ -4308,6 +4344,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             r_amp = r_amp.max(reach.step(hand, head_q, now_ms));
             let hand = cs.left_pos_valid.then_some([cs.left_pos.x, cs.left_pos.y, cs.left_pos.z]);
             l_amp = l_amp.max(wheel.step(cs.active && cs.left_grip && !menu_open, hand, seat_q, now_ms));
+            if cs.active && !menu_open {
+                (l_amp, r_amp) = (l_amp.max(pulsing(0)), r_amp.max(pulsing(1)));
+            }
             xr.apply_haptics(l_amp, r_amp, now_ms);
         }
         let recentered = if level {
@@ -4610,6 +4649,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         let stereo_on = camera_recent
             && !panel_menu
             && !photo_open
+            && !flat_cutscene()
             && !overlay_open;
         let head_on = modes.display == 0 && stereo_on;
         if head_on != was_head_on && vivr::selected() {

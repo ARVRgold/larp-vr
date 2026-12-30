@@ -125,6 +125,9 @@ impl Opt {
                 let scale = larp_gpu::dlss::default_scale(crate::console::current());
                 format!("default ({})", self.number(f64::from(scale)))
             }
+            None if larp_gpu::vr::active() && matches!(self.def.target, Target::ScreenEffect(effect) if left_out_in_vr(effect)) => {
+                "default (off)".to_owned()
+            }
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
@@ -429,7 +432,7 @@ fn ours(target: Target, value: Option<f64>) {
         // Read once at first translation. Aim vignette and lens flare use
         // [`screen_effect_kept`].
         Target::ScreenEffect(effect) => {
-            let kept = value.is_none_or(|v| v >= 0.5);
+            let kept = effect_kept(effect, value);
             match effect {
                 ScreenEffect::DepthOfField => larp_gpu::shader_cache::ask_depth_of_field(kept),
                 ScreenEffect::Vignette => larp_gpu::shader_cache::ask_vignette(kept),
@@ -794,7 +797,16 @@ pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
         .iter()
         .find(|o| o.def.target == Target::ScreenEffect(effect))
         .and_then(Opt::written)
-        .is_none_or(|v| v >= 0.5)
+        .map_or_else(|| effect_kept(effect, None), |v| v >= 0.5)
+}
+
+/// Whether a screen effect stays with `value` chosen for it. In a headset a view that gets brighter
+/// with the speed glares: without a choice that one goes.
+fn effect_kept(effect: ScreenEffect, value: Option<f64>) -> bool {
+    value.map_or_else(|| !(larp_gpu::vr::active() && left_out_in_vr(effect)), |v| v >= 0.5)
+}
+fn left_out_in_vr(effect: ScreenEffect) -> bool {
+    effect == ScreenEffect::AimVignette
 }
 
 /// The title's settings manager is hooked: its apply always, its update's

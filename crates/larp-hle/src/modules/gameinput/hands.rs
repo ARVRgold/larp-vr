@@ -15,6 +15,9 @@ const UP_TAP: Duration = Duration::from_millis(170);
 const UP_HELD: Duration = Duration::from_millis(900);
 /// The right stick held in this long takes cover instead of crouching.
 const COVER: Duration = Duration::from_millis(400);
+/// On foot LB held longer than about 250 ms is the weapon wheel, which a normal squeeze often is: it
+/// only is LB after this, or when the right stick chooses already.
+const SQUEEZE: Duration = Duration::from_millis(150);
 /// At the wheel LB draws the weapon or puts it away when it is let go in less than 200 ms, and is
 /// the weapon wheel after that.
 const DRAWS: Duration = Duration::from_millis(190);
@@ -55,6 +58,8 @@ pub(super) struct Held {
     pub magazine: bool,
     /// A weapon is drawn, or in a vehicle whether one is cannot be told.
     pub armed: bool,
+    /// The hand is empty and the last weapon can be drawn without LB.
+    pub draws: bool,
     /// The left hand steers while its grip is held.
     pub steers: bool,
     /// The left hand has a magazine, or is taking one.
@@ -75,6 +80,8 @@ pub(super) struct Given {
     pub buttons: u32,
     pub crouch: bool,
     pub cover: bool,
+    /// Draws the last weapon.
+    pub draws: bool,
     /// Aims from a vehicle, without which the title does not shoot.
     pub aims: bool,
     /// The left stick is the D-pad now: sideways, and up and down.
@@ -148,6 +155,8 @@ fn pushed([x, y]: [f32; 2]) -> bool {
 pub(super) struct Hands {
     lb: Press,
     rb: Press,
+    /// The right grip closed on foot, and whether it is LB by now.
+    squeeze: Option<(Instant, bool)>,
     crouch: Press,
     cover: Press,
     map: Press,
@@ -174,7 +183,7 @@ pub(super) struct Hands {
 impl Hands {
     pub(super) const fn new() -> Self {
         const FREE: Press = Press(None);
-        Self { lb: FREE, rb: FREE, crouch: FREE, cover: FREE, map: FREE, lights: FREE, up: FREE, shift: None, direction: 0, pushed: None, stale: false, rests: false, phone: false, click: None, b: None, first: None, shots: None }
+        Self { lb: FREE, rb: FREE, squeeze: None, crouch: FREE, cover: FREE, map: FREE, lights: FREE, up: FREE, shift: None, direction: 0, pushed: None, stale: false, rests: false, phone: false, click: None, b: None, first: None, shots: None }
     }
 
     pub(super) fn step(&mut self, i: &Held, now: Instant) -> Given {
@@ -200,11 +209,13 @@ impl Hands {
         }
         let by_hand = matches!(i.place, Place::Foot | Place::Wheel | Place::Seat);
         let [left, right] = i.grips;
+        let weapon = self.squeeze(i, now, &mut out);
         let (mut lb, mut rb) = match i.place {
             Place::Menu | Place::Air => (left, right),
             // The left one is for the phone's stick.
             Place::Foot if i.phone => (false, right),
             _ if i.phone => (false, false),
+            Place::Foot => (weapon, left),
             // The hand that steers does not turn the weapon wheel's pages.
             _ => (right, left && !(i.place == Place::Wheel && i.steers)),
         };
@@ -257,6 +268,24 @@ impl Hands {
             (true, false) => 0,
         };
         out
+    }
+
+    /// The right grip on foot: whether it is LB, held for the weapon wheel. Let go before, it draws
+    /// the weapon or puts it away.
+    fn squeeze(&mut self, i: &Held, now: Instant, out: &mut Given) -> bool {
+        if i.place != Place::Foot || i.phone || i.wheel {
+            self.squeeze = i.grips[1].then_some((now, true));
+            return i.grips[1];
+        }
+        if !i.grips[1] {
+            if self.squeeze.take().is_some_and(|(_, lb)| !lb) {
+                if i.draws { out.draws = true } else { self.lb.tap(now) }
+            }
+            return false;
+        }
+        let (since, lb) = self.squeeze.get_or_insert((now, false));
+        *lb |= pushed(i.right_stick) || now.saturating_duration_since(*since) >= SQUEEZE;
+        *lb
     }
 
     /// The left stick on the phone, on which the title takes only the D-pad. With the grip it is
@@ -445,7 +474,7 @@ mod tests {
 
     const REST: Held = Held {
         place: Place::Foot, phone: false, wheel: false, magazine: false, grips: [false; 2], stick: [0.0; 2],
-        left_click: false, right_click: false, phone_right: false, free: true, right_stick: [0.0; 2], keys: [false; 4], armed: true, steers: true, busy: false, triggers: [0.0; 2],
+        left_click: false, right_click: false, phone_right: false, free: true, right_stick: [0.0; 2], keys: [false; 4], armed: true, draws: false, steers: true, busy: false, triggers: [0.0; 2],
     };
 
     /// Runs steps of (milliseconds, input) and gives what came out of each.
@@ -461,10 +490,18 @@ mod tests {
     #[test]
     fn the_right_grip_is_the_weapon_and_a_short_squeeze_is_long_enough() {
         let grip = Held { grips: [false, true], ..REST };
-        assert_eq!(buttons(&[(0, grip), (50, REST), (190, REST), (210, REST)]), [LEFT_SHOULDER, LEFT_SHOULDER, LEFT_SHOULDER, 0]);
+        assert_eq!(buttons(&[(0, grip), (50, REST), (240, REST), (260, REST)]), [0, LEFT_SHOULDER, LEFT_SHOULDER, 0]);
+        // Never long enough for the weapon wheel, unless it is held on.
+        assert_eq!(buttons(&[(0, grip), (160, grip), (300, REST), (370, REST)]), [0, LEFT_SHOULDER, LEFT_SHOULDER, 0]);
+        // The stick already chooses in it.
+        assert_eq!(buttons(&[(0, grip), (20, Held { right_stick: [1.0, 0.0], ..grip })]), [0, LEFT_SHOULDER]);
+        // An empty hand draws at once, without the button.
+        let empty = |right| Held { armed: false, draws: true, grips: [false, right], ..REST };
+        let out = run(&[(0, empty(true)), (100, empty(false)), (110, empty(false))]);
+        assert_eq!(out.iter().map(|g| (g.buttons, g.draws)).collect::<Vec<_>>(), [(0, false), (0, true), (0, false)]);
         // Held is the wheel, in which the other grip changes its page.
         let wheel = Held { wheel: true, grips: [true, true], ..REST };
-        assert_eq!(buttons(&[(0, grip), (900, grip), (1000, wheel)]), [LEFT_SHOULDER, LEFT_SHOULDER, LEFT_SHOULDER | RIGHT_SHOULDER]);
+        assert_eq!(buttons(&[(0, grip), (900, grip), (1000, wheel)]), [0, LEFT_SHOULDER, LEFT_SHOULDER | RIGHT_SHOULDER]);
         // The title's menus keep the tabs left and right.
         let menu = |grips| Held { place: Place::Menu, grips, ..REST };
         assert_eq!(buttons(&[(0, menu([true, false])), (300, menu([false, false])), (400, menu([false, true]))]), [LEFT_SHOULDER, 0, RIGHT_SHOULDER]);
