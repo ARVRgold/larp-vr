@@ -2205,7 +2205,9 @@ impl State {
         let combined = with_keys(pad, &typed);
         if larp_gpu::vr::active() {
             // Above a VR thumbstick's resting wobble, so a thumb on the stick never counts as a turn.
-            let rs_active = combined.right_x.abs() > 0.25 || combined.right_y.abs() > 0.25;
+            // Lower slightly while looking through a zoomed scope so fine stick nudges aren't resisted.
+            let rs_thresh = if larp_gpu::vr::zoom_fov_deg().is_some() { 0.12 } else { 0.25 };
+            let rs_active = combined.right_x.abs() > rs_thresh || combined.right_y.abs() > rs_thresh;
             let aiming = combined.left_trigger > 0.15 || combined.right_trigger > 0.15;
             larp_gpu::vr::set_gamepad_right_stick_active(rs_active);
             crate::mouselook::record_vr_turn(combined.right_x);

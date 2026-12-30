@@ -284,6 +284,7 @@ pub(crate) struct StereoResources {
     land_elems: u32,
     splat_allocated: bool,
     aim_live: bool,
+    scope_dof_live: bool,
     dummy_tex: ID3D12Resource,
     /// Persistent UAV eye textures (resting in `COPY_SOURCE`). Reused on repeated OpenXR frames
     /// when no new game frame arrived, skipping redundant 72/90Hz `CS_Splat` + `CS_Warp` dispatches!
@@ -328,7 +329,8 @@ impl StereoResources {
     ) -> Result<Self, String> {
         // Lazily allocate the full Depth-3D `dmap` (rw*rh*4 B) and `land` (~80-100 MB) buffers
         // only when Depth-3D `CS_Splat` actually runs. Alternate AER / Native Stereo / Synced
-        // never use `CS_Splat` and only need the 2-element `land[0..2]` aim-depth slot.
+        // never use `CS_Splat` and only need the 4-element header (`land[0..2]` aim-depth +
+        // `land[2..4]` scope autofocus depth/reserved).
         let dmap = create_default_resource(
             device,
             &D3D12_RESOURCE_DESC {
@@ -345,7 +347,7 @@ impl StereoResources {
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         )?;
 
-        let land_elems = 2u32; // aim depth and timestamp at land[0..2]
+        let land_elems = 4u32; // aim depth/timestamp at land[0..2] + scope autofocus depth/reserved at land[2..4]
         let land = create_default_resource(
             device,
             &D3D12_RESOURCE_DESC {
@@ -416,6 +418,7 @@ impl StereoResources {
             land_elems,
             splat_allocated: false,
             aim_live: false,
+            scope_dof_live: false,
             dummy_tex,
             cache_eyes,
             hud_stage: None,
@@ -445,7 +448,7 @@ impl StereoResources {
             },
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         )?;
-        let land_elems = 2u32 * self.eye_w * self.eye_h + 2;
+        let land_elems = 2u32 * self.eye_w * self.eye_h + 4;
         let land = create_default_resource(
             device,
             &D3D12_RESOURCE_DESC {
@@ -466,6 +469,8 @@ impl StereoResources {
         self.land = land;
         self.land_elems = land_elems;
         self.splat_allocated = true;
+        self.aim_live = false;
+        self.scope_dof_live = false;
         self.needs_clear = true;
         self.last_splat_key = None;
         Ok(())
@@ -687,6 +692,11 @@ impl StereoResources {
             }
             if aim && !self.aim_live { constants.hand_l[1] |= 8; }
             self.aim_live = aim;
+            let scope_dof = ((constants.asw_stale_eye >> 8) & 0xFF) != 0 && depth.is_some();
+            if scope_dof && !self.scope_dof_live {
+                constants.asw_stale_eye |= 1 << 16;
+            }
+            self.scope_dof_live = scope_dof;
             list.SetComputeRoot32BitConstants(0, CONSTANTS, std::ptr::from_ref(&constants).cast(), 0);
             list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu_base });
 
@@ -715,7 +725,7 @@ impl StereoResources {
                 ]);
             }
 
-            if aim {
+            if aim || scope_dof {
                 list.ResourceBarrier(&[uav_barrier()]);
                 list.SetPipelineState(&sh.pso_aim);
                 list.Dispatch(1, 1, 1);
