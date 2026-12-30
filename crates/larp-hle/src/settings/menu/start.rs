@@ -7,7 +7,7 @@ use larp_gpu::overlay::{self, Band, Icon, MenuHit, PADS_ROWS, Panel, Row, TILES_
 use super::{
     BACK, COLUMNS, CONFIRM, CONTROLS_PAGE, ControlRow, DOWN, EDIT_HINTS, HDR_FX_PAGE, LABEL_AT, LEARN_PAGE, LEFT, NEXT_PAGE, PICTURE_PAGE,
     PREV_PAGE, RIGHT, State, UNTESTED_PAGE, UP, VALUE_AT, VISIBLE, VR_ADV_PAGE, VR_PAGE, VrRow, WHEN_AT, about_rows,
-    act_on, choice, close, control_choice_text, control_row_view, control_rows, header, learn, limiter_row, on_page, pick,
+    act_on, choice, close, control_choice_text, control_row_view, control_rows, header, learn, left_out, limiter_row, on_page, pick,
     pointer, row, rule, span, turn_page, vr_choices, vr_current_idx, vr_row_meta, vr_rows_for, vr_value_at, vr_when, when_text,
 };
 
@@ -78,7 +78,7 @@ fn group(row: VrRow) -> usize {
         | RevolverReload | WeaponRecoil | ShotgunPump | WeaponSync | WeaponFingers | BarrelShots | AimDot | MotionControls | AimEye
         | VehicleHeadAim | Holsters | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
-        DpadMod | PhoneControls | PhoneSize | LaserMenu | HandMarkers => 3,
+        ButtonLayout | HandSteering | DpadMod | PhoneControls | PhoneSize | LaserMenu | HandMarkers => 3,
         HudScale | HudFollow | AimHud3d | MenuScreen | EdgeFade => 4,
         ConsoleProfile | AdaptiveLod | AdaptiveCrowd | RayTracing | RtPerEye | RtHistoryFix | RtReflHistory | HairSync | FoveatedDlss
         | CheekyPeriphDlaa | DlssNr | DlssNrStyle | Vrs => 5,
@@ -90,13 +90,15 @@ fn big(item: Item, name: &'static str, about: [&'static str; 2]) -> Big {
     Big { item, name, about }
 }
 
+pub(super) const BUTTON_LAYOUT: [&str; 2] = ["One Job Per Hand: right for weapons, left for", "steering and phone. Classic: as it was before."];
+
 /// The large buttons, two in a row.
 fn large(s: &State) -> Vec<Big> {
     let setting = |key: &str| s.opts.iter().position(|o| o.def.key == key).map(Item::Opt);
     let when = |item: Item| if choice::restarts(s, item) { "Changes when you restart the game." } else { "Changes at once." };
     let mut all = vec![
         big(Item::Learn, "Learn the controls", ["New here? Practise every button step by step,", "or look up what each one does."]),
-        big(Item::Vr(VrRow::Recenter), "Recenter the view", ["Sit or stand the way you play, look ahead and press.", "The view then faces that way."]),
+        big(Item::Vr(VrRow::Recenter), "Recenter the view", ["Look ahead the way you play, then press here.", "In the game: hold both grips and press Y."]),
         big(Item::Vr(VrRow::Resolution), "Resolution", ["Higher is sharper, lower is smoother.", "Changes when you restart the game."]),
     ];
     if let Some(item) = setting("upscaler_mode") {
@@ -108,6 +110,7 @@ fn large(s: &State) -> Vec<Big> {
         big(Item::Vr(VrRow::FirstPerson), "Camera", ["First person: through the character's eyes.", "Third person: from behind."]),
         big(Item::Vr(VrRow::HudScale), "Map and HUD position", ["Smaller brings the map and messages closer to", "the middle, where they are easier to read."]),
         big(Item::Vr(VrRow::BodyModel), "Arms and body", ["Whether you see arms only, or arms", "and a body when you look down."]),
+        big(Item::Vr(VrRow::ButtonLayout), "Button layout", BUTTON_LAYOUT),
     ]);
     all
 }
@@ -342,7 +345,11 @@ struct View {
 
 fn takes_effect(s: &State, item: Item) -> (String, Tone) {
     let native = matches!(item, Item::Opt(o) if s.opts[o].when(s.live) == When::Start(NATIVE_SIZE));
-    let (text, tone) = if native {
+    let (text, tone) = if item == Item::Vr(VrRow::DpadMod) && left_out(VrRow::DpadMod) {
+        ("The buttons you have chosen now use this only in aircraft.", Tone::Fixed)
+    } else if matches!(item, Item::Vr(row) if left_out(row)) {
+        ("The buttons you have chosen now do not use this.", Tone::Fixed)
+    } else if native {
         ("Every change is saved. In Native Stereo you see it when you restart the game.", Tone::Later)
     } else if choice::restarts(s, item) {
         ("Every change is saved. You see it when you restart the game.", Tone::Later)
@@ -433,6 +440,7 @@ fn icon(item: Item) -> Icon {
         Item::Vr(VrRow::HudScale) => Icon::Map,
         Item::Vr(VrRow::BodyModel) => Icon::Person,
         Item::Vr(VrRow::DpadMod) => Icon::Cross,
+        Item::Vr(VrRow::ButtonLayout | VrRow::HandSteering) => Icon::Controllers,
         Item::Vr(VrRow::PerfOverlay) => Icon::Speed,
         Item::Vr(VrRow::PhoneControls | VrRow::PhoneSize) => Icon::Phone,
         Item::Opt(_) => Icon::Speed,
@@ -583,11 +591,15 @@ pub(super) mod tests {
         act(&mut s, DOWN);
         picture(&s, "start-keys");
         s.menu.page = LEARN_PAGE;
-        picture(&s, "learn");
-        for _ in 0..4 {
-            act(&mut s, DOWN);
+        for (layout, first, list) in [(0, "learn-classic", "learn-classic-list"), (1, "learn", "learn-list")] {
+            larp_gpu::vr::set_button_layout(layout);
+            (s.menu.cursor[LEARN_PAGE], s.menu.top[LEARN_PAGE]) = (0, 0);
+            picture(&s, first);
+            for _ in 0..8 {
+                act(&mut s, DOWN);
+            }
+            picture(&s, list);
         }
-        picture(&s, "learn-list");
     }
 
     /// Nothing of the other pages may be missing below the large buttons, whatever is drawn.
@@ -691,6 +703,30 @@ pub(super) mod tests {
             assert!(!waits(&s, "upscaler") && !waits(&s, "upscaler_mode") && !waits(&s, "scaling_mode"), "mode {mode}");
         }
         std::fs::remove_file(&s.path).unwrap();
+    }
+
+    #[test]
+    fn the_button_layout_says_which_settings_it_leaves_out() {
+        if !in_headset() {
+            return;
+        }
+        let mut s = saving(LEARN_PAGE, "layout");
+        let row = |s: &State, r| { let v = view(s, Item::Vr(r), false); (v.when.0, v.effect.0) };
+        let of = |s: &State| lines(s, LEARN_PAGE).iter().take(2).flat_map(Line::items).collect::<Vec<_>>();
+        larp_gpu::vr::set_button_layout(1);
+        assert_eq!(of(&s), [Item::Practice, Item::Vr(VrRow::ButtonLayout), Item::Vr(VrRow::HandSteering), Item::Control(ControlRow::PromptStyle)]);
+        assert_eq!([VrRow::DpadMod, VrRow::PhoneControls, VrRow::HandSteering].map(|r| row(&s, r).0), ["Classic only", "Classic only", "now"]);
+        assert!(row(&s, VrRow::DpadMod).1.ends_with("only in aircraft.") && row(&s, VrRow::PhoneControls).1.ends_with("do not use this."));
+        // The large button of the page changes it, and the page follows.
+        act(&mut s, RIGHT);
+        assert_eq!(current(&s), Some(Item::Vr(VrRow::ButtonLayout)));
+        act(&mut s, CONFIRM);
+        act(&mut s, LEFT);
+        assert_eq!(larp_gpu::vr::button_layout(), 0);
+        act(&mut s, BACK);
+        assert_eq!((current(&s), larp_gpu::vr::button_layout()), (Some(Item::Vr(VrRow::ButtonLayout)), 0));
+        assert_eq!(of(&s)[2..], [Item::Vr(VrRow::DpadMod), Item::Vr(VrRow::PhoneControls)]);
+        assert_eq!([VrRow::DpadMod, VrRow::PhoneControls, VrRow::HandSteering].map(|r| row(&s, r).0), ["now", "now", "not in Classic"]);
     }
 
     #[test]

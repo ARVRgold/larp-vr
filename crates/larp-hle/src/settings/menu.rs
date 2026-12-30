@@ -272,6 +272,8 @@ enum VrRow {
     AimHud3d,
     VehicleHeadAim,
     HandMarkers,
+    ButtonLayout,
+    HandSteering,
     DpadMod,
     WeaponCalibration,
     WeaponSeat,
@@ -342,6 +344,8 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::AimEye,
     VrRow::AimHud3d,
     VrRow::VehicleHeadAim,
+    VrRow::ButtonLayout,
+    VrRow::HandSteering,
     VrRow::HandMarkers,
     VrRow::DpadMod,
     VrRow::WeaponSeat,
@@ -766,6 +770,8 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::VehicleHeadAim | VrRow::AimHud3d => vec!["Off".into(), "On".into()],
         VrRow::AimEye => vec!["Off (Both Eyes)".into(), "Right Eye".into(), "Left Eye".into()],
         VrRow::HandMarkers | VrRow::LaserMenu | VrRow::Holsters => vec!["Off".into(), "On".into()],
+        VrRow::ButtonLayout => vec!["Classic".into(), "One Job Per Hand".into()],
+        VrRow::HandSteering => vec!["Off".into(), "Far".into(), "Medium".into(), "Short".into()],
         VrRow::DpadMod => vec!["Thumbrest".into(), "A + B Touch".into(), "Both (Thumbrest or A+B)".into(), "Off (Physical D-Pad)".into(), "Thumbrest (Idle Right Stick)".into(), "Right Stick Click (Hold)".into()],
         VrRow::Recenter => vec!["Recenter Now".into()],
         VrRow::WeaponCalibration => vec!["Open >".into()],
@@ -911,6 +917,8 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::AimHud3d => usize::from(vr::aim_hud::enabled()),
         VrRow::AimEye => (vr::aim_eye() as usize).min(2),
         VrRow::HandMarkers => usize::from(vr::hand_markers()),
+        VrRow::ButtonLayout => vr::button_layout() as usize,
+        VrRow::HandSteering => vr::hand_steering() as usize,
         VrRow::DpadMod => (vr::dpad_mod_mode() as usize).min(5),
         VrRow::Recenter => 0,
         VrRow::VirtualStock => vr::virtual_stock() as usize,
@@ -1283,6 +1291,8 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::AimHud3d => vr::aim_hud::set_enabled(idx != 0),
         VrRow::AimEye => vr::set_aim_eye(idx as u32),
         VrRow::HandMarkers => vr::set_hand_markers(idx != 0),
+        VrRow::ButtonLayout => vr::set_button_layout(idx as u32),
+        VrRow::HandSteering => vr::set_hand_steering(idx as u32),
         VrRow::DpadMod => vr::set_dpad_mod_mode(idx as u32),
         VrRow::Recenter => vr::recenter(),
         VrRow::WeaponCalibration => open_weapon_menu(s),
@@ -1362,6 +1372,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
 }
 
 fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
+    let by_hand = larp_gpu::vr::one_job_per_hand();
     match r {
         VrRow::FirstPerson if larp_gpu::vr::vivr::launched() => ("Camera Perspective", "First Person uses this mod's camera and arms, VIVR First Person those of VIVR. Allow a few seconds for the change."),
         VrRow::FirstPerson => ("Camera Perspective", "First person shows the world through the character's eyes, with your own hands. Third person shows the character from behind. F7 on the keyboard does the same."),
@@ -1397,10 +1408,12 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HybridDebug => ("Kestrel debug view", "For finding halos in Kestrel Hybrid. No reconstruction: both eyes show the same flat picture; a halo that stays is not Kestrel's. Color paths: red/blue filled from the side, magenta/cyan from this eye's last picture, green far, yellow near."),
         VrRow::WeaponCalibration => ("Weapon Calibration", "Moves and turns a weapon in your right hand until it sits right. Hold the weapon, then open this. Every weapon keeps its own values."),
         VrRow::VirtualStock => ("Virtual Stock", "Steadies the aim while you hold a weapon with both hands. Higher is steadier; fast turns stay direct."),
+        VrRow::ManualReload if by_hand => ("Manual Reload", "B drops the magazine or opens the cylinder. Take a new load at your belt with the left trigger and push it in. With an empty chamber draw the slide, or press B again; B also closes a revolver's cylinder. Shotguns take shells one by one; from empty, work the pump or press B."),
         VrRow::ManualReload => ("Manual Reload", "The right stick's click drops the magazine or opens the cylinder. Take a new load at your belt with the left trigger and push it in. With an empty chamber draw the slide, or click again; a click closes a revolver's cylinder. Shotguns take shells one by one; from empty, work the pump or click."),
         VrRow::WeaponFingers => ("Weapon Hand Poses", "Fingers close around each weapon, its foregrip, magazine and slide."),
         VrRow::BarrelShots => ("Shots From Barrel", "Bullets leave the muzzle along the barrel, so you can aim with the weapon's own sights. Off: the title aims from its camera."),
         VrRow::AimDot => ("Aim Dot", "The red dot where the weapon points. Turn it off to aim with the sights alone."),
+        VrRow::PhoneControls if by_hand => ("Phone Controls", "Only for the Classic buttons. With One Job Per Hand the phone is in your left hand: its stick moves, X selects, Y goes back, A and B are for what else an app offers."),
         VrRow::PhoneControls => ("Phone Controls", "Right Stick: the phone's D-Pad while you hold it. B Opens: on foot with empty hands, tap B for the phone, twice for the map, hold it for B."),
         VrRow::PhoneSize => ("Phone Size", "How large the phone in your hand is drawn. A larger one also sits further from the hand."),
         VrRow::Holsters => ("Holsters", "Close the right grip at your right hip or behind the shoulder to draw your weapon or put it away. The controller buzzes when you reach it."),
@@ -1410,6 +1423,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::BodyTurn => ("Body Follows Head", "Turns your body after your head, so that your shoulders stay behind your hands: past 45 degrees to a side, or always."),
         VrRow::RevolverReload => ("Revolver Reload", "Round by round, each into its own chamber, or all of them in one go as with a speedloader."),
         VrRow::WeaponRecoil => ("Weapon Recoil", "Each shot throws the weapon up and back in your hands. Held with both it stays steadier."),
+        VrRow::ShotgunPump if by_hand => ("Shotgun Pump", "By hand: after each shot pull the fore-end back and push it ahead with the left hand, or press B."),
         VrRow::ShotgunPump => ("Shotgun Pump", "By hand: after each shot pull the fore-end back and push it ahead with the left hand, or click the right stick."),
         VrRow::WeaponSync => ("Weapon Sync", "Newest keeps the weapon still in your hand while you walk. If it shakes, try the other."),
         VrRow::BodyModel => ("Body Model", "New Arms: shoulders, elbows and forearms that move like your own. New Arms + Body: also a body that leans and squats with you, with its feet on the ground. Old Arms are the earlier ones."),
@@ -1458,9 +1472,12 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::AimEye => ("Aiming Eye", "Depth 3D in first person. While you hold LT, this eye sees exactly what the game's camera sees, so that sights and red dots line up. Choose your dominant eye."),
         VrRow::HandMarkers => ("VR Hand Markers", "Shows a small ball at each controller and a short pointer on the right one, so that you can see where your hands are."),
         VrRow::MotionControls => ("Controller Aim (LT)", "Hold the left trigger and point the right controller: the gun turns to where it points and keeps following it."),
+        VrRow::ButtonLayout => ("Button Layout", "One Job Per Hand: the right hand holds the weapon and its grip draws it. The left hand steers, holds the phone, and is the D-pad while you hold its grip. Classic: the buttons as they were before. The page Learn shows every button of the one you choose."),
+        VrRow::HandSteering => ("Steering By Hand", "In a car, on a motorcycle and in a boat, with One Job Per Hand: hold the left grip and move your hand. Forward or up steers right, back or down steers left, let go drives straight. How far the hand has to move: Short is a little. The left stick steers too."),
+        VrRow::DpadMod if by_hand => ("D-Pad Modifier", "Only for the Classic buttons, and in aircraft. With One Job Per Hand you hold the left grip and use the left stick as the D-pad. In an aircraft you hold what is chosen here instead."),
         VrRow::DpadMod => ("D-Pad Modifier", "Turns the left stick into the game's D-pad while you hold it. Idle Right Stick: never while turning. Right Stick Click: a short click still reaches the game. Off: only a gamepad's own D-pad."),
-        VrRow::Recenter if larp_gpu::vr::level_recenter() => ("Recenter VR View", "Makes the way you look now straight ahead and your place now the middle, and keeps the horizon level. Also: both grips + Y, LB + RB + Y on a gamepad, or F8."),
-        VrRow::Recenter => ("Recenter VR View", "Makes the way you look now straight ahead. Also: both grips + Y, or LB + RB + Y on a gamepad."),
+        VrRow::Recenter if larp_gpu::vr::level_recenter() => ("Recenter VR View", "Makes the way you look now straight ahead and your place now the middle, and keeps the horizon level. At any time in the game: hold both grips and press Y (LB + RB + Y on a gamepad, or F8)."),
+        VrRow::Recenter => ("Recenter VR View", "Makes the way you look now straight ahead. At any time in the game: hold both grips and press Y (LB + RB + Y on a gamepad)."),
         VrRow::WorldScale => ("World Scale", "How far apart your eyes are in the game. 1.00x is life size. More makes the world look smaller and its depth stronger, less does the opposite."),
         VrRow::HudScale => ("VR HUD Scale", "Moves the map, messages and the F9 overlay from the edges towards the middle of the view, where you can read them. Lower is closer to the middle."),
         VrRow::Sharpening => ("VR Sharpening", "Makes edges in the picture crisper. Too much gives them bright rims."),
@@ -2382,7 +2399,7 @@ fn control_row_view(s: &State, r: ControlRow) -> (&'static str, String, &'static
             "Button prompts",
             mnk::prompt_mode().as_str().to_owned(),
             "restart",
-            "The pictures of the buttons in the game's hints. auto: those of what you play with. quest: also the grips of VR controllers as LG and RG, and the D-pad with T for the thumbrest or R for the right stick. keys, xbox, playstation: always those.",
+            "The pictures of the buttons in the game's hints. auto: those of what you play with. quest: also the grips of VR controllers as LG and RG, and the D-pad with what you hold for it: T the thumbrest, R the right stick, LG the left grip. keys, xbox, playstation: always those.",
         ),
         ControlRow::Bind(i) => {
             let m = mnk::CONTROLS[i];
@@ -2529,8 +2546,19 @@ fn vr_value_at(item: VrRow) -> u16 {
     }
 }
 
+/// The settings that the chosen button layout leaves out.
+fn left_out(item: VrRow) -> bool {
+    match item {
+        VrRow::DpadMod | VrRow::PhoneControls => larp_gpu::vr::one_job_per_hand(),
+        VrRow::HandSteering => !larp_gpu::vr::one_job_per_hand(),
+        _ => false,
+    }
+}
+
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
+        VrRow::HandSteering if left_out(item) => ("not in Classic", Tone::Fixed),
+        _ if left_out(item) => ("Classic only", Tone::Fixed),
         VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists
         | VrRow::ViewTilt | VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => ("restart", Tone::Later),
         _ => ("now", Tone::Now),
