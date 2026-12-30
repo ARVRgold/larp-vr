@@ -65,7 +65,7 @@ This mode keeps the original accumulation lengths and bypasses the reflection hi
 ## Quick Start (Standalone — Only the Game Files Needed)
 
 1. Start your PCVR runtime (**SteamVR**, **Virtual Desktop / VDXR**, **Meta/Oculus**, etc.) and connect your headset.
-2. Download and extract the latest standalone release ZIP from the [Releases](https://github.com/egaliTechnology/larp-vr/releases) page to any writable folder (you do **not** need to install Larp/VODKA or download DLSS DLLs separately, and `LarpVRLauncher.exe` automatically locates or downloads `openxr_loader.dll` if missing).
+2. Download and extract the latest standalone release ZIP from the [Releases](https://github.com/egaliTechnology/larp-vr/releases) page to any writable folder (you do **not** need to install Larp/VODKA or download DLSS DLLs separately — `openxr_loader.dll` is bundled, with automatic recovery if missing).
 3. Double-click **`LarpVRLauncher.exe`**.
    - Select your **`Game`** folder once — the launcher saves it automatically to `game_path.txt` and `%LOCALAPPDATA%\larp\game_path.txt` for 1-click launches going forward.
    - Pick your rendering mode (**Standard**, **Darner Native**, or **EngineHook**), resolution, and VR settings, then click **Launch VR** (or **Launch Flat** for 2D play).

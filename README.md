@@ -97,7 +97,7 @@ See the [upgrade instructions and VR guide](VR-README.md) before updating from v
 
 1. Start your PCVR runtime (**SteamVR**, **Virtual Desktop / VDXR**, **Meta/Oculus**, etc.) and connect your headset.
 2. Download and extract the latest standalone release ZIP from the [Releases](https://github.com/egaliTechnology/larp-vr/releases) page to any writable folder.
-   - No separate LC/VODKA or DLSS DLL downloads are required — everything is pre-bundled, and the launcher automatically locates or downloads `openxr_loader.dll` if it isn't already installed.
+   - No separate LC/VODKA or DLSS DLL downloads are required — everything (including `openxr_loader.dll`, with automatic recovery if missing) is pre-bundled.
 3. Double-click **`LarpVRLauncher.exe`**.
    - On first run, browse to your **`Game`** folder (the folder containing `game_scarlett_master.exe`). It is saved automatically to `game_path.txt` and `%LOCALAPPDATA%\larp\game_path.txt` so future launches are 1-click.
    - Choose your stereo / rendering mode (**Standard**, **Darner Native**, or **EngineHook**), resolution, and VR options in the launcher, then click **Launch VR**.
