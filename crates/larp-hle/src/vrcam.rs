@@ -307,6 +307,29 @@ mod third_person_tests {
 
 mod stereo_eye;
 
+/// Computes the vertical FOV (degrees) to write into `camFrame + 0x50` during VR rendering.
+/// - Gameplay: overrides normal cameras (`>= 30 deg`, keeping sniper/zoom scopes untouched) to `vr_fov`.
+/// - Cutscenes in Full VR mode: overrides all valid cutscene lenses (`>= 5 deg`, including close-ups)
+///   to `vr_fov` so render FOV matches full-headset display tangents 1:1 with zero fisheye or shrinkage.
+/// - Cutscenes in Screen mode: returns `None` (keeps the native flat floating cutscene screen).
+fn target_vr_fov(
+    cur_fov: f32,
+    vr_fov: f32,
+    in_cutscene: bool,
+    cutscene_full_vr: bool,
+) -> Option<f32> {
+    if !cur_fov.is_finite() || vr_fov < 55.0 {
+        return None;
+    }
+    if in_cutscene {
+        (cutscene_full_vr && cur_fov >= 5.0).then_some(vr_fov)
+    } else if cur_fov >= 30.0 {
+        Some(vr_fov)
+    } else {
+        None
+    }
+}
+
 unsafe extern "C" fn propagate_cam_frame_hook(
     frame: *mut [[f32; 4]; 4],
     cam: *mut u8,
@@ -318,6 +341,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
     let vivr_live = larp_gpu::vr::vivr::camera_live();
     let in_cutscene = crate::vehicle::cinematic_for_view(vivr_live);
     larp_gpu::vr::set_in_cutscene(in_cutscene);
+    let cutscene_full = larp_gpu::vr::cutscene_full_vr();
     let radial = crate::mouselook::radial_wheel_active();
     let photo_mode = crate::mouselook::photo_mode_active();
     larp_gpu::vr::set_radial_wheel_open(radial);
@@ -326,32 +350,33 @@ unsafe extern "C" fn propagate_cam_frame_hook(
     if vivr_live && !frame.is_null() {
         let menu = crate::mouselook::vr_menu_screen_active();
         larp_gpu::vr::set_menu_screen_open(menu);
-        if !menu && !in_cutscene && !photo_mode {
+        if !menu && (!in_cutscene || cutscene_full) && !photo_mode {
             larp_gpu::vr::mark_camera_hook_live();
         }
-    } else if radial && !in_cutscene && !photo_mode {
-        // Safety net in case `look_pull` pauses while a radial wheel is open.
-        larp_gpu::vr::mark_camera_hook_live();
+    } else if (radial || in_cutscene) && !frame.is_null() && !photo_mode {
+        // Keep full 3D stereo VR live while a radial wheel is open OR during scripted cutscenes
+        // that pause `look_pull`, while still yielding immediately to pause/frontend/map screens.
+        let menu = crate::mouselook::vr_menu_screen_active();
+        larp_gpu::vr::set_menu_screen_open(menu);
+        if !menu {
+            larp_gpu::vr::mark_camera_hook_live();
+        }
     }
-    if !frame.is_null() && larp_gpu::vr::head_on_live() && !in_cutscene && !photo_mode {
+    if !frame.is_null() && larp_gpu::vr::head_on_live() && (!in_cutscene || cutscene_full) && !photo_mode {
         let f = unsafe { &mut *frame };
         let game_camera = *f;
 
         // 0. Disable the title's near-field camera Depth of Field (`[camFrame + 0xA0]`) AND set
-        //    true native VR vertical FOV (`[camFrame + 0x50]`, default 92 deg) so the title renders
-        //    full distortion-free VR proportions natively!
+        //    true native VR vertical FOV (`[camFrame + 0x50]`, default 95 deg) so gameplay AND
+        //    Full VR 3D cutscenes render with exact 1:1 distortion-free perspective matching display tangents!
         let dof_ptr = unsafe { (frame as *mut u8).add(0xA0).cast::<f32>() };
         unsafe { dof_ptr.write_unaligned(0.0) };
         let vr_fov = larp_gpu::vr::cam_fov_deg();
-        let mut aim_zoom = false;
-        if vr_fov >= 55.0 {
-            let fov_ptr = unsafe { (frame as *mut u8).add(0x50).cast::<f32>() };
-            let cur_fov = unsafe { fov_ptr.read_unaligned() };
-            aim_zoom = !cur_fov.is_finite() || cur_fov < 30.0;
-            // Override normal gameplay cameras (skip sniper/zoom scopes < 30 deg), allowing both widening and reduction.
-            if cur_fov.is_finite() && cur_fov >= 30.0 {
-                unsafe { fov_ptr.write_unaligned(vr_fov) };
-            }
+        let fov_ptr = unsafe { (frame as *mut u8).add(0x50).cast::<f32>() };
+        let cur_fov = unsafe { fov_ptr.read_unaligned() };
+        let aim_zoom = !in_cutscene && vr_fov >= 55.0 && (!cur_fov.is_finite() || cur_fov < 30.0);
+        if let Some(new_fov) = target_vr_fov(cur_fov, vr_fov, in_cutscene, cutscene_full) {
+            unsafe { fov_ptr.write_unaligned(new_fov) };
         }
 
         // 1. Closed-loop decoupled head-vs-gun-aim view lock:
@@ -505,19 +530,19 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             larp_gpu::vr::set_aim_reticle(None);
             larp_gpu::vr::set_move_yaw_offset(0.0);
 
-            if is_third_person || in_vehicle {
+            if is_third_person || in_vehicle || in_cutscene {
                 *FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 larp_gpu::vr::set_cam_residual(0.0, 0.0);
-                // In Third-Person VR (when NOT aiming) OR First-Person inside a vehicle:
+                // In Third-Person VR (when NOT aiming), First-Person inside a vehicle, OR 3D Cutscenes:
                 // rotate the title's camera basis IN PLACE around its own vantage point `f[3]` by exact
-                // 1:1 head `(yaw, pitch)`. In vehicles, the title's native cockpit camera turns with the
-                // car, so rotating relative to `f[0..3]` turns your view automatically with the
-                // car while still allowing full 1:1 VR head look around the cabin (and without
-                // `mousehook` fighting the vehicle's heading).
-                // While aiming in third-person (`third_person_aiming()`), keep `f[0..3]` aligned
-                // with the title's real aim camera so the aiming reticle and bullet trajectory match 100%!
-                let basis = if vehicle_aim {
+                // 1:1 head `(yaw, pitch)`. In cutscenes, use `third_person_look` (yaw around the
+                // camera's own up axis, then pitch around its turned right axis) so tilted cutscene
+                // shots sweep flat horizontally instead of curving in a cone on sideways head turns.
+                let basis = if in_cutscene {
+                    base_forward = Some(f[1]);
+                    third_person_look(f, hd.yaw, hd.pitch).or_else(|| tp_in_place_basis(f))
+                } else if vehicle_aim {
                     // Head deltas already drive the game's look axis in this mode.
                     // A second rotation here would separate the view and aim again.
                     None
@@ -600,7 +625,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         let mut total_delta = [0.0f32; 3];
         if larp_gpu::vr::six_dof() {
             let [mut dx, mut dy, mut dz] = six_dof_off;
-            if !is_third_person && !in_vehicle {
+            if !is_third_person && !in_vehicle && !in_cutscene {
                 let swung_now = larp_gpu::vr::swing_melee_active();
                 let recently_swung = {
                     let mut lm = LAST_MELEE_SWING.lock().unwrap_or_else(|e| e.into_inner());
@@ -775,7 +800,11 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         larp_gpu::vr::set_cam_residual(0.0, 0.0);
     }
 
-    let asym_eye = if !frame.is_null() && larp_gpu::vr::head_on_live() && !in_cutscene && !photo_mode {
+    let asym_eye = if !frame.is_null()
+        && larp_gpu::vr::head_on_live()
+        && (!in_cutscene || cutscene_full)
+        && !photo_mode
+    {
         // Track whether this frame is an AER eye so we can apply native `grcViewport` off-axis
         // shear (`+0x6F8/+0x6FC`) right after `orig(frame, cam, vp)` without rotating the camera.
         let near_bits = unsafe { (frame as *const u8).add(0x54).cast::<f32>().read_unaligned().to_bits() };
@@ -840,6 +869,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                     ));
                 }
             } else if cur_sx.abs() > 1e-5 || cur_sy.abs() > 1e-5 {
+                *LAST_SHEAR.lock().unwrap_or_else(|e| e.into_inner()) = (0.0, 0.0);
                 unsafe {
                     ((gvp + 0x6F8) as *mut f32).write_unaligned(0.0);
                     ((gvp + 0x6FC) as *mut f32).write_unaligned(0.0);
@@ -950,6 +980,21 @@ mod tests {
             approx_eq(b[1][col], -f[0][col]);
             approx_eq(b[2][col], f[2][col]);
         }
+    }
+
+    #[test]
+    fn target_vr_fov_matches_gameplay_full_vr_and_screen_cutscenes() {
+        // Gameplay: overrides >= 30 deg, skips sniper scopes < 30 deg.
+        assert_eq!(target_vr_fov(55.0, 95.0, false, true), Some(95.0));
+        assert_eq!(target_vr_fov(20.0, 95.0, false, true), None);
+        assert_eq!(target_vr_fov(55.0, 0.0, false, true), None);
+        // Full VR cutscenes: overrides even tight close-up lenses (< 30 deg) to gameplay VR FOV.
+        assert_eq!(target_vr_fov(25.0, 95.0, true, true), Some(95.0));
+        assert_eq!(target_vr_fov(50.0, 95.0, true, true), Some(95.0));
+        assert_eq!(target_vr_fov(50.0, 0.0, true, true), None);
+        // Screen cutscenes: leaves native flat floating cutscene FOV untouched.
+        assert_eq!(target_vr_fov(50.0, 95.0, true, false), None);
+        assert_eq!(target_vr_fov(25.0, 95.0, true, false), None);
     }
 }
 

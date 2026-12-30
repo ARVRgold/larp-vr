@@ -572,6 +572,10 @@ static HAND_MARKERS: AtomicBool = AtomicBool::new(false);
 /// Menu & Cutscene Screen). Fixed, so entering a menu never shows the screen at the 95 deg
 /// gameplay FOV first. `0` = follow the title's FOV (`0.70 * tan(fov / 2)`, the old behaviour).
 static MENU_SCREEN_DEG: AtomicU32 = AtomicU32::new(55);
+/// Cutscene view mode (`F10 -> VR -> Cutscene View`):
+/// `true` = Full VR (3D full-headset cutscenes at gameplay FOV, default),
+/// `false` = Screen (keeps 3D floating `menu_screen_deg` panel).
+static CUTSCENE_FULL_VR: AtomicBool = AtomicBool::new(true);
 static KEROSENE_MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
 pub fn kerosene_menu_open() -> bool {
@@ -783,6 +787,14 @@ pub fn set_menu_screen_deg(d: u32) {
     MENU_SCREEN_DEG.store(if d == 0 { 0 } else { d.clamp(20, 100) }, Ordering::Relaxed);
 }
 
+pub fn cutscene_full_vr() -> bool {
+    CUTSCENE_FULL_VR.load(Ordering::Relaxed)
+}
+
+pub fn set_cutscene_full_vr(on: bool) {
+    CUTSCENE_FULL_VR.store(on, Ordering::Relaxed);
+}
+
 pub fn hand_markers() -> bool {
     HAND_MARKERS.load(Ordering::Relaxed)
 }
@@ -841,7 +853,7 @@ pub fn asym_aer_cant_active() -> bool {
     asym_aer()
         && stereo_mode() == ALTERNATE_AER
         && display_mode() == 0
-        && !in_cutscene()
+        && (!in_cutscene() || cutscene_full_vr())
         && xr_eye_fovs().is_some()
 }
 
@@ -1463,6 +1475,7 @@ pub fn save_settings() {
          aim_eye = {}\n\
          hand_markers = {}\n\
          menu_screen_deg = {}\n\
+         cutscene_view = {}\n\
          vr_auto_scale_pct = {}\n",
         stereo_mode(),
         reconstruction_framework(),
@@ -1540,6 +1553,7 @@ pub fn save_settings() {
         aim_eye(),
         u8::from(hand_markers()),
         menu_screen_deg(),
+        u8::from(cutscene_full_vr()),
         vr_auto_scale_pct(),
     );
     let _ = std::fs::write(&path, body);
@@ -1692,6 +1706,10 @@ fn load_saved_settings() {
             },
             "menu_screen_deg" => if let Ok(n) = val.parse::<u32>() {
                 set_menu_screen_deg(n);
+                loaded += 1;
+            },
+            "cutscene_view" => {
+                set_cutscene_full_vr(b);
                 loaded += 1;
             },
             "vr_auto_scale_pct" => if let Ok(n) = val.parse::<u32>() {
@@ -1988,11 +2006,11 @@ impl FrameModes {
             };
             let th = ((vfov * 0.5).tan() * screen_scale).clamp(0.20, 2.5);
             (th * aspect, th)
-        } else if !head_on || in_cutscene() {
-            // In-game title/pause menus & cutscenes: honor the user's chosen screen height
-            // directly (F10 -> VR -> Menu & Cutscene Screen) without shrinking down to narrow
-            // close-up cutscene lenses (e.g. 27 deg), even when 3D stereo stays active. When set to Follow (`menu_deg == 0`),
-            // clamp to a readable minimum so close-up shots never become tiny.
+        } else if !head_on || (in_cutscene() && !cutscene_full_vr()) {
+            // In-game title/pause menus, and cutscenes when Cutscene View is set to Screen:
+            // honor the user's chosen screen height directly (F10 -> VR -> Menu & Cutscene Screen)
+            // without shrinking down to narrow close-up lenses. When Cutscene View is Full VR,
+            // cutscenes fall through to the exact 1:1 gameplay pinhole projection below.
             let deg = menu_deg;
             let th = if deg > 0 {
                 (deg as f32 * 0.5).to_radians().tan().clamp(0.18, 2.5)
@@ -4443,7 +4461,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             && !panel_menu
             && !photo_open
             && !overlay_open;
-        let head_on = modes.display == 0 && stereo_on && !panel_cutscene;
+        let head_on = modes.display == 0 && stereo_on && (!panel_cutscene || cutscene_full_vr());
         if head_on != was_head_on && vivr::selected() {
             static TRANSITIONS: AtomicU32 = AtomicU32::new(0);
             let n = TRANSITIONS.fetch_add(1, Ordering::Relaxed);
@@ -4498,7 +4516,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             ]
         };
         was_head_on = head_on;
-        let vehicle_aim = vehicle_hud::sync(head_on && frame.orientation_valid);
+        let vehicle_aim = !panel_cutscene && vehicle_hud::sync(head_on && !panel_cutscene && frame.orientation_valid);
         let rot_mat = if head_on && frame.orientation_valid {
             let dead_rad = (HEAD_DEAD_X100.load(Ordering::Relaxed) as f32 * 0.01).to_radians();
             let gain = head_gain();
@@ -4507,6 +4525,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             // Left trigger is left completely free for in-game actions.
             let weapon_out = larp_arms() && !third_person_active() && attachment_axis().is_some();
             let gun_aiming = !in_veh
+                && !panel_cutscene
                 && motion_controls()
                 && !external_arms()
                 && cs.right_aim_valid
@@ -4515,6 +4534,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             // holding Left Grip (LB, native drive-by aim/fire) steers the drive-by reticle
             // directly from the right VR controller while RT stays Gas and head look stays free.
             let veh_hand_aiming = in_veh
+                && !panel_cutscene
                 && motion_controls()
                 && cs.right_aim_valid
                 && (cs.left_grip || cs.left_bumper);
@@ -4533,7 +4553,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             }
             let gamepad_aiming = GAMEPAD_AIMING.load(Ordering::Relaxed)
                 || (cs.active && (cs.left_trigger > 0.15 || cs.right_trigger > 0.15));
-            let tp_aiming = !in_veh && third_person_active() && gamepad_aiming && !gun_aiming;
+            let tp_aiming = !in_veh && !panel_cutscene && third_person_active() && gamepad_aiming && !gun_aiming;
             THIRD_PERSON_AIMING.store(tp_aiming, Ordering::Relaxed);
             let (dy_add, mut dp_add) = if gun_aiming {
                 last_veh_aim_yp = None;
@@ -4691,7 +4711,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                         hold_pos[1] += dy * s;
                         hold_pos[2] += dz * s;
                     }
-                    let (rsx, rsy) = if roomstep_enabled() && !vivr::selected() && !in_veh && !overlay_open {
+                    let (rsx, rsy) = if roomstep_enabled() && !vivr::selected() && !in_veh && !panel_cutscene && !overlay_open {
                         let dt_s = (period_ns as f32 * 1e-9).clamp(0.002, 0.05);
                         advance_room_step(&mut rp, hold_pos, head_q, dt_s)
                     } else {
@@ -5462,14 +5482,14 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let in_veh_now = in_vehicle();
             // Draw only the title camera sample in the same scene coordinates
             // as the image. Preserve the measured position during camera movement.
-            let show = head_on && !overlay_open && !in_veh_now && motion_controls() && !radial_wheel_open();
+            let show = head_on && !panel_cutscene && !overlay_open && !in_veh_now && motion_controls() && !radial_wheel_open();
             let unarmed_fists = larp_arms() && !third_person_active() && attachment_axis().is_none();
             let sampled = !unarmed_fists && AIM_RETICLE_ACTIVE.load(Ordering::Acquire);
             let attached = larp_arms() && !third_person_active() && cs.active
                 && attachment_axis().is_some();
             // VIVR paints the raycast hit in the UI texture itself. Never
             // add LARP's camera marker on top of the external hand aim.
-            let vivr_hud = vivr::selected() && head_on && !overlay_open && !radial_wheel_open();
+            let vivr_hud = vivr::selected() && head_on && !panel_cutscene && !overlay_open && !radial_wheel_open();
             let marker = if vivr_hud { F_HIDE_UI_CENTER } else { marker_flags(show, sampled, attached) };
             flags |= marker;
             if aim_dot() == 0 {
@@ -5509,7 +5529,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 // Keep isolated center aiming reticles camera-locked in `CS_Warp` across all
                 // `HUD Follow` modes (Head/Lazy/Room) so head-tracked & gamepad aiming always
                 // align 1:1 with the rendered weapon & world pose (never drifting on the quad).
-                split_reticle = !radial_wheel_open() && (marker & F_HIDE_UI_CENTER) == 0;
+                split_reticle = !panel_cutscene && !radial_wheel_open() && (marker & F_HIDE_UI_CENTER) == 0;
                 let mut hq_flags = 0u32;
                 if (marker & F_HIDE_UI_CENTER) != 0 {
                     hq_flags |= F_HIDE_UI_CENTER;
@@ -5691,6 +5711,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 && !overlay_open
                 && !in_veh_now
                 && !third_person_active()
+                && !panel_cutscene
                 && (flags & (F_FLAT | F_AER)) == 0
                 && ADS_HELD.load(Ordering::Relaxed)
             {
@@ -5718,7 +5739,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let b = frame.views[1].pose.position;
                 0.5 * ((b.x - a.x).powi(2) + (b.y - a.y).powi(2) + (b.z - a.z).powi(2)).sqrt()
             };
-            if head_on && !overlay_open && cs.active && hand_markers() {
+            if head_on && !panel_cutscene && !overlay_open && cs.active && hand_markers() {
                 let a = frame.views[0].pose.position;
                 let b = frame.views[1].pose.position;
                 let mid = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5];
@@ -6521,6 +6542,31 @@ mod tests {
         assert_eq!(hud_viewport_scale_for(true, 0.70, 2688.0 / 2496.0), None);
         // 16:9 is unchanged.
         assert!((hud_viewport_scale_for(true, 0.40, ui).unwrap() - 0.40).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cutscene_view_switches_between_full_vr_and_menu_screen_tangents() {
+        let aspect = 2880.0 / 2672.0;
+        let fov = 95f32.to_radians();
+        let modes = FrameModes { display: 0, stereo: ALTERNATE_AER };
+        let prev_cut = in_cutscene();
+        let prev_full = cutscene_full_vr();
+
+        set_in_cutscene(true);
+        set_cutscene_full_vr(true);
+        let (full_tw, full_th) = modes.tangents(fov, aspect, false, true, 0.0, 1.0, 0, 55);
+        assert!((full_th - (fov * 0.5).tan()).abs() < 1e-5);
+        assert!((full_tw - full_th * aspect).abs() < 1e-5);
+
+        set_cutscene_full_vr(false);
+        let (scr_tw, scr_th) = modes.tangents(fov, aspect, false, false, 0.0, 1.0, 0, 55);
+        assert!((scr_th - (55f32 * 0.5).to_radians().tan()).abs() < 1e-5);
+        assert!((scr_tw - scr_th * aspect).abs() < 1e-5);
+        let (scr_tw2, scr_th2) = modes.tangents(fov, aspect, false, true, 0.0, 1.0, 0, 55);
+        assert!((scr_th2 - scr_th).abs() < 1e-5 && (scr_tw2 - scr_tw).abs() < 1e-5);
+
+        set_in_cutscene(prev_cut);
+        set_cutscene_full_vr(prev_full);
     }
 
     #[test]

@@ -238,6 +238,7 @@ enum VrRow {
     PerfOverlay,
     Fov,
     MenuScreen,
+    CutsceneView,
     MotionControls,
     AimEye,
     AimHud3d,
@@ -331,6 +332,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::WorldScale,
     VrRow::HudScale,
     VrRow::MenuScreen,
+    VrRow::CutsceneView,
     VrRow::ContentFilter,
     VrRow::NoNudity,
 ];
@@ -699,6 +701,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
                 d => format!("{d} deg"),
             })
             .collect(),
+        VrRow::CutsceneView => vec!["Screen (Menu Size)".into(), "Full VR (Headset)".into()],
         VrRow::Fov => VR_VFOV_CLAMP_STEPS.iter().map(|&d| match d { 0 => "Game Default".into(), 95 => "95 deg (Full VR)".into(), v => format!("{v} deg") }).collect(),
         VrRow::MotionControls => vec!["Off".into(), "On (Gun Aim with LT)".into()],
         VrRow::VehicleHeadAim | VrRow::AimHud3d => vec!["Off".into(), "On".into()],
@@ -835,6 +838,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::PerfOverlay => larp_gpu::overlay::perf::size() as usize,
         VrRow::Fov => nearest_u32(VR_VFOV_CLAMP_STEPS, vr::vfov_clamp_deg()),
         VrRow::MenuScreen => VR_MENU_SCREEN_STEPS.iter().position(|&d| d == vr::menu_screen_deg()).unwrap_or(5),
+        VrRow::CutsceneView => usize::from(vr::cutscene_full_vr()),
         VrRow::MotionControls => usize::from(vr::motion_controls()),
         VrRow::VehicleHeadAim => usize::from(vr::vehicle_hud::enabled()),
         VrRow::AimHud3d => usize::from(vr::aim_hud::enabled()),
@@ -1220,6 +1224,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
             });
         }
         VrRow::MenuScreen => vr::set_menu_screen_deg(VR_MENU_SCREEN_STEPS[idx.min(VR_MENU_SCREEN_STEPS.len() - 1)]),
+        VrRow::CutsceneView => vr::set_cutscene_full_vr(idx != 0),
         VrRow::Fov => {
             vr::set_hfov_clamp_deg(0);
             vr::set_vfov_clamp_deg(VR_VFOV_CLAMP_STEPS[idx.min(VR_VFOV_CLAMP_STEPS.len() - 1)]);
@@ -1373,7 +1378,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::RtReflHistory => ("RT Reflection History", "Restart to apply. Frames the RT reflection denoiser accumulates (4 frames = clean water + reduced ghosting; 1 = no accumulation)."),
         VrRow::TimeOfDay => ("Time of Day", "Instantly jumps the title's world clock to Morning, Afternoon, Evening (sunset), or Night."),
         VrRow::PerfOverlay => ("Performance Overlay (F9)", "Shows FPS, post-FG FPS, ET-FOV status, and frame times directly inside VR."),
-        VrRow::MenuScreen => ("Menu & Cutscene Screen", "Height of the floating screen for the title's menus and cutscenes. Smaller = farther and smaller; 'Follow Game FOV' is the old behaviour, which first shows the menu at the 95 deg gameplay FOV."),
+        VrRow::MenuScreen => ("Menu & Cutscene Screen", "Height of the floating screen for menus (and cutscenes when Cutscene View is Screen). Smaller = farther and smaller."),
+        VrRow::CutsceneView => ("Cutscene View", "Full VR renders 3D cutscenes at full headset FOV with no border. Screen keeps the flat Menu & Cutscene Screen panel."),
         VrRow::Fov => ("FOV", "Controls VR camera FOV (horizontal FOV auto-matches 1:1; 95 deg fills headset, lower = sharper)."),
         VrRow::AimHud3d => ("3D Aim HUD", "Place the HUD at target depth while aiming with LT on foot or using Vehicle Head Aim. AFW / OSR only."),
         VrRow::VehicleHeadAim => ("Vehicle Head Aim", "Gamepad only. Aim with your head when the three-bar vehicle reticle is visible. Hide the weapon to return to free look."),
@@ -3993,5 +3999,58 @@ mod tests {
             assert!(def.about.starts_with("Experimental"), "{key}");
             assert!(def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT), "{key}");
         }
+    }
+
+    #[test]
+    fn cutscene_view_menu_row_fits_and_roundtrips() {
+        use larp_gpu::vr;
+        use std::{env, fs, process};
+        const CHILD: &str = "LARP_TEST_CUTSCENE_VIEW_MENU";
+        if env::var_os(CHILD).is_none() {
+            let root = env::temp_dir().join(format!("larp-cutscene-view-{}", process::id()));
+            fs::create_dir(&root).unwrap();
+            for phase in ["save", "reload"] {
+                let out = process::Command::new(env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                    .env(CHILD, phase)
+                    .env("LOCALAPPDATA", &root)
+                    .env("LARP_VR", "1")
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    out.status.success() && stdout.contains("1 passed;"),
+                    "{phase}: {stdout}{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        assert!(vr::active());
+        let mut s = open_menu();
+        s.menu.page = VR_PAGE;
+        let (label, about) = vr_row_meta(VrRow::CutsceneView);
+        assert!(label.len() < usize::from(VALUE_AT - LABEL_AT));
+        assert!(wrap(about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS);
+        for choice in vr_choices(&s, VrRow::CutsceneView) {
+            assert!(format!("< {choice} >").len() < usize::from(WHEN_AT - VALUE_AT), "{choice}");
+        }
+        if env::var(CHILD).unwrap() == "reload" {
+            assert!(!vr::cutscene_full_vr());
+            assert_eq!(vr_current_idx(&s, VrRow::CutsceneView), 0);
+            return;
+        }
+        // Default is Full VR (Headset) = 1.
+        assert!(vr::cutscene_full_vr());
+        assert_eq!(vr_current_idx(&s, VrRow::CutsceneView), 1);
+        assert!(vr_rows_for(VR_PAGE).contains(&VrRow::CutsceneView));
+        assert_eq!(vr_when(VrRow::CutsceneView).0, "now");
+        vr_apply(&mut s, VrRow::CutsceneView, 0);
+        assert!(!vr::cutscene_full_vr());
+        assert_eq!(vr_current_idx(&s, VrRow::CutsceneView), 0);
+        let root = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
+        let saved = fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap();
+        assert!(saved.lines().any(|l| l == "cutscene_view = 0"), "{saved}");
     }
 }
