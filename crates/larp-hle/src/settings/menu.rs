@@ -239,6 +239,7 @@ enum VrRow {
     AdaptiveCrowd,
     PacingTrace,
     LateTick,
+    FreePairs,
     HudFollow,
     CameraPrediction,
     HeadLead,
@@ -442,6 +443,7 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::ThrottleMirror,
     VrRow::PacingTrace,
     VrRow::LateTick,
+    VrRow::FreePairs,
 ];
 
 /// The Weapon Calibration submenu, opened from its row on the VR page.
@@ -553,7 +555,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
                 VrRow::HeadLead | VrRow::LateWarp | VrRow::ViewTilt => native,
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
                 VrRow::AsymAer => larp_gpu::vr::stereo_mode() == 8,
-                VrRow::LateTick => native,
+                VrRow::LateTick | VrRow::FreePairs => native,
                 VrRow::RtHistoryFix | VrRow::RtReflHistory => {
                     !native && (!larp_gpu::xr::supported_mode() || !larp_gpu::vr::rt_per_eye())
                 }
@@ -709,7 +711,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::HairSync | VrRow::NativeDeferLists => vec!["Off".into(), "On".into()],
         VrRow::AdaptiveLod => vec!["Off".into(), "Grass and clutter".into(), "Grass, clutter + distance".into()],
         VrRow::AdaptiveCrowd => vec!["Off".into(), "Down to 70%".into(), "Down to 50%".into(), "Down to 30%".into()],
-        VrRow::PacingTrace | VrRow::LateTick => vec!["Off".into(), "On".into()],
+        VrRow::PacingTrace | VrRow::LateTick | VrRow::FreePairs => vec!["Off".into(), "On".into()],
         VrRow::HudFollow => vec!["Head (default)".into(), "Lazy".into(), "Room".into()],
         VrRow::AfwNear => ["Off", "0.50 m", "0.75 m", "1.00 m", "1.25 m", "1.50 m"].map(String::from).to_vec(),
         VrRow::AfwNearVeh => vec!["Off".into(), "On (1.35 m)".into()],
@@ -919,6 +921,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::AdaptiveCrowd => vr::adaptive_crowd() as usize,
         VrRow::PacingTrace => vr::pacing_trace() as usize,
         VrRow::LateTick => vr::late_tick() as usize,
+        VrRow::FreePairs => vr::free_pairs() as usize,
         VrRow::HudFollow => vr::hud_follow() as usize,
         VrRow::CameraPrediction => vr::camera_prediction() as usize,
         VrRow::HeadLead => vr::head_lead() as usize,
@@ -1232,6 +1235,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::AdaptiveCrowd => vr::set_adaptive_crowd(idx as u32),
         VrRow::PacingTrace => vr::set_pacing_trace(idx as u32),
         VrRow::LateTick => vr::set_late_tick(idx as u32),
+        VrRow::FreePairs => vr::set_free_pairs(idx as u32),
         VrRow::HudFollow => vr::set_hud_follow(idx as u32),
         VrRow::CameraPrediction => vr::set_camera_prediction(idx as u32),
         VrRow::HeadLead => vr::set_head_lead(idx as u32),
@@ -1472,6 +1476,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::AdaptiveLod => ("Adaptive LOD", "Draws less grass and fewer small objects while the frame rate is too low for your headset, and brings them back when it holds. Graphics settings you fixed yourself stay as they are."),
         VrRow::NativeDeferLists => ("Parallel Drawing", "Native Stereo only. Spreads the work of preparing both eyes over more of the processor. Best with all CPU cores chosen in the launcher. Does not change the picture."),
         VrRow::PacingTrace => ("Pacing diagnostics", "Writes timing details to the log, for finding out why something stutters. Leave it off for playing."),
+        VrRow::FreePairs => ("More Than 30 Pairs a Second", "Native Stereo only. The game allows 60 pictures a second, and each eye takes one, which makes 30 for both. On: indoors and in quiet places it may draw more than that. Works with the frame-rate cap at 60; a lower cap stays as it is."),
         VrRow::LateTick => ("Low Input Delay", "Native Stereo only. Reads your head, hands and sticks just before each picture needs them instead of a frame early, so the game answers sooner. Does not change the picture."),
         VrRow::HudFollow => ("HUD follow", "How the map and messages move when you turn your head. Head: they stay in front of you. Lazy: they follow large turns smoothly. Room: they stay where you recentered."),
         VrRow::CameraPrediction => ("Camera Motion Prediction", "Experimental. Guesses how the game's camera moves next, for Hybrid and PureDark AFW. Turn it off if you notice edges shimmer."),

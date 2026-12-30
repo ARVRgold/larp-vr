@@ -65,6 +65,8 @@ fn wait_until(deadline: Instant, mut now: impl FnMut() -> Instant, sleep: impl F
 struct Clock {
     start: Instant,
     interval: Duration,
+    /// The interval asked for, where `interval` is another ([`each_eye`]).
+    asked: Duration,
     /// The tick number at `start` (ticks go on across interval changes).
     first: u64,
 }
@@ -77,6 +79,12 @@ struct FrameClock {
     configured_fps: Option<u32>,
     live: Option<(Duration, u64)>,
     mip_sample: Option<mip_limits::Sample>,
+}
+
+/// In Native Stereo each eye's picture is a frame here, so that the title's highest cap, 60, is
+/// one of 30 pairs a second. With `free` each eye has half the interval. The lower caps stay.
+fn each_eye(asked: Duration, free: bool) -> Duration {
+    if free && asked == SIXTIETH { asked / 2 } else { asked }
 }
 
 static CLOCK: Mutex<FrameClock> = Mutex::new(FrameClock {
@@ -122,7 +130,8 @@ impl FrameClock {
     fn restart(&mut self, interval: Duration) {
         // A new interval starts from now, after the last tick handed out.
         let first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
-        self.timer = Some(Clock { start: Instant::now(), interval, first });
+        let asked = interval;
+        self.timer = Some(Clock { start: Instant::now(), interval: each_eye(asked, crate::vr::pairs_uncapped()), asked, first });
     }
 
     fn effective_interval_us(&self, asked_us: u32, frame: u64) -> Duration {
@@ -248,7 +257,12 @@ pub(crate) extern "system" fn wait(
     let (start, elapsed, interval, first, previous) = {
         let mut clock = clock();
         let now = Instant::now();
-        let c = clock.timer.get_or_insert(Clock { start: now, interval: SIXTIETH, first: 0 });
+        let free = crate::vr::pairs_uncapped();
+        if let Some(asked) = clock.timer.as_ref().filter(|c| c.interval != each_eye(c.asked, free)).map(|c| c.asked) {
+            clock.restart(asked);
+        }
+        let now = clock.timer.as_ref().map_or(now, |c| now.max(c.start));
+        let c = clock.timer.get_or_insert(Clock { start: now, interval: SIXTIETH, asked: SIXTIETH, first: 0 });
         (c.start, now.saturating_duration_since(c.start), c.interval, c.first, last(kind).load(Ordering::Relaxed))
     };
     let limit = Duration::from_millis(u64::from(timeout_ms));
@@ -411,6 +425,16 @@ mod tests {
             (Duration::from_micros(16_667 - 1500), Duration::from_micros(1500))
         );
 
+    }
+
+    #[test]
+    fn only_the_highest_cap_counts_pairs_when_free() {
+        for us in [16_667, 25_000, 33_333, 50_000] {
+            let asked = Duration::from_micros(us);
+            assert_eq!(each_eye(asked, false), asked);
+            assert_eq!(each_eye(asked, true) == asked, us != 16_667);
+        }
+        assert_eq!(each_eye(SIXTIETH, true) * 2, SIXTIETH);
     }
 
     #[test]

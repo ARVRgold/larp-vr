@@ -17,95 +17,101 @@ macro_rules! option {
     };
 }
 option!(ADAPTIVE_LOD, adaptive_lod, set_adaptive_lod, 2);
-/// How far the crowd and the traffic may thin out to hold the frame rate:
-/// 0 not at all, 1 to 70%, 2 to 50%, 3 to 30% of what is set.
+// How far the crowd and the traffic may thin out to hold the frame rate:
+// 0 not at all, 1 to 70%, 2 to 50%, 3 to 30% of what is set.
 option!(ADAPTIVE_CROWD, adaptive_crowd, set_adaptive_crowd, 3);
-/// Virtual stock for two-handed weapons: 0 off, 1 low, 2 medium, 3 high.
+// Virtual stock for two-handed weapons: 0 off, 1 low, 2 medium, 3 high.
 option!(VIRTUAL_STOCK, virtual_stock, set_virtual_stock, 3);
-/// How the left hand takes a weapon: 0 left trigger near it, 1 automatic when near.
+// How the left hand takes a weapon: 0 left trigger near it, 1 automatic when near.
 option!(TWO_HAND_GRAB, two_hand_grab, set_two_hand_grab, 1);
 // Weapon magazines, slides and finger poses by hand.
-/// 1 a magazine near its well is drawn to it and goes home by itself, 2 only the hand moves it.
+// 1 a magazine near its well is drawn to it and goes home by itself, 2 only the hand moves it.
 option!(MANUAL_RELOAD, manual_reload, set_manual_reload, 2);
 option!(WEAPON_FINGERS, weapon_fingers, set_weapon_fingers, 1, 1);
-/// The drawn fingers go where the player's are on the controllers: the index with its trigger, the
-/// thumb with the buttons it touches, the others with the grip.
+// The drawn fingers go where the player's are on the controllers: the index with its trigger, the
+// thumb with the buttons it touches, the others with the grip.
 option!(HAND_FINGERS, hand_fingers, set_hand_fingers, 1, 1);
-/// A flick of the wrist spins a pistol round the trigger finger.
+// A flick of the wrist spins a pistol round the trigger finger.
 option!(PISTOL_SPIN, pistol_spin, set_pistol_spin, 1, 1);
-/// How a revolver is loaded: 0 round by round, 1 all rounds together.
+// How a revolver is loaded: 0 round by round, 1 all rounds together.
 option!(REVOLVER_RELOAD, revolver_reload, set_revolver_reload, 1, 1);
-/// Pump shotguns: 0 the title pumps, 1 the left hand does after each shot.
+// Pump shotguns: 0 the title pumps, 1 the left hand does after each shot.
 option!(SHOTGUN_PUMP, shotgun_pump, set_shotgun_pump, 1);
-/// Whether the weapon in the hand takes the newest camera's place instead of the last arm pose's.
+// Whether the weapon in the hand takes the newest camera's place instead of the last arm pose's.
 option!(WEAPON_SYNC, weapon_sync, set_weapon_sync, 1, 1);
-/// How hard a shot throws the weapon in the hands: 0 not at all, 1 light, 2 medium, 3 strong.
+// How hard a shot throws the weapon in the hands: 0 not at all, 1 light, 2 medium, 3 strong.
 option!(WEAPON_RECOIL, weapon_recoil, set_weapon_recoil, 3);
-/// The red crosshair where the weapon points: 0 a dot alone, 1 four marks round it, 2 larger.
+// The red crosshair where the weapon points: 0 a dot alone, 1 four marks round it, 2 larger.
 option!(CROSSHAIR, crosshair, set_crosshair, 2, 1);
-/// Whether it is shown, and shots that start at the muzzle along the barrel.
+// Whether it is shown, and shots that start at the muzzle along the barrel.
 option!(AIM_DOT, aim_dot, set_aim_dot, 1, 1);
 option!(BARREL_SHOTS, barrel_shots, set_barrel_shots, 1);
-/// The player's body around the hands: 0 the old arms, 1 new arms, 2 new arms and body.
+// The player's body around the hands: 0 the old arms, 1 new arms, 2 new arms and body.
 option!(BODY_IK, body_ik, set_body_ik, 2);
-/// The player's body turns after the head: 0 not at all, 1 once the head is 45 degrees off,
-/// 2 always.
+// The player's body turns after the head: 0 not at all, 1 once the head is 45 degrees off,
+// 2 always.
 option!(BODY_TURN, body_turn, set_body_turn, 2, 1);
-/// How much larger what a hand holds is drawn: 5% each.
+// How much larger what a hand holds is drawn: 5% each.
 option!(HELD_LARGER, held_larger, set_held_larger, 4);
 pub fn held_size() -> f32 {
     1.0 + 0.05 * held_larger() as f32
 }
-/// Pistols and revolvers on top of that, 5% each: they look small beside the hand.
+// Pistols and revolvers on top of that, 5% each: they look small beside the hand.
 option!(PISTOL_LARGER, pistol_larger, set_pistol_larger, 4, 2);
 pub fn pistol_size() -> f32 {
     1.0 + 0.05 * pistol_larger() as f32
 }
-/// Guns sit in the hand where the title's own animation holds them, the barrel in line with the
-/// forearm and the web of the thumb on the backstrap; 0: at the palm and 11 degrees down.
+// Guns sit in the hand where the title's own animation holds them, the barrel in line with the
+// forearm and the web of the thumb on the backstrap; 0: at the palm and 11 degrees down.
 option!(WEAPON_SEAT, weapon_seat, set_weapon_seat, 1, 1);
-/// The right grip closed at a place on the body draws a weapon or puts it away: 1 at the right hip
-/// and behind the right shoulder the last one, 2 each weapon has its own place.
+// The right grip closed at a place on the body draws a weapon or puts it away: 1 at the right hip
+// and behind the right shoulder the last one, 2 each weapon has its own place.
 option!(HOLSTERS, holsters, set_holsters, 2, 2);
-/// Loose things are picked up with the grips and thrown. Only with [`one_job_per_hand`].
+// Native Stereo may draw more than 30 pairs a second ([`pairs_uncapped`]).
+option!(FREE_PAIRS, free_pairs, set_free_pairs, 1, 1);
+/// Whether the title's cap of 60 pictures a second counts pairs of them now.
+pub(crate) fn pairs_uncapped() -> bool {
+    free_pairs() != 0 && super::active() && super::native_stereo()
+}
+// Loose things are picked up with the grips and thrown. Only with [`one_job_per_hand`].
 option!(HAND_GRAB, hand_grab, set_hand_grab, 1, 1);
-/// So are small things the title keeps frozen, the goods on a shelf.
+// So are small things the title keeps frozen, the goods on a shelf.
 option!(HAND_GOODS, hand_goods, set_hand_goods, 1, 1);
-/// What a free hand can take near the player has a small mark on it.
+// What a free hand can take near the player has a small mark on it.
 option!(HAND_MARKS, hand_marks, set_hand_marks, 1, 1);
-/// Doors follow a hand that holds them and open for one that pushes. As above.
+// Doors follow a hand that holds them and open for one that pushes. As above.
 option!(HAND_DOORS, hand_doors, set_hand_doors, 1, 1);
-/// A grip closed on somebody holds them, with nothing in the hands. As above. Who is knocked out
-/// 1: stays in the hand, 2: goes onto the shoulder.
+// A grip closed on somebody holds them, with nothing in the hands. As above. Who is knocked out
+// 1: stays in the hand, 2: goes onto the shoulder.
 option!(HAND_PEOPLE, hand_people, set_hand_people, 2, 1);
-/// The performance panel and the practice board are a layer of their own that keeps still before
-/// the eyes; 0: drawn into the title's picture.
+// The performance panel and the practice board are a layer of their own that keeps still before
+// the eyes; 0: drawn into the title's picture.
 option!(HEAD_PANELS, head_panels, set_head_panels, 1, 1);
-/// The right controller points at the slots of the title's weapon wheel.
+// The right controller points at the slots of the title's weapon wheel.
 option!(WHEEL_LASER, wheel_laser, set_wheel_laser, 1, 1);
-/// Getting into a vehicle, the way the player looks then becomes the vehicle's ahead.
+// Getting into a vehicle, the way the player looks then becomes the vehicle's ahead.
 option!(VEHICLE_FORWARD, vehicle_forward, set_vehicle_forward, 1, 1);
-/// In a vehicle the hands follow the controllers, and hold the wheel from a grip that closes there; 0:
-/// they are on the wheel until the phone or a weapon is out. Only with [`one_job_per_hand`].
+// In a vehicle the hands follow the controllers, and hold the wheel from a grip that closes there; 0:
+// they are on the wheel until the phone or a weapon is out. Only with [`one_job_per_hand`].
 option!(VEHICLE_HANDS, vehicle_hands, set_vehicle_hands, 1, 1);
-/// The left stick is gas and brake, too. Only with [`one_job_per_hand`].
+// The left stick is gas and brake, too. Only with [`one_job_per_hand`].
 option!(STICK_DRIVES, stick_drives, set_stick_drives, 1, 1);
-/// Ladders are climbed with the hands, and food is eaten at the mouth. As above.
+// Ladders are climbed with the hands, and food is eaten at the mouth. As above.
 option!(HAND_CLIMB, hand_climb, set_hand_climb, 1, 1);
 option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);
-/// The right controller points at the settings menu's rows and its trigger chooses them.
+// The right controller points at the settings menu's rows and its trigger chooses them.
 option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
-/// How far the player is with the controls: 0 never told where to learn them, 1 told, 2 practised.
+// How far the player is with the controls: 0 never told where to learn them, 1 told, 2 practised.
 option!(CONTROLS_LEARNED, controls_learned, set_controls_learned, 2);
-/// How often the player was told what the triggers do with a weapon at the wheel.
+// How often the player was told what the triggers do with a weapon at the wheel.
 option!(VEHICLE_HINT, vehicle_hint, set_vehicle_hint, 3);
-/// The phone in the hand: 0 as the title has it, 1 with the right stick as its D-pad, 2 also taken
-/// out with B.
+// The phone in the hand: 0 as the title has it, 1 with the right stick as its D-pad, 2 also taken
+// out with B.
 option!(PHONE_CONTROLS, phone_controls, set_phone_controls, 2);
-/// What the controllers' buttons do on foot and at the wheel: 0 as an Xbox pad has them, 1 one job
-/// per hand. The right hand holds the weapon (its grip is LB, B drops the magazine, the stick's
-/// click crouches and held takes cover); the left one is the D-pad while its grip is held, steers
-/// and holds the phone.
+// What the controllers' buttons do on foot and at the wheel: 0 as an Xbox pad has them, 1 one job
+// per hand. The right hand holds the weapon (its grip is LB, B drops the magazine, the stick's
+// click crouches and held takes cover); the left one is the D-pad while its grip is held, steers
+// and holds the phone.
 option!(BUTTON_LAYOUT, button_layout, set_button_layout, 1, 1);
 pub fn one_job_per_hand() -> bool {
     button_layout() == 1
@@ -120,20 +126,20 @@ pub fn hand_steering() -> u32 {
 pub fn set_hand_steering(n: u32) {
     HAND_STEERING.store(match n { 0 => 0, 1 => 70, 2 => 100, 3 => 150, n => n.clamp(40, 200) }, Relaxed)
 }
-/// With [`one_job_per_hand`], the hand that has the phone: 0 the left one, with its grip and stick
-/// and its X and Y; 1 the right one, as the title has it, with B to take it out, the right stick to
-/// move on it and the title's own keys.
+// With [`one_job_per_hand`], the hand that has the phone: 0 the left one, with its grip and stick
+// and its X and Y; 1 the right one, as the title has it, with B to take it out, the right stick to
+// move on it and the title's own keys.
 option!(PHONE_HAND, phone_hand, set_phone_hand, 1);
-/// Cutscenes: 0 the title's wide picture on a panel of `menu_screen_deg`, which makes everything in
-/// it smaller, 1 all round the player and as large as life, 2 the title's own shots on a flat screen
-/// of that size, for which the head does not move the camera.
+// Cutscenes: 0 the title's wide picture on a panel of `menu_screen_deg`, which makes everything in
+// it smaller, 1 all round the player and as large as life, 2 the title's own shots on a flat screen
+// of that size, for which the head does not move the camera.
 option!(CUTSCENE_VIEW, cutscene_view, set_cutscene_view, 2, 1);
-/// The title's films keep their blur and coloured fringes towards the edges of the view. They only
-/// look right from one place, and in the headset the eyes go there.
+// The title's films keep their blur and coloured fringes towards the edges of the view. They only
+// look right from one place, and in the headset the eyes go there.
 option!(FILM_BLUR, film_blur, set_film_blur, 1);
-/// The mirrors of the vehicle the player sits in: 0 as the title has them, 1 turned to the player's
-/// head and with nearly the same view for both eyes. They are hardly wider than the eyes are apart:
-/// as they are, one eye sees the road and the other the inside of the vehicle.
+// The mirrors of the vehicle the player sits in: 0 as the title has them, 1 turned to the player's
+// head and with nearly the same view for both eyes. They are hardly wider than the eyes are apart:
+// as they are, one eye sees the road and the other the inside of the vehicle.
 option!(CAR_MIRRORS, car_mirrors, set_car_mirrors, 1, 1);
 static MIRRORS_TOGETHER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The player looks out of a vehicle's inside.
@@ -191,7 +197,7 @@ mod matte {
 pub fn phone_in_left_hand() -> bool {
     one_job_per_hand() && phone_hand() == 0
 }
-/// How much larger the phone is drawn, and further from the wrist: 10% each.
+// How much larger the phone is drawn, and further from the wrist: 10% each.
 option!(PHONE_LARGER, phone_larger, set_phone_larger, 5);
 pub fn phone_size() -> f32 {
     1.0 + 0.1 * phone_larger() as f32

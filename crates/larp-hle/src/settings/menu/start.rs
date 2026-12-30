@@ -72,7 +72,7 @@ fn group(row: VrRow) -> usize {
         FirstPerson | DisplayMode | Resolution | StereoMode | StereoModeAdv | AsymAer | Fov | Sharpening | WorldScale | ViewTilt
         | Recenter | NonlinearOuter | NonlinearGrid | NonlinearGaze => 0,
         ReconstructionFramework | AlternateOutput | NativeOutput | OfxrMode | FgBackend | FgHalfLock | OfaResolution | AerCabinSr
-        | AerMotionRecovery | NativeDeferLists | LateTick | CameraPrediction | HeadLead | LateWarp | AfwNear | AfwNearVeh
+        | AerMotionRecovery | NativeDeferLists | LateTick | FreePairs | CameraPrediction | HeadLead | LateWarp | AfwNear | AfwNearVeh
         | HybridFill | HybridReflect => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | VirtualStock | ManualReload
         | RevolverReload | WeaponRecoil | ShotgunPump | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye

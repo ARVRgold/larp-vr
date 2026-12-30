@@ -149,6 +149,7 @@ See the [upgrade instructions and VR guide](VR-README.md) before updating from v
 ## Changes in 0.9.6
 
 - **Alternate Frame Warping** with native fallback, motion correction and separate per-eye DLSS frame generation. The original AFW-only mode remains available.
+- **More than 30 pairs a second:** with a limit of 60, *More Than 30 Pairs a Second* counts the pair of both eyes as one image instead of two, so a fast card is no longer held at 30.
 - **F9 performance display** counts complete pairs in Synced Stereo and measures distinct post-AFW submissions when interpolation is active.
 
 - **Fix: the player crouched when you moved the controllers.** The motion "fist punch" pressed B on every fast hand movement, and B crouches on the default layout. The punch is removed; B now comes only from the controller's own B button.

@@ -183,6 +183,8 @@ struct Stamps {
 struct Mark {
     scope: Option<&'static str>,
     name: Cow<'static, str>,
+    /// With [`table`]: the title's draw list and the eye (`vr::dual::phase`).
+    phase: u64,
 }
 
 #[derive(Default)]
@@ -316,7 +318,8 @@ fn marked(
         // SAFETY: an open list and its own heap.
         unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
     }
-    m.marks.push(Mark { scope, name });
+    let phase = if table().is_some() { crate::vr::dual::phase() } else { 0 };
+    m.marks.push(Mark { scope, name, phase });
 }
 
 /// At the close of `list`, behind everything recorded into it: the last
@@ -726,8 +729,38 @@ struct Sum {
 /// [`Sum`]s by mark name, per host queue.
 static SUMS: [Mutex<Option<std::collections::HashMap<String, Sum>>>; 2] = [const { Mutex::new(None) }; 2];
 
+/// `LARP_CARD_TABLE`, a file: with `LARP_CARD_TIMES`, every report adds all kinds of work to it, by
+/// queue, eye and draw list of the title.
+fn table() -> Option<&'static std::path::Path> {
+    static AT: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    AT.get_or_init(|| std::env::var_os("LARP_CARD_TABLE").filter(|p| times() && !p.is_empty()).map(Into::into)).as_deref()
+}
+static TABLE: Mutex<std::collections::BTreeMap<(usize, u64, String), Sum>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Lines of report, frames, queue, eye (0: none), draw list (-1: none), ms a frame, stretches a frame, name.
+fn write_table(frames: f64) {
+    use std::io::Write;
+    static REPORTS: AtomicU64 = AtomicU64::new(0);
+    let Some(path) = table() else { return };
+    let rows = std::mem::take(&mut *TABLE.lock().unwrap_or_else(|e| e.into_inner()));
+    let hz = [0, 1].map(|q| crate::host::host().and_then(|h| h.queue_clock(q)).map_or(0, |c| c.1).max(1) as f64);
+    let n = REPORTS.fetch_add(1, Ordering::Relaxed);
+    let text: String = rows.iter().map(|((queue, phase, name), s)| {
+        let (eye, list) = (phase >> 32, (*phase as u32) as i64 - 1);
+        format!("{n}\t{frames:.0}\t{queue}\t{eye}\t{list}\t{:.5}\t{:.2}\t{name}\n", s.ticks as f64 * 1e3 / hz[*queue] / frames, s.stretches as f64 / frames)
+    }).collect();
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(text.as_bytes()));
+}
+
 /// Adds a landed list's stretches to the sums of `queue`.
 fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
+    if table().is_some() {
+        let mut rows = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+        for (k, mark) in marks.iter().enumerate() {
+            let s = rows.entry((queue, mark.phase, mark.name.as_ref().to_owned())).or_default();
+            (s.stretches, s.ticks) = (s.stretches + 1, s.ticks + t[k + 1].saturating_sub(t[k]));
+        }
+    }
     let mut sums = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let sums = sums.get_or_insert_with(Default::default);
     for (k, mark) in marks.iter().enumerate() {
@@ -875,6 +908,7 @@ pub(crate) fn report() {
         return;
     }
     let frames = FRAMES.swap(0, Ordering::Relaxed).max(1) as f64;
+    write_table(frames);
     let mut all: Vec<(f64, f64, f64, String)> = Vec::new();
     let mut queues = [(0.0, 0); 2];
     // The draws again by the program of their last stage: one pixel
