@@ -405,7 +405,7 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
             .env("LARP_VR", "1")
             .env("LARP_VR_RESOLUTION", darner_res)
             .env("LARP_VR_AUTO_SCALE_PCT", cfg.vr_auto_scale_pct.clamp(1, 100).to_string())
-            .env("DARNER_FRAME_RATE", "unlimited")
+            .env("DARNER_FRAME_RATE", "1000")
             .env("DARNER_UPSCALER", darner_upscaler)
             .env("DARNER_UPSCALER_SCALE", darner_scale)
             .env("DARNER_MENU_FRAMEGEN", "0")
