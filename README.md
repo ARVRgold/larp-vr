@@ -24,6 +24,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Loose things** can be picked up, carried and thrown with either hand. So can the goods on shop shelves; what stands on them comes down with them. A small ring marks what is near, and turns pink when a hand can take it.
 - **Doors** follow the hand that holds them, and open for one that pushes.
 - **People:** with empty hands, close a grip on someone to grab them. Someone knocked out is searched with a short squeeze. Keep the grip closed and that arm, leg or shirt stays in your hand: the limp body hangs from it, drags along behind you, and flies when you swing it and let go. *People by Hand* can also carry them on the shoulder instead, the way the game does.
+- **Real punches:** hold a trigger and swing. A fist hurts whoever it meets, where it meets them, as much as it is fast, and enough of them knock someone out. An open hand pushes people away. Hold both fists before your face to block. *Real Punches* turns this off and brings back the game's own punch.
 - **Ladders** are climbed hand over hand, and food is eaten at your mouth.
 - **Your fingers** do what yours do on the controllers: point, thumb up, open hand, fist. With a gun the index finger lies along it until you touch the trigger.
 - **Pistols** are drawn a little larger (*Pistol Size*), and a flick of the wrist spins them on your finger until you squeeze the grip (*Spin Pistols*).
@@ -211,7 +212,7 @@ See the [upgrade instructions and VR guide](VR-README.md) before updating from v
 |---|---|
 | **Left / Right Thumbstick** | Left Stick / Right Stick |
 | **Left / Right Stick Click** | `L3` / `R3` |
-| **Left / Right Trigger** | `LT` / `RT` (analog). When unarmed on foot with Motion Controls on, hold **RT** (or **both triggers `LT+RT`** for two-handed boxing without drawing a gun) and **swing briskly** to punch. Hold **LT alone** to loot / carry bodies. |
+| **Left / Right Trigger** | `LT` / `RT` (analog). When unarmed on foot with Motion Controls on, hold **RT** (or **both triggers `LT+RT`** for two-handed boxing without drawing a gun) and **swing briskly** to punch, and hold both fists before your face to block. Hold **LT alone** to loot / carry bodies. |
 | **Left / Right Grip** | `LB` / `RB` (radial menus / cover — not fists) |
 | **Right A / B** | `A` / `B` (`B` also performs standard button melee) |
 | **Left X / Y** | `X` / `Y` |

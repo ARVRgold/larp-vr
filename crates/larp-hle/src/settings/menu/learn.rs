@@ -216,6 +216,10 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
     if vr::hand_grab() != 0 {
         foot.insert(9, key("Either grip at a loose thing", "Pick up, throw", BOTH, "Reach for a cone, a bottle, a box. When the controller buzzes, squeeze that grip and keep it held. Let go to put it down, or swing and let go to throw it."));
     }
+    if vr::hand_fists() != 0 {
+        let at = foot.iter().position(|k| k.does == block().does).unwrap_or(foot.len());
+        foot.splice(at..(at + 1).min(foot.len()), fists());
+    }
     if vr::hand_people() != 0 {
         foot.insert(9, key("Grip on someone lying down", "Search, carry", BOTH, if vr::hand_people() == 2 {
             "Reach down to someone who is knocked out. A short squeeze searches their pockets. Keep the grip squeezed to lift them onto your shoulder. Then grab them there and pull: slowly puts them down, fast throws them."
@@ -353,6 +357,14 @@ fn block() -> Key {
     key("A in a fight", "Block, dodge", pad::A | pad::LEFT_STICK, "While you fight with empty hands: blocks a punch. Push the left stick to a side with it to dodge.")
 }
 
+/// Fists that hit for themselves.
+fn fists() -> [Key; 2] {
+    [
+        key("Trigger and a swing", "Punch", pad::LEFT_TRIGGER | pad::RIGHT_TRIGGER, "With empty hands: hold a trigger to make a fist and hit somebody with it. It lands where your hand does, and a fast one hurts more. An open hand only pushes them away."),
+        key("Fists before your face", "Block", pad::FACE, "Hold both hands up in front of your face: blows hardly hurt you then. A with the left stick to a side still dodges."),
+    ]
+}
+
 fn two_hands() -> Key {
     if vr::two_hand_grab() == 0 {
         key("Left trigger at the weapon", "Hold with both hands", pad::LEFT_TRIGGER, "Bring the left hand to the front of the weapon and hold its trigger. That steadies the aim.")
@@ -465,6 +477,8 @@ struct Now {
     /// A hand is on the steering wheel, and a weapon is out there.
     steers: bool,
     gun: bool,
+    /// Both fists are up before the face.
+    guards: bool,
 }
 
 impl Now {
@@ -482,6 +496,7 @@ impl Now {
             holds: (0..2).any(crate::arm_ik::grab::holds),
             steers: crate::arm_ik::atwheel::holds(),
             gun: crate::arm_ik::weapon_out_in_vehicle(),
+            guards: crate::arm_ik::strike::guards(),
         }
     }
 
@@ -553,8 +568,12 @@ fn steps() -> Vec<Step> {
         }),
         after(EMPTY, step("Hold left trigger", "Talks: look at somebody near you and hold it. Do not use the right one, it punches.", pad::LEFT_TRIGGER, 900, |n| n.pad.left_trigger > 0.6)),
         after(EMPTY, step("X", "Hits. Keep away from people while you try it.", pad::X, 0, |n| n.pad.x && !n.both())),
-        after(EMPTY, step("Hold both triggers", "Fists: hold them and swing a hand to punch with it.", pad::LEFT_TRIGGER | pad::RIGHT_TRIGGER, 900, |n| n.pad.left_trigger.min(n.pad.right_trigger) > 0.6)),
-        after(EMPTY, step("A in a fight", "Blocks a punch. Push the left stick to a side with it to dodge.", pad::A | pad::LEFT_STICK, 0, |n| n.pad.a && !n.both())),
+        after(EMPTY, step("Hold both triggers", if vr::hand_fists() != 0 { "Makes fists. Swing one and it hits whoever it meets, harder when it is fast." } else { "Fists: hold them and swing a hand to punch with it." }, pad::LEFT_TRIGGER | pad::RIGHT_TRIGGER, 900, |n| n.pad.left_trigger.min(n.pad.right_trigger) > 0.6)),
+        after(EMPTY, if vr::hand_fists() != 0 {
+            step("Hands before your face", "Blocks. Hold both hands up in front of your face when somebody hits you.", pad::FACE, 500, |n| n.guards)
+        } else {
+            step("A in a fight", "Blocks a punch. Push the left stick to a side with it to dodge.", pad::A | pad::LEFT_STICK, 0, |n| n.pad.a && !n.both())
+        }),
     ];
     if phone_on_b() {
         all.push(after(EMPTY, step("B", "Tap it to take out the phone.", pad::B, 0, |n| n.phone)));

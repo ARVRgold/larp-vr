@@ -30,6 +30,8 @@ mod door;
 pub mod people;
 #[path = "limp.rs"]
 mod limp;
+#[path = "strike.rs"]
+pub mod strike;
 #[path = "climb.rs"]
 pub mod climb;
 #[path = "food.rs"]

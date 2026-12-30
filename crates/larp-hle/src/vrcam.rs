@@ -845,7 +845,8 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 };
                 // LarpCity VR: only with fists made, and never against crouching.
                 let fists = larp_gpu::vr::unarmed_fist_levels().iter().all(|&l| l > 0.3);
-                if fists || recently_swung {
+                // Fists that hit for themselves start no lunge, and a head that leans out of the way may.
+                if (fists || recently_swung) && !crate::arm_ik::strike::on() {
                     // Keep the camera tightly tethered to the player's eye socket during boxing/melee
                     // lunges and never allow leaning backward into the neck/head mesh.
                     // This camera leaves the head, so Late Head Warp must not bring it back.

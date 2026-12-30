@@ -107,6 +107,7 @@ struct Store {
     door_hands: door::Hands,
     door_near: [bool; 2],
     people: people::Hands,
+    fists: strike::Fists,
     climb: climb::Climb,
     food: food::Food,
     ticked: Option<Instant>,
@@ -131,6 +132,7 @@ impl Store {
             door_hands: door::Hands::NONE,
             door_near: [false; 2],
             people: people::Hands::NONE,
+            fists: strike::Fists::NONE,
             climb: climb::Climb::NONE,
             food: food::Food::NONE,
             ticked: None,
@@ -629,7 +631,7 @@ fn unhurt(base: usize, player: usize, now: Instant) {
 pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let base = BASE.load(Acquire);
     let (things, doors) = (vr::hand_grab() != 0, vr::hand_doors() != 0);
-    let on = things || doors || vr::hand_people() != 0 || vr::hand_climb() != 0 || vr::hand_food() != 0;
+    let on = things || doors || vr::hand_people() != 0 || vr::hand_climb() != 0 || vr::hand_food() != 0 || strike::on();
     if base == 0 || (!on && !holds(0) && !holds(1)) || !known(base) {
         return;
     }
@@ -663,6 +665,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let poses: [Option<Pose>; 2] = std::array::from_fn(|k| frame.and_then(|f| f.targets[k].and_then(|t| Pose::new(f.body, t.wrist, t.rotation))).filter(|_| free[k]));
     // The hand with the food in it is not a free one.
     let palms = std::array::from_fn(|k| frame.and_then(|f| f.targets[k].and_then(|t| Pose::new(f.body, t.wrist, t.rotation))).map(|p| p.palm(k)));
+    let palms: [Option<V>; 2] = palms;
     s.food.tick(base, player, palms, frame.map(|f| f.view), now);
     let mut presses = [false; 2];
     for k in 0..2 {
@@ -754,8 +757,15 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     });
     // Then somebody, then a door.
     let felt = s.people.step(base, player, feet, hands, now);
+    let hits = if let Some((feet, frame)) = feet.zip(frame) {
+        let hand = |k: usize| palms[k].filter(|_| matches!(s.hand[k], Hand::Empty) && !s.people.holds_on(k) && !s.door_hands.holds(k));
+        s.fists.step(base, player, feet, [hand(0), hand(1)], &frame.view, s.people.around(), now)
+    } else {
+        s.fists.rest(base, player, now);
+        [None; 2]
+    };
     for k in 0..2 {
-        if let Some((strength, ms)) = felt[k] {
+        if let Some((strength, ms)) = hits[k].or(felt[k]) {
             vr::pulse(k, strength, ms);
         }
         if !doors || s.people.busy(k) {

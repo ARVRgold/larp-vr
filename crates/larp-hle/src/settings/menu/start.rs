@@ -76,7 +76,7 @@ fn group(row: VrRow) -> usize {
         | HybridFill | HybridReflect => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | VirtualStock | ManualReload
         | RevolverReload | WeaponRecoil | ShotgunPump | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
-        | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandClimb | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
+        | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | HandClimb | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
         ButtonLayout | HandSteering | PhoneHand | DpadMod | PhoneControls | PhoneSize | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives => 3,
         HudScale | HudFollow | AimHud3d | MenuScreen | CutsceneView | EdgeFade => 4,

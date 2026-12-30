@@ -3180,7 +3180,7 @@ mod host {
         });
 
         let fist_mode = larp_gpu::vr::unarmed_fist_mode();
-        let swings = (fist_mode || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
+        let swings = ((fist_mode && !crate::arm_ik::strike::on()) || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
         use larp_gpu::vr::{Presses, pressed as by_hand};
         for (on, button) in [
             (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y),
@@ -3282,7 +3282,7 @@ mod host {
             buttons |= B;
         }
         let fist_mode = larp_gpu::vr::unarmed_fist_mode();
-        let swing_punch = (fist_mode || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
+        let swing_punch = ((fist_mode && !crate::arm_ik::strike::on()) || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
         // Releasing the modifier before X must not send an extra X action.
         let consumed = super::menu_x_consumed(vr.x, thumbrest_mod || both_grips,
             MENU_X.load(std::sync::atomic::Ordering::Relaxed));

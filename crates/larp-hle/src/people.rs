@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering::AcqRel};
 const PEOPLE: usize = 0x0ABB_E7C0 + 3 * 8;
 /// How near a palm lies on somebody: how thick a body and a limb are, and what is added for one who
 /// stands, who lies (a player on a chair does not reach the ground) and who is on the shoulder (m).
-const BODY: f32 = 0.17;
-const LIMB: f32 = 0.08;
+pub(super) const BODY: f32 = 0.17;
+pub(super) const LIMB: f32 = 0.08;
 const STANDS: f32 = 0.12;
 const LIES: f32 = 0.32;
 const ON_SHOULDER: f32 = 0.18;
@@ -37,7 +37,7 @@ const JOINTS: [&str; 15] = [
     "SKEL_L_UpperArm", "SKEL_L_Forearm", "SKEL_L_Hand", "SKEL_R_UpperArm", "SKEL_R_Forearm", "SKEL_R_Hand",
     "SKEL_L_Thigh", "SKEL_L_Calf", "SKEL_L_Foot", "SKEL_R_Thigh", "SKEL_R_Calf", "SKEL_R_Foot",
 ];
-const PARTS: [(usize, usize, f32); 10] = [
+pub(super) const PARTS: [(usize, usize, f32); 10] = [
     (0, 1, BODY), (1, 2, LIMB), (3, 4, LIMB), (4, 5, LIMB), (6, 7, LIMB), (7, 8, LIMB), (9, 10, LIMB), (10, 11, LIMB), (12, 13, LIMB), (13, 14, LIMB),
 ];
 
@@ -99,16 +99,16 @@ enum Is {
 }
 
 /// Somebody near, with where their joints were a moment ago.
-struct Body {
-    who: grab::Thing,
+pub(super) struct Body {
+    pub who: grab::Thing,
     is: Is,
-    joints: [Option<V>; JOINTS.len()],
+    pub joints: [Option<V>; JOINTS.len()],
 }
 impl Body {
     /// `at`: their own point; `player`: the player's. Both are a metre above the ground they stand on.
     /// `out`: knocked out; `held`: they hang from a hand.
     /// None: somebody who lies there of their own will is left alone.
-    fn new(who: grab::Thing, joints: [Option<V>; JOINTS.len()], at: V, player: V, out: bool, held: bool) -> Option<Self> {
+    pub(super) fn new(who: grab::Thing, joints: [Option<V>; JOINTS.len()], at: V, player: V, out: bool, held: bool) -> Option<Self> {
         let off = sub(at, player);
         let is = match (joints[0], joints[2]) {
             _ if held => Is::Lying,
@@ -119,6 +119,15 @@ impl Body {
             _ => Is::Up,
         };
         Some(Self { who, is, joints })
+    }
+
+    pub(super) fn lies(&self) -> bool {
+        self.is == Is::Lying
+    }
+
+    /// Not on the player's own shoulder.
+    pub(super) fn apart(&self) -> bool {
+        self.is != Is::Carried
     }
 
     /// The point of them a palm there takes hold of.
@@ -268,6 +277,16 @@ impl Hands {
         self.near[k] || self.grips[k] != Grip::Open
     }
 
+    /// That hand is closed on them.
+    pub(super) fn holds_on(&self, k: usize) -> bool {
+        self.grips[k] != Grip::Open
+    }
+
+    /// Who is near.
+    pub(super) fn around(&self) -> &[Body] {
+        &self.around
+    }
+
     fn look(&mut self, base: usize, player: usize, feet: V) {
         let Some(pool) = grab::Pool::at(base + PEOPLE) else { return };
         let mut found = Vec::new();
@@ -361,7 +380,7 @@ impl Hands {
             }
             self.hold = goes_on.then_some(hold);
         }
-        if on
+        if (on || strike::on())
             && let Some(feet) = feet
             && self.looked.is_none_or(|at| now.saturating_duration_since(at) > AGAIN)
         {

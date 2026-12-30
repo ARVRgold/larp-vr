@@ -167,6 +167,22 @@ impl Hold {
     }
 }
 
+/// A push (N s) for somebody at a place on them. What they do about it is the title's: they find
+/// their feet again, or fall.
+pub(super) fn shove(base: usize, entity: usize, at: V, give: V) -> bool {
+    if !ready(base) || go_limp(base, entity).is_none() {
+        return false;
+    }
+    let Some((own, parts)) = parts(entity) else { return false };
+    let far = |p: V| length(sub(p, at));
+    let Some((part, _)) = parts.iter().enumerate().min_by(|a, b| far(a.1.1).total_cmp(&far(b.1.1))) else { return false };
+    let args = grab::Args::default().entity(grab::handle(base, entity)).slot(AT_ONCE).vector(give).vector(sub(at, own));
+    let args = args.slot(part as u64).yes(false).yes(false).yes(false).yes(false).yes(false);
+    // SAFETY: the command's own arguments, on the title's thread with a live person.
+    unsafe { grab::run(base, PUSH, args, 0) };
+    true
+}
+
 /// How somebody let go of flies on.
 pub(super) fn thrown(hand: V) -> Option<V> {
     let s = length(hand);

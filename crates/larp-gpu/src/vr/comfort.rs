@@ -84,6 +84,9 @@ option!(HAND_DOORS, hand_doors, set_hand_doors, 1, 1);
 // A grip closed on somebody holds them, with nothing in the hands. As above. Who is knocked out
 // 1: stays in the hand, 2: goes onto the shoulder.
 option!(HAND_PEOPLE, hand_people, set_hand_people, 2, 1);
+// Fists hit who they meet, as hard as they are fast, and catch blows before the face. Off, a swing
+// is the title's button for its own punch.
+option!(HAND_FISTS, hand_fists, set_hand_fists, 1, 1);
 // The performance panel and the practice board are a layer of their own that keeps still before
 // the eyes; 0: drawn into the title's picture.
 option!(HEAD_PANELS, head_panels, set_head_panels, 1, 1);
