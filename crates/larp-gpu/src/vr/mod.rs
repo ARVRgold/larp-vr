@@ -1978,8 +1978,10 @@ impl FrameModes {
     fn tangents(self, vfov:f32, aspect:f32, overlay_open:bool, head_on:bool,
         fixed_tw:f32, fscale:f32, hfov_deg:u32, menu_deg:u32) -> (f32,f32) {
         if overlay_open {
-            // F10 menu: compact 0.70x panel right in front of you.
-            let th = ((vfov * 0.5).tan() * 0.70).clamp(0.20, 2.0);
+            // F10 menu: grows with the size chosen for the title's own menus, never below a
+            // compact 0.70x panel right in front of you, and no wider than a headset shows.
+            let own = ((vfov * 0.5).tan() * 0.70).clamp(0.20, 2.0);
+            let th = own.max((menu_deg as f32 * 0.5).to_radians().tan().min(0.84));
             (th * aspect, th)
         } else if self.display != 0 {
             // Explicit 3D Screen (Theater) mode with user-chosen screen size.
@@ -6491,6 +6493,9 @@ mod tests {
             }
             assert_eq!(modes.tangents(fov,aspect,false,true,1.2,1.,0,0),(1.2,1.2/aspect));
             assert!((modes.tangents(fov,aspect,true,false,0.,1.,0,0).1-0.70).abs()<1e-6);
+            // The F10 menu follows a larger Menu & Cutscene Screen and ignores a smaller one.
+            assert!((modes.tangents(fov,aspect,true,false,0.,1.,0,55).1-0.70).abs()<1e-6);
+            assert!((modes.tangents(fov,aspect,true,false,0.,1.,0,80).1-40f32.to_radians().tan()).abs()<1e-6);
         }
     }
 
