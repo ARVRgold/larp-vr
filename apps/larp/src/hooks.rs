@@ -3096,6 +3096,37 @@ extern "C" fn first_person_select() {
     )
 }
 
+/// The title's wait for its third-person camera at the end of a scope or
+/// binocular view as it was, and where the title goes on without it
+/// (`larp_game::hooks::FirstPerson`).
+static SCOPE_WAIT: AtomicUsize = AtomicUsize::new(0);
+static SCOPE_WAITED: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn first_person_held() -> bool {
+    larp_hle::firstperson::on()
+}
+
+/// In place of that wait, during which the title hides the player: skipped
+/// while first person is held, as the third-person camera does not come
+/// back and the player's body, hands and weapon would stay hidden. The
+/// title's stack is on 16 bytes here and no caller-saved register is in use.
+#[unsafe(naked)]
+extern "C" fn first_person_scope_wait() {
+    core::arch::naked_asm!(
+        "sub rsp, 0x20",
+        "call {held}",
+        "add rsp, 0x20",
+        "test al, al",
+        "jne 2f",
+        "jmp qword ptr [rip + {wait}]",
+        "2:",
+        "jmp qword ptr [rip + {waited}]",
+        held = sym first_person_held,
+        wait = sym SCOPE_WAIT,
+        waited = sym SCOPE_WAITED,
+    )
+}
+
 /// Detours the title's camera selector in the image at `base`, if it is a
 /// build we have it for: the `first_person` option (the settings file, the
 /// menu's row, F7) then switches the title's first-person view. Call
@@ -3117,6 +3148,15 @@ pub fn first_person(blake3_hex: &str, base: usize) {
             tracing::debug!("hook: the camera selector at title+{:#x} (first-person view, F7 or the menu)", f.rva);
             // SAFETY: same idle, hash-identified image as the selector above.
             unsafe { crate::first_person_fov::install(blake3_hex, base) };
+            SCOPE_WAITED.store(base + p.scope_waited, Ordering::Release);
+            let f = &p.scope_wait;
+            // SAFETY: as above. Not a function's start, but whole instructions that are jumped to
+            // at the first only; the hook goes on in the same function, at one of its two ways.
+            if let Err(e) = unsafe {
+                larp_loader::detour(base + f.rva, f.entry, f.rip_relative, first_person_scope_wait as *const () as usize, &SCOPE_WAIT)
+            } {
+                tracing::warn!("hook: the end of a scope view at title+{:#x} not placed: {e}; in first person the player stays hidden after it", f.rva);
+            }
         }
         Err(e) => tracing::warn!("hook: the camera selector at title+{:#x} not placed: {e}; the first-person option does nothing", f.rva),
     }
