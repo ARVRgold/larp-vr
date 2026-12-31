@@ -909,6 +909,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         let vehicle = crate::vehicle::vehicle().filter(|_| in_vehicle && !is_third_person && !in_cutscene);
         larp_gpu::vr::set_mirrors_together(vehicle.is_some());
         crate::arm_ik::mirrors::look(vehicle, f[3], total_delta);
+        crate::arm_ik::lean::look(vehicle, total_delta);
         // Use the center camera, before any per-eye shift.
         if !larp_gpu::vr::synced_freeze_active() && shot != Shot::Away {
             crate::arm_ik::camera(*f, total_delta);

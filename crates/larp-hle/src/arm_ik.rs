@@ -56,6 +56,8 @@ mod damping;
 pub mod arsenal;
 #[path = "atwheel.rs"]
 pub mod atwheel;
+#[path = "lean.rs"]
+pub mod lean;
 #[path = "helm.rs"]
 mod helm;
 #[cfg(feature = "lab")]

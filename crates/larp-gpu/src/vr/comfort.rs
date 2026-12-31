@@ -120,6 +120,8 @@ option!(VEHICLE_FORWARD, vehicle_forward, set_vehicle_forward, 1, 1);
 option!(VEHICLE_HANDS, vehicle_hands, set_vehicle_hands, 1, 1);
 // The left stick is gas and brake, too. Only with [`one_job_per_hand`].
 option!(STICK_DRIVES, stick_drives, set_stick_drives, 1, 1);
+// The head to the side steers a motorcycle. As above.
+option!(BIKE_LEAN, bike_lean, set_bike_lean, 1, 1);
 // Ladders are climbed with the hands, and food is eaten at the mouth. As above.
 option!(HAND_CLIMB, hand_climb, set_hand_climb, 1, 1);
 option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);

@@ -329,6 +329,7 @@ enum VrRow {
     VehicleForward,
     VehicleHands,
     StickDrives,
+    BikeLean,
     WeaponForward,
     WeaponUp,
     WeaponRight,
@@ -425,6 +426,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::VehicleForward,
     VrRow::VehicleHands,
     VrRow::StickDrives,
+    VrRow::BikeLean,
     VrRow::VirtualStock,
     VrRow::Recenter,
     VrRow::AfwNear,
@@ -850,7 +852,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::AimEye => vec!["Off (Both Eyes)".into(), "Right Eye".into(), "Left Eye".into()],
         VrRow::Holsters => vec!["Off".into(), "Last Weapon".into(), "Each Its Own".into()],
         VrRow::VehicleHands => vec!["On the Wheel".into(), "Yours".into()],
-        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::WheelLaser | VrRow::VehicleForward | VrRow::StickDrives | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandClimb | VrRow::HandFood => vec!["Off".into(), "On".into()],
+        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::WheelLaser | VrRow::VehicleForward | VrRow::StickDrives | VrRow::BikeLean | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandClimb | VrRow::HandFood => vec!["Off".into(), "On".into()],
         VrRow::HandPeople => vec!["Off".into(), "Hold in the Hand".into(), "Carry on the Shoulder".into()],
         VrRow::HandFists | VrRow::GunThreat | VrRow::PeopleStagger => vec!["Off".into(), "On".into()],
         VrRow::ButtonLayout => vec!["Classic".into(), "One Job Per Hand".into()],
@@ -1052,6 +1054,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::VehicleForward => vr::vehicle_forward() as usize,
         VrRow::VehicleHands => vr::vehicle_hands() as usize,
         VrRow::StickDrives => vr::stick_drives() as usize,
+        VrRow::BikeLean => vr::bike_lean() as usize,
         VrRow::ShotgunPump => vr::shotgun_pump() as usize,
         VrRow::RifleBolt => vr::bolt_by_hand() as usize,
         VrRow::ReloadArrows => vr::reload_arrows() as usize,
@@ -1459,6 +1462,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::VehicleForward => vr::set_vehicle_forward(idx as u32),
         VrRow::VehicleHands => vr::set_vehicle_hands(idx as u32),
         VrRow::StickDrives => vr::set_stick_drives(idx as u32),
+        VrRow::BikeLean => vr::set_bike_lean(idx as u32),
         VrRow::ShotgunPump => vr::set_shotgun_pump(idx as u32),
         VrRow::RifleBolt => vr::set_bolt_by_hand(idx as u32),
         VrRow::ReloadArrows => vr::set_reload_arrows(idx as u32),
@@ -1588,6 +1592,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::VehicleForward => ("Face Forward in Vehicles", "When you get into a vehicle, the way you look at that moment becomes straight ahead in it, so you never sit there turned to the side."),
         VrRow::VehicleHands => ("Hands in Vehicles", "Yours: your hands go where you hold them. Close a grip at the steering wheel to take hold of it and steer. Anywhere else the left grip is the phone and the D-pad, the right one your weapon. On the Wheel: they stay on it until you take out the phone or a weapon."),
         VrRow::StickDrives => ("Drive With the Left Stick", "Push the left stick forward to drive and pull it back to brake and to reverse, as well as with the triggers. That leaves the triggers to your weapon."),
+        VrRow::BikeLean => ("Lean to Steer", "On a motorcycle, lean your head and body to the side and it turns there, on top of the stick and your hands. Straight ahead is how you sat when you got on."),
         VrRow::LaserMenu => ("Menu Laser Pointer", "Point at this menu with the right controller: the trigger chooses, the right stick scrolls."),
         VrRow::WeaponSeat => ("Gun Grip", "As the Game Holds It: the web of your thumb lies on the back of the grip and the barrel is in line with your forearm. Earlier versions tilted the barrel down by 10 degrees. Shots go where the barrel points."),
         VrRow::HeldSize => ("Held Item Size", "How large weapons, binoculars and other things in your hands are drawn."),
@@ -2741,14 +2746,14 @@ fn vr_value_at(item: VrRow) -> u16 {
 fn left_out(item: VrRow) -> bool {
     match item {
         VrRow::DpadMod | VrRow::PhoneControls => larp_gpu::vr::one_job_per_hand(),
-        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
+        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::BikeLean | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
         _ => false,
     }
 }
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
+        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::BikeLean | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
         _ if left_out(item) => ("Classic only", Tone::Fixed),
         VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists
         | VrRow::ViewTilt | VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => ("restart", Tone::Later),

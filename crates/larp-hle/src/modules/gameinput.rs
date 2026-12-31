@@ -3232,6 +3232,9 @@ mod host {
         {
             left_x = (left_x + steer).clamp(-1.0, 1.0);
         }
+        if place == Place::Wheel && !phone {
+            left_x = (left_x + crate::arm_ik::lean::steer()).clamp(-1.0, 1.0);
+        }
         let pointed = menumouse::vr_pointer(larp_gpu::vr::map_pointer_uv(), trig_dz(vr.right_trigger), right_y);
         buttons |= pointed.buttons;
         let triggers = [brake, gas];
