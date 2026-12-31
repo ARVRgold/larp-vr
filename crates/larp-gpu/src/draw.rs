@@ -6966,9 +6966,10 @@ impl State {
                     None => &mut stack_values[..dwords],
                 };
                 let mut probe_offset = None;
+                let mut mirrors = None;
                 for u in &t.host.user_data {
                     if u.root == RootType::Other(crate::shader_replace::USER_NATIVE_MIRROR) {
-                        values[u.index as usize] = crate::vr::mirrors_together().to_bits();
+                        values[u.index as usize] = mirrors.get_or_insert_with(crate::vr::dual::mirrors)[u.dword as usize];
                         continue;
                     }
                     if matches!(u.root, RootType::Other(crate::shader_replace::USER_NATIVE_PROBE

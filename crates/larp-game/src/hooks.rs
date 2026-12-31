@@ -1273,6 +1273,9 @@ pub struct Hooks {
     pub first_person: Option<FirstPerson>,
     /// Player skinning palette builders, as identified by Kestrel Next v0.20.1.
     pub arm_palettes: [Function; 2],
+    /// What the second of them ends in, and what the title calls by itself for a palette whose
+    /// place it already has: skeleton, place, count, list of bones.
+    pub palette_fill: Function,
     /// Kestrel Next rendering callbacks for attached entity transforms.
     pub prop_matrix: Function,
     pub prop_lookup: Function,
@@ -2042,6 +2045,8 @@ const HOOKS: &[Hooks] = &[Hooks {
         Function { rva: 0x4e332b0, entry: &[0x41,0x57,0x41,0x56,0x41,0x55], rip_relative: &[] },
         Function { rva: 0x534d620, entry: &[0x41,0x57,0x41,0x56,0x41,0x54], rip_relative: &[] },
     ],
+    // push r15, r14, r13.
+    palette_fill: Function { rva: 0x534dba0, entry: &[0x41,0x57,0x41,0x56,0x41,0x55], rip_relative: &[] },
     first_person: Some(FirstPerson {
         // push r15, r14, rsi, rdi, rbx.
         select: Function { rva: 0x83_17A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },

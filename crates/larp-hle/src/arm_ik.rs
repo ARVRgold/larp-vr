@@ -1577,7 +1577,33 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 #[must_use]
 pub struct Restore {
     entries: Vec<(*mut Bone, Bone)>,
+    shines: Vec<mirrors::Shine>,
     _guard: std::sync::MutexGuard<'static, ()>,
+}
+impl Restore {
+    /// What is left to do in the finished palette: `out` says where it is and how long.
+    ///
+    /// # Safety
+    /// Right after the title's own builder, with its own arguments.
+    pub unsafe fn built(&self, s: usize, out: usize, remap: usize, count: usize, lead: bool) {
+        if !self.shines.is_empty()
+            && let Some((first, all)) = read::<usize>(out).zip(read::<u32>(out + 8))
+        {
+            // SAFETY: the same call.
+            unsafe { mirrors::after(&self.shines, s, (first, all as usize), remap, count, lead) };
+        }
+    }
+
+    /// The same for a palette of `count` matrices from `first` on.
+    ///
+    /// # Safety
+    /// As [`Restore::built`].
+    pub unsafe fn filled(&self, s: usize, first: usize, remap: usize, count: usize) {
+        if !self.shines.is_empty() {
+            // SAFETY: the same call.
+            unsafe { mirrors::after(&self.shines, s, (first, count), remap, count, false) };
+        }
+    }
 }
 impl Drop for Restore {
     fn drop(&mut self) {
@@ -1637,6 +1663,7 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
     };
     let mut saved = Restore {
         entries: Vec::with_capacity(plan.changes.len()),
+        shines: Vec::new(),
         _guard: guard,
     };
     for &(idx, next) in &plan.changes {
@@ -1871,6 +1898,19 @@ fn primary(instance: usize, out: usize) -> bool {
     instance != 0 && matches!(out.checked_sub(instance), Some(0x268 | 0x2a8))
 }
 
+
+/// The mirrors alone, for the writer below the builders: the title calls it by itself for vehicles
+/// under way. Nothing when a builder has already prepared the skeleton.
+///
+/// # Safety
+/// As [`before`].
+pub unsafe fn before_fill(s: usize) -> Option<Restore> {
+    if s < 65536 {
+        return None;
+    }
+    // SAFETY: the same callback.
+    unsafe { mirrors::before(s) }
+}
 
 /// # Safety
 /// Called only for a live title palette build. The returned guard must remain

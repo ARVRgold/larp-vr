@@ -45,6 +45,8 @@ struct AfwFrameRecord {
     prev_union_cam: Matrix,
     sym_fov: [math::Fovf; 2],
     prev_sym_fov: [math::Fovf; 2],
+    /// `comfort::mirrors` at the time of this camera.
+    mirrors: super::comfort::Mirrors,
 }
 mod afw_state {
     pub(super) use super::AfwFrameRecord;
@@ -167,6 +169,11 @@ fn same_update_has_two_unique_dispatches() {
     assert!(history_tag(0, 2).is_none());
 }
 
+/// What the tracers of reflections are told of a vehicle's mirrors: the same for both eyes of a frame.
+pub(crate) fn mirrors() -> super::comfort::Mirrors {
+    stereo_hooks::active_stereo_record().map_or_else(super::comfort::mirrors, |rec| rec.mirrors)
+}
+
 pub fn reset() {
     HISTORY_RESET.store(true, Release);
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -234,6 +241,7 @@ pub fn record(center: Matrix, vfov: f32, tag: u32, space: u32) {
         prev_union_cam: prev.map_or(center, |p| p.union_cam),
         sym_fov: fovs,
         prev_sym_fov: prev.map_or(fovs, |p| p.sym_fov),
+        mirrors: super::comfort::mirrors(),
     };
     g[idx as usize % 32] = Some(rec);
     *last = Some(rec);

@@ -209,16 +209,59 @@ option!(CUTSCENE_VIEW, cutscene_view, set_cutscene_view, 2, 1);
 option!(FILM_BLUR, film_blur, set_film_blur, 1);
 // The mirrors of the vehicle the player sits in: 0 as the title has them, 1 turned to the player's
 // head and with nearly the same view for both eyes. They are hardly wider than the eyes are apart:
-// as they are, one eye sees the road and the other the inside of the vehicle.
-option!(CAR_MIRRORS, car_mirrors, set_car_mirrors, 1, 1);
-static MIRRORS_TOGETHER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The player looks out of a vehicle's inside.
-pub fn set_mirrors_together(on: bool) {
-    MIRRORS_TOGETHER.store(on && car_mirrors() != 0, Relaxed);
+// as they are, one eye sees the road and the other the inside of the vehicle. 2 besides curved, as
+// real ones at the sides are: they show more of the road, and smaller.
+option!(CAR_MIRRORS, car_mirrors, set_car_mirrors, 2, 2);
+/// What the tracers of reflections are told of the mirrors, 0 in the first for nothing. There the
+/// highest bit is for seen from nearly the middle of the eyes, the next for curved, and then come
+/// 15 bits each for where straight back goes on the level and for its height. After it the
+/// mirrors from the middle of the eyes, in the world's directions (m): the one in the middle of
+/// the vehicle, the left and the right one.
+pub type Mirrors = [u32; 10];
+static MIRRORS: std::sync::Mutex<Mirrors> = std::sync::Mutex::new([0; 10]);
+/// The player looks out of a vehicle's inside: the way straight back from it, and its mirrors.
+pub fn set_mirrors(seen: Option<([f32; 3], [Option<[f32; 3]>; 3])>) {
+    *MIRRORS.lock().unwrap_or_else(|e| e.into_inner()) = seen.map_or([0; 10], |(back, at)| told(car_mirrors(), back, at));
 }
-/// How far each eye's mirrors are seen from the middle of the eyes instead: 0 not at all, 1 all the way.
-pub fn mirrors_together() -> f32 {
-    if MIRRORS_TOGETHER.load(Relaxed) { 0.75 } else { 0.0 }
+/// How the glasses at the left and the right were found to stand in the world since the last call,
+/// each with the way straight back from the vehicle in that picture.
+pub fn mirror_normals() -> [Option<([f32; 3], [f32; 3])>; 2] {
+    crate::rt::mirror_normals().map(|seen| seen.map(|(normal, word)| (normal, straight_back(word))))
+}
+fn straight_back(word: u32) -> [f32; 3] {
+    let round = ((word >> 15 & 0x7fff) as f32 / 32767.0 - 0.5) * std::f32::consts::TAU;
+    let z = (word & 0x7fff) as f32 / 16383.5 - 1.0;
+    let level = (1.0 - z * z).max(0.0).sqrt();
+    [round.cos() * level, round.sin() * level, z]
+}
+pub(crate) fn mirrors() -> Mirrors {
+    *MIRRORS.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn told(how: u32, back: [f32; 3], at: [Option<[f32; 3]>; 3]) -> Mirrors {
+    let mut out = [0; 10];
+    if how == 0 {
+        return out;
+    }
+    let part = |v: f32| ((v.clamp(0.0, 1.0) * 32767.0).round()) as u32;
+    let round = back[1].atan2(back[0]) / std::f32::consts::TAU + 0.5;
+    out[0] = 1 << 31 | u32::from(how == 2) << 30 | part(round) << 15 | part(back[2] * 0.5 + 0.5);
+    for (i, v) in at.iter().flat_map(|at| at.unwrap_or([1.0e3; 3])).enumerate() {
+        out[1 + i] = v.to_bits();
+    }
+    out
+}
+#[test]
+fn the_way_back_fits_beside_the_switches() {
+    for back in [[0.0f32, -1.0, 0.0], [0.6, 0.0, 0.8], [-1.0, 0.0, 0.0], [-0.48, 0.64, -0.6]] {
+        let w = told(2, back, [None; 3])[0];
+        assert_eq!(w >> 30, 3);
+        assert!(straight_back(w).iter().zip(back).all(|(a, b)| (a - b).abs() < 3e-4), "{back:?} {:?}", straight_back(w));
+    }
+    let left = [None, Some([-0.5, 0.25, -0.125]), None];
+    assert_eq!(told(0, [0.0, 1.0, 0.0], left), [0; 10]);
+    let one = told(1, [0.0, 1.0, 0.0], left);
+    assert_eq!((one[0] >> 30, one[4..7].iter().map(|&v| f32::from_bits(v)).collect::<Vec<_>>()), (2, vec![-0.5, 0.25, -0.125]));
+    assert!(f32::from_bits(one[1]) > 100.0 && f32::from_bits(one[9]) > 100.0);
 }
 /// The title looks at a thing up close through a narrow lens from elsewhere than the player's eyes:
 /// a keypad, a cap being tried on. Life-size it would be small and far, so it is flat in every view.

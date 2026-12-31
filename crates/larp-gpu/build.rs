@@ -138,7 +138,10 @@ fn native_probe_shaders() {
                 // The views' heap places take c5 in the tracers of reflections.
                 if mirrors(id) {
                     hlsl.push_str("    float3 nativeProbeOffset : packoffset(c6);\n");
-                    hlsl.push_str("    float nativeMirrorsTogether : packoffset(c6.w);\n");
+                    hlsl.push_str("    uint nativeMirrors : packoffset(c6.w);\n");
+                    for (i, name) in ["Middle", "Left", "Right"].iter().enumerate() {
+                        hlsl.push_str(&format!("    float3 nativeMirror{name} : packoffset(c{});\n", 7 + i));
+                    }
                 } else {
                     hlsl.push_str("    float3 nativeProbeOffset : packoffset(c5);\n");
                 }
@@ -170,14 +173,33 @@ fn native_probe_shaders() {
 // direction, the view's turned back at the surface, is taken from nearer the middle of the eyes.
 // The place on the mirror stays. A second trace of the same ray, from where the first gave up,
 // goes on in the same direction.
+// A curved mirror shows more around what its middle does. The switches and places are
+// `vr::comfort::Mirrors`. How a glass at the side really stands is in the ray, and is noted for
+// `rt::mirror_normals`: larp-hle turns it by that. The ray itself must not turn by much: what it
+// hits is lit by a later program, which takes the direction from the glass again.
 const NATIVE_MIRROR: &str = "
 static float3 nativeMirrorAt;
 static float3 nativeMirrorWas;
 static float3 nativeMirrorNow;
 static bool nativeMirrorSet = false;
+bool nativeMirrorCurve(float3 centre, float outwards, uint note, float3 at, float3 normal)
+{
+    float away = dot(centre - at, centre - at);
+    if (away > 0.09f) { return false; }
+    if (note != 0u && away < 0.0036f) { rt_counts.Store4(note, uint4(asuint(normal), nativeMirrors)); }
+    if ((nativeMirrors & 0x40000000u) == 0u) { return true; }
+    float round = (float((nativeMirrors >> 15) & 0x7fffu) / 32767.0f - 0.5f) * 6.2831853f;
+    float up = float(nativeMirrors & 0x7fffu) / 16383.5f - 1.0f;
+    float3 back = float3(float2(cos(round), sin(round)) * sqrt(saturate(1.0f - up * up)), up);
+    float3 aim = normalize(back + float3(-back.y, back.x, 0.0f) * (outwards * 0.09f));
+    float along = dot(nativeMirrorNow, aim);
+    float curve = lerp(1.0f, 1.8f, smoothstep(0.80f, 0.95f, along));
+    nativeMirrorNow = normalize(aim * along + (nativeMirrorNow - aim * along) * curve);
+    return true;
+}
 void nativeMirror(inout RayDesc ray)
 {
-    if (nativeMirrorsTogether == 0.0f) { return; }
+    if (nativeMirrors == 0u) { return; }
     if (!nativeMirrorSet || any(abs(ray.Direction - nativeMirrorWas) > 1e-6f))
     {
         nativeMirrorSet = true;
@@ -188,13 +210,24 @@ void nativeMirror(inout RayDesc ray)
         float3 seen = ray.Origin / max(away, 1e-4f);
         float3 normal = ray.Direction - seen;
         float bent = dot(normal, normal);
-        float3 other = ray.Origin + nativeProbeOffset * (nativeMirrorsTogether * saturate((2.6f - away) / 0.8f));
+        float together = 0.75f * saturate((2.6f - away) / 0.8f);
+        float3 other = ray.Origin + nativeProbeOffset * together;
         if (bent > 1e-6f && dot(other, other) > 1e-4f)
         {
             normal *= rsqrt(bent);
-            other = normalize(other);
-            float into = dot(other, normal);
-            if (into < 0.0f) { nativeMirrorNow = other - 2.0f * into * normal; }
+            float3 to = normalize(other);
+            float into = dot(to, normal);
+            if (into < 0.0f)
+            {
+                nativeMirrorNow = to - 2.0f * into * normal;
+                // From the middle of the eyes, as the places are.
+                float3 at = ray.Origin + nativeProbeOffset;
+                if (!nativeMirrorCurve(nativeMirrorMiddle, 0.0f, 0u, at, normal)
+                    && !nativeMirrorCurve(nativeMirrorLeft, -1.0f, 34064u, at, normal))
+                {
+                    nativeMirrorCurve(nativeMirrorRight, 1.0f, 34080u, at, normal);
+                }
+            }
         }
     }
     ray.Origin += (nativeMirrorNow - nativeMirrorWas) * dot(ray.Origin - nativeMirrorAt, nativeMirrorWas);

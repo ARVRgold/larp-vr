@@ -5248,6 +5248,7 @@ mod tests {
             prev_union_cam: m,
             sym_fov: [f; 2],
             prev_sym_fov: [f; 2],
+            mirrors: [0; 10],
         };
         ORIG_FREE_DRAW_LIST.store(release as *const () as usize, Ordering::Release);
         unsafe {
@@ -5305,6 +5306,7 @@ fn viewports_use_world_sector_and_no_interocular_velocity() {
         prev_union_cam: center,
         sym_fov: [f; 2],
         prev_sym_fov: [f; 2],
+        mirrors: [0; 10],
     };
     let mut src = AlignedViewport([0; GRC_VIEWPORT_SIZE]);
     let ptr = src.0.as_mut_ptr() as usize;

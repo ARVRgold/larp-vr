@@ -3876,16 +3876,41 @@ extern "system" fn build_arms(s:usize,out:usize,flags:u32,remap:usize,count:u16,
     // SAFETY: installed only for the verified title and the matching ABI.
     let original:extern "system" fn(usize,usize,u32,usize,u16,u8,u8)->usize=
         unsafe{std::mem::transmute(ARM_BUILD.load(Ordering::Acquire))};
-    let _pose=unsafe{larp_hle::arm_ik::before(s,out)};
-    original(s,out,flags,remap,count,a,b)
+    let pose=unsafe{larp_hle::arm_ik::before(s,out)};
+    let built=original(s,out,flags,remap,count,a,b);
+    if let Some(pose)=&pose {
+        // SAFETY: the palette of this very call; `b` puts an empty matrix before it.
+        unsafe{pose.built(s,out,remap,count.into(),b!=0)};
+    }
+    built
 }
 
 extern "system" fn build_arms_alt(out:usize,s:usize,remap:usize,count:u32,flag:u8)->usize {
     // SAFETY: the alternate builder has the output first.
     let original:extern "system" fn(usize,usize,usize,u32,u8)->usize=
         unsafe{std::mem::transmute(ARM_BUILD_ALT.load(Ordering::Acquire))};
-    let _pose=unsafe{larp_hle::arm_ik::before(s,out)};
-    original(out,s,remap,count,flag)
+    let pose=unsafe{larp_hle::arm_ik::before(s,out)};
+    let built=original(out,s,remap,count,flag);
+    if let Some(pose)=&pose {
+        // SAFETY: the palette of this very call.
+        unsafe{pose.built(s,out,remap,count as usize,false)};
+    }
+    built
+}
+
+static PALETTE_FILL: AtomicUsize = AtomicUsize::new(0);
+
+extern "system" fn fill_palette(s:usize,first:usize,count:u32,remap:usize)->usize {
+    // SAFETY: installed only for the verified title and the matching ABI.
+    let original:extern "system" fn(usize,usize,u32,usize)->usize=
+        unsafe{std::mem::transmute(PALETTE_FILL.load(Ordering::Acquire))};
+    let pose=unsafe{larp_hle::arm_ik::before_fill(s)};
+    let filled=original(s,first,count,remap);
+    if let Some(pose)=&pose {
+        // SAFETY: the palette of this very call.
+        unsafe{pose.filled(s,first,remap,count as usize)};
+    }
+    filled
 }
 
 static PROP_MATRIX:AtomicUsize=AtomicUsize::new(0);
@@ -3953,6 +3978,11 @@ pub fn arm_palettes(hash:&str,base:usize) {
             larp_gpu::vr::log_msg(&format!("vr: skeletal IK unavailable: {e:?}"));
             return;
         }
+    }
+    let f=h.palette_fill;
+    // SAFETY: as above.
+    if let Err(e)=unsafe{larp_loader::detour(base+f.rva,f.entry,f.rip_relative,fill_palette as *const () as usize,&PALETTE_FILL)} {
+        larp_gpu::vr::log_msg(&format!("vr: mirrors of vehicles under way stay as built: {e:?}"));
     }
     // A partial installation only passes calls through.
     larp_hle::arm_ik::enable_for_title(base);

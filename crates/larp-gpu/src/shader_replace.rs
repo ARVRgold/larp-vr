@@ -1416,7 +1416,7 @@ fn reflect_eye() -> bool {
 }
 pub(crate) const USER_NATIVE_PROBE: u32 = 0x10c;
 pub(crate) const USER_NATIVE_SHADOW: u32 = 0x10d;
-/// c6.w of the tracers of reflections: `vr::mirrors_together`.
+/// c6.w and c7 to c9 of the tracers of reflections: `vr::dual::mirrors`.
 pub(crate) const USER_NATIVE_MIRROR: u32 = 0x10f;
 pub(crate) fn shadow_variant(name: &str) -> Option<usize> {
     LOCAL_SHADOWS.iter().position(|&(id, _)| id == name)
@@ -1436,13 +1436,13 @@ fn probe_variant(hash: ReplacementHash, digest: u128) -> Option<usize> {
     }).map(|i| PROBES.len() + LOCAL_SHADOWS.len() + i))
 }
 
-// c5.xyz of the existing compute root constants, or all of c6 in the
+// c5.xyz of the existing compute root constants, or c6 to c9 in the
 // tracers of reflections. Keep the unmodified program if a different layout
 // uses these words or the larger root would not fit.
 fn install_probe(host: &mut HostShader, i: usize) -> bool {
     let mirrors = (REFLECTIONS..PROBES.len()).contains(&i);
     let first = if mirrors { 24 } else { 20 };
-    if host.user_data.iter().any(|u| (first..first + if mirrors { 4 } else { 3 }).contains(&u.index)) { return false; }
+    if host.user_data.iter().any(|u| (first..first + if mirrors { 16 } else { 3 }).contains(&u.index)) { return false; }
     let kind = if i < PROBES.len() { USER_NATIVE_PROBE } else { USER_NATIVE_SHADOW };
     let old_len = host.user_data.len();
     for axis in 0..3 {
@@ -1451,11 +1451,14 @@ fn install_probe(host: &mut HostShader, i: usize) -> bool {
         });
     }
     if mirrors {
-        host.user_data.push(UserData {
-            index: first + 3, root: RootType::Other(USER_NATIVE_MIRROR), slot: 0, dword: 0,
-        });
+        // The switches, then three places of three numbers.
+        for dword in 0..10 {
+            let index = first + 3 + dword + dword.saturating_sub(1) / 3;
+            host.user_data.push(UserData { index, root: RootType::Other(USER_NATIVE_MIRROR), slot: 0, dword });
+        }
     }
     if host.root_dwords() > larp_shader::emit::ROOT_SIGNATURE_DWORDS {
+        tracing::warn!("no room for the eye in a tracer's constants: {}", host.root_dwords());
         host.user_data.truncate(old_len);
         return false;
     }
@@ -2232,7 +2235,8 @@ mod tests {
         assert!(!super::install_probe(&mut mirrors, super::REFLECTIONS) && mirrors.user_data.is_empty());
         mirrors.root_srvs.clear();
         assert!(super::install_probe(&mut mirrors, super::REFLECTIONS));
-        assert_eq!((mirrors.user_data_dwords(), mirrors.user_data.len()), (28, 4));
+        assert_eq!((mirrors.user_data_dwords(), mirrors.user_data.len()), (40, 13));
+        assert_eq!(mirrors.user_data.iter().map(|u| u.index).collect::<Vec<_>>(), [24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 36, 37, 38]);
         // Each constant is told by its own code, the translator's among them.
         let mut codes = [super::USER_NATIVE_PROBE, super::USER_NATIVE_SHADOW, super::USER_NATIVE_MIRROR, larp_shader::emit::USER_TERRAIN_ORIGIN];
         codes.sort_unstable();

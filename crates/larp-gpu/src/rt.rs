@@ -99,7 +99,7 @@
 mod opt;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -288,6 +288,7 @@ fn make_ready() -> Option<Ready> {
     crate::host::name(&counts, || "host ray tracing counts".into());
     // SAFETY: the mapping of a buffer of that many bytes.
     unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
+    MIRROR_NORMALS.store(data as usize + MIRROR_NORMALS_AT as usize * 4, Ordering::Release);
     let empty = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
@@ -355,8 +356,35 @@ pub(crate) const POSITION_COUNTS_AT: u32 = 34000 / 4;
 const POSITION_COUNTS: u32 = 16;
 const _: () = assert!(COUNT_DWORDS <= POSITION_COUNTS_AT);
 
+/// After them how the glasses of the mirrors at the sides of the player's vehicle stand
+/// (`NATIVE_MIRROR` in `build.rs`, which states this place in bytes): for each three numbers and
+/// what the tracer was told of the mirrors, 0 for nothing new.
+const MIRROR_NORMALS_AT: u32 = POSITION_COUNTS_AT + POSITION_COUNTS;
+const _: () = assert!(MIRROR_NORMALS_AT * 4 == 34064);
+static MIRROR_NORMALS: AtomicUsize = AtomicUsize::new(0);
+
+/// How the left and the right glass were found to stand in the world since the last call, and the
+/// first of the `vr::Mirrors` of that picture.
+pub(crate) fn mirror_normals() -> [Option<([f32; 3], u32)>; 2] {
+    let at = MIRROR_NORMALS.load(Ordering::Acquire) as *mut u32;
+    [0, 4].map(|first| {
+        if at.is_null() {
+            return None;
+        }
+        // SAFETY: eight dwords of the counts buffer's mapping, which lasts as long as the process.
+        // The card may write them meanwhile: the reader takes only what several pictures agree on.
+        let word = |i: usize| unsafe { at.add(first + i).read_volatile() };
+        let told = word(3);
+        let normal = [0, 1, 2].map(|i| f32::from_bits(word(i)));
+        // SAFETY: as above.
+        unsafe { at.add(first + 3).write_volatile(0) };
+        let length = normal.iter().map(|v| v * v).sum::<f32>();
+        (told != 0 && (length - 1.0).abs() < 0.01).then_some((normal, told))
+    })
+}
+
 /// Dwords of the counts buffer.
-const COUNTS_DWORDS: u32 = POSITION_COUNTS_AT + POSITION_COUNTS;
+const COUNTS_DWORDS: u32 = MIRROR_NORMALS_AT + 8;
 
 // ---- the pool ----
 
