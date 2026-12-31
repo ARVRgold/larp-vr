@@ -79,7 +79,7 @@ fn group(row: VrRow) -> usize {
         | HybridFill | HybridReflect | SharedMotion | WaterDepth => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | VirtualStock | ManualReload
         | RevolverReload | WeaponRecoil | RifleScope | ScopeZoom | ScopeDamping | WeaponDamping | ShotgunPump | RifleBolt | ReloadArrows | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
-        | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | GunThreat | HandClimb | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
+        | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | GunThreat | PeopleStagger | HandClimb | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
         ButtonLayout | HandSteering | PhoneHand | DpadMod | PhoneControls | PhoneSize | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives => 3,
         HudScale | HudFollow | AimHud3d | MenuScreen | MenuInWorld | CutsceneView | EdgeFade => 4,

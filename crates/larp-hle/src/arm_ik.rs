@@ -32,6 +32,8 @@ pub mod people;
 mod limp;
 #[path = "strike.rs"]
 pub mod strike;
+#[path = "bump.rs"]
+pub mod bump;
 #[path = "climb.rs"]
 pub mod climb;
 #[path = "food.rs"]

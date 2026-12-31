@@ -82,6 +82,11 @@ pub(super) fn does(base: usize, player: usize, what: u64) -> bool {
     known && unsafe { grab::run(base, (0, DOES.1), grab::Args::default().entity(grab::handle(base, player)).slot(what), 1) } & 0xff != 0
 }
 
+/// Whether the player has hold of somebody.
+pub(super) fn held(base: usize, player: usize) -> bool {
+    holds(0) || holds(1) || does(base, player, GRAPPLING)
+}
+
 /// Whether somebody is knocked out, dying or dead. Unknown is no.
 pub(super) fn is_out(base: usize, entity: usize) -> bool {
     static KNOWN: OnceLock<bool> = OnceLock::new();

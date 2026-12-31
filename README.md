@@ -27,7 +27,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Doors** follow the hand that holds them, and open for one that pushes.
 - **People:** with empty hands, close a grip on someone to grab them. Someone knocked out is searched with a short squeeze. Keep the grip closed and that arm, leg or shirt stays in your hand: the limp body hangs from it, drags along behind you, and flies when you swing it and let go. *People by Hand* can also carry them on the shoulder instead, the way the game does.
 - **A gun pointed at someone threatens them**, without the left trigger (*Pointing Threatens*).
-- **Real punches:** hold a trigger and swing. A fist hurts whoever it meets, where it meets them, as much as it is fast, and enough of them knock someone out. An open hand pushes people away. Hold both fists before your face to block. *Real Punches* turns this off and brings back the game's own punch.
+- **Real punches:** hold a trigger and swing. A fist hurts whoever it meets, where it meets them, as much as it is fast, and enough of them knock someone out. An open hand pushes people away. Hold both fists before your face to block. Run into someone and they stagger (*People Stagger*). *Real Punches* turns this off and brings back the game's own punch.
 - **Ladders** are climbed hand over hand, and food is eaten at your mouth.
 - **Your fingers** do what yours do on the controllers: point, thumb up, open hand, fist. With a gun the index finger lies along it until you touch the trigger.
 - **Pistols** are drawn a little larger (*Pistol Size*), and a flick of the wrist spins them on your finger until you squeeze the grip (*Spin Pistols*).

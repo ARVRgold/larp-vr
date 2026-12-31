@@ -323,7 +323,7 @@ fn slid(m: &Mech, t: f32) -> f32 {
 const HOME: f32 = 0.6;
 const HOMEWARD: Duration = Duration::from_millis(70);
 /// The palm takes a magazine that waits under the weapon from so far (m), and lifted by so much it
-/// goes in, flying for so long. As in the user's own Warp Speed (MIT).
+/// goes in, flying for so long.
 const REACH: f32 = 0.25;
 const LIFTED: f32 = 0.06;
 const FLIGHT: Duration = Duration::from_millis(120);

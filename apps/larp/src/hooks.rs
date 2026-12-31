@@ -1599,6 +1599,7 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
         larp_hle::arm_ik::arsenal::tick();
         larp_hle::arm_ik::aim::tick();
         larp_hle::arm_ik::threat::tick();
+        larp_hle::arm_ik::bump::tick();
         larp_hle::arm_ik::atwheel::tick();
         larp_hle::arm_ik::testing::tick();
         #[cfg(feature = "lab")]

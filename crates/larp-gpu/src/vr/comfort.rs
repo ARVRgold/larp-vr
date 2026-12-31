@@ -106,6 +106,8 @@ option!(HAND_PEOPLE, hand_people, set_hand_people, 2, 1);
 option!(HAND_FISTS, hand_fists, set_hand_fists, 1, 1);
 // A gun pointed at somebody is aimed at them, without the left trigger. As above.
 option!(GUN_THREAT, gun_threat, set_gun_threat, 1, 1);
+// Who meets the player faster than at a stroll staggers.
+option!(PEOPLE_STAGGER, people_stagger, set_people_stagger, 1, 1);
 // The performance panel and the practice board are a layer of their own that keeps still before
 // the eyes; 0: drawn into the title's picture.
 option!(HEAD_PANELS, head_panels, set_head_panels, 1, 1);
