@@ -3596,7 +3596,22 @@ fn submit_frame_inner(
             // Composite the live in-game Performance Overlay / Pipeline Banner directly inside
             // VR (`dst`, in `COPY_DEST`) while keeping full head-tracked 3D VR active!
             if crate::overlay::hud_only_shown() {
-                vr_hud_bufs = crate::overlay::record_vr_hud(host, list, dst, fmt, w, h);
+                // The title draws its start and loading screens in the interface plane, which
+                // the headset lays over `dst`: the progress goes onto that plane's copy.
+                let flat = !STEREO_ON.load(Ordering::Acquire) && crate::overlay::screen_shown();
+                let top = match ui_copy {
+                    Some((_, _, udst)) => Some((udst, ring.ui_dims)),
+                    None => ui_plane.is_none().then_some((dst, (w, h, fmt.0))),
+                };
+                let top = top.filter(|_| flat).and_then(|(t, (tw, th, f))| Some((t, tw, th, crate::host::swap_format(DXGI_FORMAT(f))?)));
+                // A reused copy has it already.
+                let on_screen = top.is_some() || flat && reused_ui.is_some();
+                vr_hud_bufs = crate::overlay::record_vr_hud(host, list, dst, fmt, w, h, on_screen);
+                if let Some((top, tw, th, tfmt)) = top
+                    && let Some(buf) = crate::overlay::record_vr_screen(host, list, top, tfmt, tw, th)
+                {
+                    vr_hud_bufs.get_or_insert_default().push(buf);
+                }
             }
             let mut post = Vec::with_capacity(4);
             if let Some(st) = shown_state {
