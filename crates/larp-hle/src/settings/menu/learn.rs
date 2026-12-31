@@ -481,6 +481,7 @@ pub(super) fn press(s: &mut State, item: Item) {
         }
         Item::Practice => {
             s.menu.lesson.practice = Some(Practice::new());
+            s.menu.lesson.first = false;
             close(s);
         }
         Item::Skip => {
@@ -488,6 +489,7 @@ pub(super) fn press(s: &mut State, item: Item) {
             if over {
                 s.menu.lesson.practice = None;
             }
+            s.menu.lesson.first = false;
             close(s);
         }
         _ => {}
@@ -813,10 +815,12 @@ fn board(title: Vec<super::Span>, lit: u32, lines: Vec<super::Span>, foot: &'sta
 #[derive(Default)]
 pub(super) struct Lesson {
     pub(super) practice: Option<Practice>,
-    /// Since when a new player could be told where to learn the controls, and told them.
+    /// Since when a new player could be shown the menu.
     new: Option<Instant>,
-    /// Told since the start, and long enough.
+    /// It was opened for them.
     told: bool,
+    /// It is open for them now.
+    pub(super) first: bool,
     /// Since when a weapon is out at the wheel, and when it was last seen.
     armed: Option<(Instant, Instant)>,
     /// What stands over the view: the step, whether it is done, and what comes before it.
@@ -824,9 +828,19 @@ pub(super) struct Lesson {
     next: Option<Instant>,
 }
 
-/// In play for this long before a new player is told, and told for this long.
+impl Lesson {
+    /// What the menu says that opened by itself.
+    pub(super) fn welcome(&self) -> Option<String> {
+        self.first.then(|| "New here? Both grips + X closes this menu. The same opens it again.".to_owned())
+    }
+    /// Whether it says so once more instead of closing.
+    pub(super) fn reminds(&mut self) -> bool {
+        std::mem::take(&mut self.first)
+    }
+}
+
+/// In play for this long before the menu opens for a new player.
 const SETTLE: Duration = Duration::from_secs(4);
-const TELL: Duration = Duration::from_secs(30);
 /// How often it is told what the triggers do with a weapon at the wheel, and for how long.
 const HINTS: u32 = 3;
 const HINT: Duration = Duration::from_secs(5);
@@ -885,12 +899,10 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
             lesson.new = None;
         } else {
             let since = now.saturating_duration_since(*lesson.new.get_or_insert(now));
-            if since >= SETTLE + TELL {
-                // Again after the next start, until the menu was opened once.
-                lesson.told = true;
-            } else if since >= SETTLE {
-                want = Some((usize::MAX, false, None));
-                panel = (want != lesson.drawn).then(welcome);
+            if since >= SETTLE {
+                (lesson.told, lesson.first) = (true, true);
+                super::open(s);
+                return;
             }
         }
     } else if vr::vehicle_hint() < HINTS {
@@ -930,14 +942,6 @@ fn armed_at_the_wheel() -> Panel {
     board(vec![span(1, "Weapon in hand", Tone::Heading)], pad::RIGHT_TRIGGER | lit, lines, "A short squeeze of the right grip puts it away.")
 }
 
-fn welcome() -> Panel {
-    let lines = vec![
-        span(1, "Both grips + X", Tone::Heading),
-        span(1, "opens the menu of this mod.", Tone::Text),
-        span(1, "Learn the controls shows you every button.", Tone::Text),
-    ];
-    board(vec![span(1, "New here?", Tone::Heading)], pad::LEFT_GRIP | pad::RIGHT_GRIP | pad::X, lines, "This goes away once you have opened it.")
-}
 
 #[cfg(test)]
 mod tests {
@@ -992,7 +996,7 @@ mod tests {
             practice.at = practice.steps.iter().position(|s| s.on.ends_with(on)).unwrap();
             start::tests::draw_panel(&practice.panel(None), name);
         }
-        start::tests::draw_panel(&welcome(), "welcome");
+
         start::tests::draw_panel(&armed_at_the_wheel(), "armed");
     }
 
@@ -1130,7 +1134,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_player_is_told_once_where_the_controls_are() {
+    fn the_menu_opens_by_itself_for_a_new_player_once() {
         if !start::tests::in_headset() {
             return;
         }
@@ -1141,24 +1145,29 @@ mod tests {
         n.pad.active = true;
         vr::set_controls_learned(0);
         follow(&mut s, &n, t0);
-        assert_eq!(s.menu.lesson.drawn, None);
+        assert!(!s.menu.open);
+        // In play for a moment the menu opens by itself and says how to close it.
         follow(&mut s, &n, t0 + SETTLE);
-        assert!(s.menu.lesson.drawn.is_some());
-        // Not looked at: gone for now, and told again after the next start.
-        follow(&mut s, &n, t0 + SETTLE + TELL);
-        assert_eq!((s.menu.lesson.drawn, vr::controls_learned()), (None, 0));
-        follow(&mut s, &n, t0 + 2 * (SETTLE + TELL));
-        assert_eq!(s.menu.lesson.drawn, None);
+        assert!(s.menu.open && s.menu.lesson.welcome().is_some());
+        start::tests::draw_panel(&start::panel(&s), "first");
+        n.menu = true;
+        follow(&mut s, &n, t0 + SETTLE + EVERY);
+        assert_eq!(vr::controls_learned(), 1);
+        // Another way of closing it is told once how it comes back, and holds nobody.
+        super::super::close(&mut s);
+        assert!(s.menu.open && s.menu.note.is_some());
+        super::super::close(&mut s);
+        assert!(!s.menu.open && s.menu.lesson.welcome().is_none());
+        n.menu = false;
+        follow(&mut s, &n, t0 + 2 * SETTLE);
+        assert!(!s.menu.open);
+        // Its own buttons close it at once.
+        vr::set_controls_learned(0);
         s.menu.lesson = Lesson::default();
         follow(&mut s, &n, t0);
         follow(&mut s, &n, t0 + SETTLE);
-        assert!(s.menu.lesson.drawn.is_some());
-        // Opening the menu is all it asks for.
-        n.menu = true;
-        follow(&mut s, &n, t0 + SETTLE + EVERY);
-        assert_eq!((s.menu.lesson.drawn, vr::controls_learned()), (None, 1));
-        n.menu = false;
-        follow(&mut s, &n, t0 + 2 * SETTLE);
-        assert_eq!(s.menu.lesson.drawn, None);
+        assert!(s.menu.open && s.menu.lesson.first);
+        super::super::close_with(&mut s, 0);
+        assert!(!s.menu.open);
     }
 }

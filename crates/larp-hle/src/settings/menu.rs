@@ -1933,12 +1933,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             close_with(s, TOGGLE);
         } else {
-            if larp_gpu::vr::active() { s.menu.page = START_PAGE; }
-            s.menu.open = true;
-            s.menu.swallow = None;
-            s.menu.pointer = pointer::Pointer::opened();
-            s.menu.choices = choice::Choices::default();
-            show(s);
+            open(s);
         }
         return true;
     }
@@ -2053,12 +2048,27 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     true
 }
 
+fn open(s: &mut State) {
+    if larp_gpu::vr::active() { s.menu.page = START_PAGE; }
+    s.menu.open = true;
+    s.menu.swallow = None;
+    s.menu.pointer = pointer::Pointer::opened();
+    s.menu.choices = choice::Choices::default();
+    show(s);
+}
+
 fn close(s: &mut State) {
+    // Opened by itself for someone new it says once more how it comes back.
+    if s.menu.lesson.reminds() {
+        s.menu.note = Some("Both grips + X closes this, and opens it again later. Or press the same once more.".to_owned());
+        return;
+    }
     close_with(s, BACK_SOURCES);
 }
 
 fn close_with(s: &mut State, sources: u32) {
     choice::finish(s);
+    s.menu.lesson.first = false;
     s.menu.slider = None;
     leave_weapon_menu(s);
     mnk::set_capturing_rebind(false);
@@ -2488,7 +2498,7 @@ const CLOSE_AT: u16 = 73;
 fn header(s: &State, page: usize) -> [Row; 2] {
     let mut title = vec![span(1, "Settings", Tone::Heading)];
     if pointer::there() {
-        title.push(span(38, "Both grips + X opens and closes this", Tone::Dim));
+        title.push(span(38, "Both grips + X opens and closes this", if s.menu.lesson.first { Tone::Later } else { Tone::Dim }));
         title.push(span(CLOSE_AT, "X", if s.menu.pointer.on_close() { Tone::Value } else { Tone::Heading }));
     }
     let tabs = tabs().iter().map(|&i| {

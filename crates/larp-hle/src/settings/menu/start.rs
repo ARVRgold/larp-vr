@@ -516,7 +516,7 @@ pub(super) fn panel(s: &State) -> Panel {
     rows.push(rule());
     let about = current.map(|stop| view(s, stop.2, true));
     rows.extend(about_rows(about.as_ref().map_or("", |v| v.about.as_str())));
-    let note = s.menu.note.clone().map(|note| (note, Tone::Later)).or_else(|| choice::said(s));
+    let note = s.menu.note.clone().or_else(|| s.menu.lesson.welcome()).map(|note| (note, Tone::Later)).or_else(|| choice::said(s));
     let (note, tone) = note.or(about.map(|view| view.effect)).unwrap_or((String::new(), Tone::Dim));
     rows.push(row(Band::Plain, vec![span(1, note, tone)]));
     rows.push(rule());
