@@ -2004,7 +2004,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let mut ran = false;
         crate::list::with_state(title_list, |list, state| {
             ran = true;
+            let eye = crate::vr::dual::sr().map_or(0, |(eye, ..)| eye);
             let asked = crate::xess::Dispatch {
+                eye,
                 color,
                 depth,
                 vectors,
@@ -2025,10 +2027,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             crate::dlssfg::dispatched(
                 list,
                 title_list,
-                &crate::dlssfg::Dispatched {
+                crate::dlssfg::Dispatched {
                     depth,
                     vectors,
-                    host_vectors: None,
+                    host_vectors: input_resource(list, vectors).cloned(),
                     render,
                     upscale,
                     vectors_scale: scale,

@@ -361,6 +361,9 @@ impl Drop for Runtime {
 /// refused it.
 pub(crate) struct Context {
     runtime: Option<Arc<Runtime>>,
+    /// Native Stereo draws both eyes of one moment: the right one has a history of its own, made
+    /// when it is first drawn, none if the runtime refused it.
+    right: OnceLock<Option<Arc<Runtime>>>,
     /// The title's create flags, largest render size and output size.
     flags: u32,
     max_render: [u32; 2],
@@ -369,8 +372,24 @@ pub(crate) struct Context {
 }
 
 impl Context {
+    /// The context of `eye`, and whether it has to share it with the other one.
+    fn of(&self, eye: usize) -> Option<(&Arc<Runtime>, bool)> {
+        let left = self.runtime.as_ref()?;
+        if eye == 0 {
+            return Some((left, false));
+        }
+        let right = self.right.get_or_init(|| match make(self.flags) {
+            Ok((runtime, _)) => Some(Arc::new(runtime)),
+            Err(why) => {
+                tracing::warn!("XeSS: no context for the right eye: {why}; both eyes start over with every picture");
+                None
+            }
+        });
+        Some(right.as_ref().map_or((left, true), |right| (right, false)))
+    }
+
     pub(crate) fn skipped(&self) {
-        if let Some(runtime) = &self.runtime {
+        for runtime in self.runtime.iter().chain(self.right.get().into_iter().flatten()) {
             runtime.state.lock().unwrap_or_else(|e| e.into_inner()).evaluated = false;
         }
         SKIPPED.fetch_add(1, Relaxed);
@@ -451,33 +470,15 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     let output = [read(0x1C), read(0x20)];
     let ratio = (output[0] as f32 / max_render[0].max(1) as f32).max(output[1] as f32 / max_render[1].max(1) as f32);
     let (quality, quality_name) = preset(ratio);
-    let mut ctx = Context { runtime: None, flags, max_render, output, quality };
-    let refused = |why: String| {
-        REFUSED.fetch_add(1, Relaxed);
-        tracing::error!("XeSS: the title's upscaler context was not made: {why}; its dispatches record nothing");
-    };
-    let (Some(api), Some(host)) = (API.get(), crate::host::host()) else {
-        refused("no XeSS runtime or host device".to_owned());
-        return (ctx, FFX_ERROR);
-    };
-    let mut handle: Handle = std::ptr::null_mut();
-    // SAFETY: the host device and an out pointer.
-    let result = unsafe { (api.create)(host.device.as_raw(), &mut handle) };
-    if result < SUCCESS || handle.is_null() {
-        refused(format!("the runtime refused it ({})", result_name(result)));
-        return (ctx, FFX_ERROR);
-    }
-    // SAFETY: the context just made; a callback that lives for the program.
-    unsafe { (api.logging)(handle, 2, Some(log)) };
-    let runtime = Arc::new(Runtime { handle, state: Mutex::new(State::default()) });
-    CREATED.fetch_add(1, Relaxed);
-    // The pipelines for the flags the first dispatch most likely asks (no
-    // exposure texture where the title asks for auto exposure), built
-    // before the title's first frame needs them.
-    let predicted = init_flags(flags, flags & FFX_AUTO_EXPOSURE == 0);
+    let mut ctx = Context { runtime: None, right: OnceLock::new(), flags, max_render, output, quality };
     let started = std::time::Instant::now();
-    // SAFETY: a context the runtime made, no pipeline library.
-    let built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, predicted) };
+    let (runtime, built) = match make(flags) {
+        Ok(made) => made,
+        Err(why) => {
+            tracing::error!("XeSS: the title's upscaler context was not made: {why}; its dispatches record nothing");
+            return (ctx, FFX_ERROR);
+        }
+    };
     tracing::info!(
         flags = format_args!("{flags:#x}"),
         max_render = format_args!("{}x{}", max_render[0], max_render[1]),
@@ -487,8 +488,37 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         build_ms = started.elapsed().as_millis() as u64,
         "XeSS: the title's upscaler context made"
     );
-    ctx.runtime = Some(runtime);
+    ctx.runtime = Some(Arc::new(runtime));
     (ctx, FFX_OK)
+}
+
+/// A context of the runtime for the title's create flags and what building its pipelines gave, or
+/// why there is none.
+fn make(flags: u32) -> Result<(Runtime, i32), String> {
+    let refused = |why: String| {
+        REFUSED.fetch_add(1, Relaxed);
+        Err(why)
+    };
+    let (Some(api), Some(host)) = (API.get(), crate::host::host()) else {
+        return refused("no XeSS runtime or host device".to_owned());
+    };
+    let mut handle: Handle = std::ptr::null_mut();
+    // SAFETY: the host device and an out pointer.
+    let result = unsafe { (api.create)(host.device.as_raw(), &mut handle) };
+    if result < SUCCESS || handle.is_null() {
+        return refused(format!("the runtime refused it ({})", result_name(result)));
+    }
+    // SAFETY: the context just made; a callback that lives for the program.
+    unsafe { (api.logging)(handle, 2, Some(log)) };
+    let runtime = Runtime { handle, state: Mutex::new(State::default()) };
+    CREATED.fetch_add(1, Relaxed);
+    // The pipelines for the flags the first dispatch most likely asks (no
+    // exposure texture where the title asks for auto exposure), built
+    // before the title's first frame needs them.
+    let predicted = init_flags(flags, flags & FFX_AUTO_EXPOSURE == 0);
+    // SAFETY: a context the runtime made, no pipeline library.
+    let built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, predicted) };
+    Ok((runtime, built))
 }
 
 fn once_failed(what: &str, result: i32) {
@@ -506,6 +536,8 @@ fn once_failed(what: &str, result: i32) {
 /// What a dispatch hands XeSS, read from the title's description by
 /// [`crate::dlss::dispatch`].
 pub(crate) struct Dispatch {
+    /// The eye Native Stereo draws, else 0.
+    pub eye: usize,
     pub color: This,
     pub depth: This,
     pub vectors: This,
@@ -535,7 +567,7 @@ pub(crate) fn dispatch(
     d: &Dispatch,
 ) -> Result<Recorded, ()> {
     let _zone = larp_tracy::zone!("upscaler: XeSS execute");
-    let (Some(api), Some(runtime)) = (API.get(), ctx.runtime.as_ref()) else {
+    let (Some(api), Some((runtime, shared))) = (API.get(), ctx.of(d.eye)) else {
         ctx.skipped();
         return Err(());
     };
@@ -580,7 +612,7 @@ pub(crate) fn dispatch(
     };
     let exposure = crate::dlss::input_resource(list, d.exposure);
     let mut s = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
-    let reset = s.begin(d.reset);
+    let reset = s.begin(d.reset || shared);
     let flags = match s.initialised {
         Some(flags) => flags,
         None => {

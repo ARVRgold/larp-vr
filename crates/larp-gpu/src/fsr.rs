@@ -183,6 +183,37 @@ impl Drop for Runtime {
 /// The FSR side of a context the title made: the runtime's, if it made one.
 pub(crate) struct Context {
     runtime: Option<Arc<Runtime>>,
+    /// Native Stereo draws both eyes of one moment: the right one has a history of its own, made
+    /// when it is first drawn, none if the runtime refused it.
+    right: OnceLock<Option<Arc<Runtime>>>,
+    asked: Asked,
+}
+
+/// What the title asked for with its context.
+#[derive(Clone, Copy)]
+struct Asked {
+    flags: u32,
+    max_render: [u32; 2],
+    max_upscale: [u32; 2],
+    version: Option<u32>,
+}
+
+impl Context {
+    /// The context of `eye`, and whether it has to share it with the other one.
+    fn of(&self, eye: usize) -> Option<(&Arc<Runtime>, bool)> {
+        let left = self.runtime.as_ref()?;
+        if eye == 0 {
+            return Some((left, false));
+        }
+        let right = self.right.get_or_init(|| match make(&self.asked) {
+            Ok(runtime) => Some(Arc::new(runtime)),
+            Err((why, result)) => {
+                tracing::warn!(result, "FSR: no context for the right eye: {why}; both eyes start over with every picture");
+                None
+            }
+        });
+        Some(right.as_ref().map_or((left, true), |right| (right, false)))
+    }
 }
 
 /// Since the start: contexts made and destroyed, and refused.
@@ -242,21 +273,34 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     let _zone = larp_tracy::zone!("upscaler: FSR context");
     // SAFETY: the title's description of this type.
     let title = unsafe { desc.cast::<CreateUpscale>().read_unaligned() };
-    let refused = |why: &str, result: u32| {
+    let version = title_version(desc);
+    let asked = Asked { flags: title.flags, max_render: title.max_render, max_upscale: title.max_upscale, version };
+    let (runtime, code) = match make(&asked) {
+        Ok(runtime) => (Some(Arc::new(runtime)), ffx::OK),
+        Err((why, result)) => {
+            tracing::error!(
+                result,
+                "FSR: the title's upscaler context was not made: {why}; its dispatches record nothing and the output keeps \
+                 what it had"
+            );
+            (None, if result == ffx::OK { ffx::ERROR } else { result })
+        }
+    };
+    (Context { runtime, right: OnceLock::new(), asked }, code)
+}
+
+/// A context of the runtime, or why there is none.
+fn make(title: &Asked) -> Result<Runtime, (&'static str, u32)> {
+    let refused = |why: &'static str, result: u32| {
         REFUSED.fetch_add(1, Relaxed);
-        tracing::error!(
-            result,
-            "FSR: the title's upscaler context was not made: {why}; its dispatches record nothing and the output keeps \
-             what it had"
-        );
-        (Context { runtime: None }, if result == ffx::OK { ffx::ERROR } else { result })
+        Err((why, result))
     };
     let Some(api) = ffx::api() else { return refused("no FidelityFX runtime", ffx::ERROR) };
     if ffx::device_removed() {
         return refused("the host device is removed", ffx::ERROR);
     }
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
-    let version = title_version(desc);
+    let version = title.version;
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
     if version.is_some() {
         backend.header.next = &mut version_desc.header;
@@ -295,8 +339,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         "FSR: the title's upscaler context made"
     );
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
-    let upscaler = Upscaler { handle: context, gap: false };
-    (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(upscaler) })) }, ffx::OK)
+    Ok(Runtime { context: Mutex::new(Upscaler { handle: context, gap: false }) })
 }
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
@@ -354,7 +397,8 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         // Match frame generation's device-loss guard. Keep the miss on this
         // list and skip resource transitions as well as the SDK dispatch.
         let api = ffx::api().filter(|_| !ffx::device_removed());
-        let (Some(api), Some(runtime)) = (api, ctx.runtime.as_ref()) else {
+        let eye = crate::vr::dual::sr().map_or(0, |(eye, ..)| eye);
+        let (Some(api), Some((runtime, shared))) = (api, ctx.of(eye)) else {
             if let Some(runtime) = &ctx.runtime {
                 runtime.missed();
             }
@@ -393,14 +437,11 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                     None => ffx::Resource::NONE,
                 };
             }
-            if crate::vr::active() && crate::vr::stereo_true() {
-                d.reset = 1;
-            }
             let sharpness = crate::sharpen::strength();
             d.sharpen = u8::from(sharpness > 0.0);
             d.sharpness = sharpness;
             let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
-            result = Some(context.record(title.reset != 0, |handle, reset| {
+            result = Some(context.record(title.reset != 0 || shared, |handle, reset| {
                 d.reset = u8::from(reset);
                 // SAFETY: the runtime's context, an open host list and live host resources.
                 unsafe { (api.dispatch)(handle, &d.header) }
@@ -440,10 +481,10 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         crate::dlssfg::dispatched(
             list,
             title_list,
-            &crate::dlssfg::Dispatched {
+            crate::dlssfg::Dispatched {
                 depth: named[1],
                 vectors: named[2],
-                host_vectors: None,
+                host_vectors: host[2].cloned(),
                 render: title.render,
                 upscale: title.upscale,
                 vectors_scale: title.vectors_scale,

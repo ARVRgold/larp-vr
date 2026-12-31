@@ -858,9 +858,20 @@ fn guide_transitions(
 /// The title's upscaler dispatch was answered on `list`, the host side of
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
-pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    let flat = crate::vr::alternate_selected() && crate::vr::screen_view();
-    dispatched_with_crop(list, title_list, d, false, flat, None);
+/// For FSR and XeSS. `host_vectors` holds the title's own, which only Native Stereo can take as
+/// they are: both eyes are of one moment there. The eye is marked as [`crate::dlss::dispatch`] does.
+pub(crate) fn dispatched(list: &HostList, title_list: This, mut d: Dispatched) {
+    let alternate = crate::vr::alternate_selected();
+    let flat = alternate && crate::vr::screen_view();
+    let mut guide = None;
+    if let Some((_, bits, stamp)) = crate::vr::dual::sr() {
+        let i = usize::from(d.planes[0] > d.planes[1]);
+        d.planes[i] = f32::from_bits((d.planes[i].to_bits() & !127) | bits);
+        guide = Some(AlternateGuide { stamp, cabin: None, camera: None }).filter(|_| alternate);
+    } else {
+        d.host_vectors = None;
+    }
+    dispatched_with_crop(list, title_list, &d, false, flat, guide);
 }
 
 static CROP_KEPT: AtomicU64 = AtomicU64::new(0);
