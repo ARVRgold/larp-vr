@@ -357,7 +357,7 @@ pub fn run(
     unsafe { larp_hle::vrcam::install(image.base()) };
     if larp_gpu::vr::active() && larp_game::hooks::hooks(&hash).is_some() {
         // Only this known image, before the first title thread or render resource.
-        match unsafe { larp_gpu::vr::install_dual_pass(image.base()) } {
+        match unsafe { larp_gpu::vr::install_dual_pass(image.base(), larp_loader::title_tls_index()) } {
             Ok(())=>larp_gpu::vr::log_msg("vr: Dual Pass ready (symmetric, same game tick)"),
             Err(e)=>larp_gpu::vr::log_msg(&format!("vr: Dual Pass disabled: {e}")),
         }

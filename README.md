@@ -51,6 +51,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 **The picture in both eyes**, Native Stereo only
 - **Water has depth:** waves, foam and the ground under water used to be the same flat picture in both eyes (*Water and Marks*).
 - **Marks lie on the ground:** blood, dirt and bullet holes no longer float a little above it (the same setting).
+- **Shadows lie on shop windows** instead of hanging in the air halfway to them (the same setting).
 - **Spray, sparks, smoke and wind** move once for both eyes, not once for each: the same drops in both, at the game's speed.
 - *Monitor Picture* shows the right eye on the desktop smoothly, for about 6 % of the frame rate, or twice a second.
 

@@ -10,6 +10,7 @@ mod game_scanner;
 pub(crate) mod local_shadow;
 mod math;
 mod once;
+mod mesh_shadows;
 mod own_origin;
 mod overlap;
 mod ped_hooks;
@@ -103,11 +104,12 @@ mod afw_state {
 pub fn available() -> bool {
     READY.load(Acquire)
 }
-pub unsafe fn install(base: usize) -> Result<(), String> {
+pub unsafe fn install(base: usize, tls_slot: Option<u32>) -> Result<(), String> {
     BASE.store(base, Release);
     unsafe {
         stereo_temporal::install_early_recorder_hooks(base)?;
         stereo_hooks::install(base)?;
+        mesh_shadows::install(base, tls_slot);
     }
     READY.store(true, Release);
     Ok(())

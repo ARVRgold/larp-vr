@@ -743,7 +743,7 @@ const RVA_VP_BUILD_VIEW_PROJ: usize = 0x0022_ECA0;
 /// cached `+0x5C0..+0x5FF` (`ViewProj` read by `SetWorldMtxSector`) & frustum planes.
 const RVA_VP_REBUILD_DERIVED: usize = 0x0543_2220;
 
-const GRC_VIEWPORT_SIZE: usize = 1840;
+pub(super) const GRC_VIEWPORT_SIZE: usize = 1840;
 
 static ORIG_EXECUTE_DRAW_LISTS: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SUBRENDER_EXEC_ONE: AtomicUsize = AtomicUsize::new(0);
