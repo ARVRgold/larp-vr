@@ -2967,7 +2967,8 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
                         }
                         tracing::info!(unlocked, "mouse and keyboard: cursor lock toggled (F6)");
                     }
-                    0x77 /* VK_F8 */ if crate::vehicle::auto_center_hook_active() => {
+                    // In VR the same key recenters the view.
+                    0x77 /* VK_F8 */ if crate::vehicle::auto_center_hook_active() && !larp_gpu::vr::active() => {
                         let next = crate::vehicle::cycle_auto_center();
                         let _ = set_vehicle_auto_center_mode(next);
                     }

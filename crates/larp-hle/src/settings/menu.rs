@@ -590,9 +590,9 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
             .iter()
             .copied()
             .filter(|row| match row {
-                VrRow::HybridFill => !hybrid && !osr && !alternate && !native,
+                VrRow::HybridFill => pd_afw && !hybrid,
                 VrRow::NativeDeferLists | VrRow::SharedMotion | VrRow::WaterDepth => native,
-                VrRow::CameraPrediction => !osr && !alternate && !native,
+                VrRow::CameraPrediction => pd_afw,
                 VrRow::HeadLead | VrRow::LateWarp | VrRow::ViewTilt => native,
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
                 VrRow::AsymAer => larp_gpu::vr::stereo_mode() == 8,
@@ -613,7 +613,10 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
         .filter(|row| match row {
             VrRow::ReconstructionFramework | VrRow::AimHud3d => reconstruction,
             VrRow::AlternateOutput => alternate,
-            VrRow::NativeOutput => native,
+            VrRow::NativeOutput | VrRow::RifleScope | VrRow::ScopeZoom | VrRow::ScopeDamping => native,
+            VrRow::AsymAer => mode == 8,
+            VrRow::AimEye => !native && !alternate,
+            VrRow::VehicleHeadAim => vr_gamepad(),
             VrRow::AerCabinSr => reconstruction,
             VrRow::AerMotionRecovery => reconstruction || alternate,
             VrRow::OfxrMode => !aer && !native,
@@ -847,7 +850,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
             })
             .collect(),
         VrRow::Fov => VR_VFOV_CLAMP_STEPS.iter().map(|&d| match d { 0 => "Game Default".into(), 95 => "95 deg (Full VR)".into(), v => format!("{v} deg") }).collect(),
-        VrRow::MotionControls => vec!["Off".into(), "On (Gun Aim with LT)".into()],
+        VrRow::MotionControls => vec!["Off".into(), "On".into()],
         VrRow::VehicleHeadAim | VrRow::AimHud3d => vec!["Off".into(), "On".into()],
         VrRow::AimEye => vec!["Off (Both Eyes)".into(), "Right Eye".into(), "Left Eye".into()],
         VrRow::Holsters => vec!["Off".into(), "Last Weapon".into(), "Each Its Own".into()],
@@ -1531,7 +1534,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::FirstPerson if larp_gpu::vr::vivr::launched() => ("Camera Perspective", "First Person uses this mod's camera and arms, VIVR First Person those of VIVR. Allow a few seconds for the change."),
         VrRow::FirstPerson => ("Camera Perspective", "First person shows the world through the character's eyes, with your own hands. Third person shows the character from behind. F7 on the keyboard does the same."),
         VrRow::DisplayMode => ("VR Display Mode", "VR puts you inside the world. The 3D Screen choices show the game on a screen in front of you instead, from small to cinema size, which is calmer if VR makes you feel unwell."),
-        VrRow::ConsoleProfile => ("Console Profile", "Which console the game thinks it runs on. Series X is the usual look. Series S draws simpler things in the distance and is faster. PS5 Pro is tuned for VR: finer textures, water, hair and shadows without the heavy ray tracing."),
+        VrRow::ConsoleProfile => ("Console Profile", "Which console the game thinks it runs on. Series X is the usual look. Series S draws simpler things in the distance and is faster. PS5 Pro is tuned for VR: finer textures, water, hair and shadows without the heavy ray tracing. It sets about 40 of the picture settings itself, and leaving it sets those back to the game's own."),
         VrRow::Resolution => ("Resolution", "How sharp the picture is, per eye. Larger is sharper and costs some frame rate and video memory."),
         VrRow::NativeOutput => ("Native Output", "Adds pictures in between for smoother motion: 1x adds none, 2x to 4x show that many for each one drawn. Hybrid makes them from both eyes' movement and depth. DLSS FG uses NVIDIA's frame generation; 3x and 4x need a card with Multi Frame Generation."),
         VrRow::StereoModeAdv => ("Legacy / Advanced Stereo", "Older and experimental ways of making the 3D picture, such as Depth 3D, Synced and Kestrel. Choose None to go back to the main modes."),
@@ -1559,7 +1562,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::LateWarp => ("Late Head Warp", "Native Stereo with DLSS only. Moves each picture to where your head is just before you see it, so that leaning and walking around keep up with you. Fills the edge that a fast turn uncovers."),
         VrRow::ViewTilt => ("View Tilt", "Native Stereo only. Headsets show more ground than sky, but the game draws as much of both. This leaves out the sky that you cannot see, which saves some work and video memory at the same sharpness."),
         VrRow::AfwNear => ("Disable AFW up close", "PureDark AFW and Kestrel Hybrid. Things nearer than this come from each eye's own last picture. Removes halos and trails around hands and close objects, but may make them judder."),
-        VrRow::AfwNearVeh => ("Disable AFW in Vehicle", "PureDark AFW. The same inside vehicles only, up to 1.35 m: the cabin and mirrors come from each eye's own picture. On foot nothing changes."),
+        VrRow::AfwNearVeh => ("Disable AFW in Vehicle", "PureDark AFW and Kestrel Hybrid. The same inside vehicles only, up to 1.35 m: the cabin and mirrors come from each eye's own picture. On foot nothing changes."),
         VrRow::HybridFill => ("Hybrid edge fill (experimental)", "Experimental. Looks in both eyes for the background that appears at the edges of near things. PureDark's own AFW is not changed."),
         VrRow::HybridReflect => ("Mirror & reflection fix", "PureDark AFW and Kestrel Hybrid. Keeps mirrors, windshields and reflections from jumping sideways in the eye that was not drawn. Debug tints what was fixed magenta and what was not cyan."),
         VrRow::HybridDebug => ("Kestrel debug view", "For finding halos in Kestrel Hybrid. No reconstruction: both eyes show the same flat picture; a halo that stays is not Kestrel's. Color paths: red/blue filled from the side, magenta/cyan from this eye's last picture, green far, yellow near."),
@@ -1570,7 +1573,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::WeaponFingers => ("Weapon Hand Poses", "Fingers close around each weapon, its foregrip, magazine and slide."),
         VrRow::HandFingers => ("Fingers Follow Yours", "Your fingers in the game do what yours do on the controllers. Lift the index finger off the trigger to point, lift the thumb for a thumbs up, squeeze the grip to close the hand. With a gun, the index finger lies along it until you touch the trigger."),
         VrRow::PistolSpin => ("Spin Pistols", "Flick your wrist up or down with a pistol in your hand and it comes loose and spins on your finger. Keep it going with your wrist. Squeeze the grip or the trigger to catch it."),
-        VrRow::BarrelShots => ("Shots From Barrel", "Bullets leave the muzzle along the barrel, so you can aim with the weapon's own sights. Off: the title aims from its camera."),
+        VrRow::BarrelShots => ("Shots From Barrel", "Bullets leave the muzzle along the barrel, so you can aim with the weapon's own sights. Off: on foot the game aims from its camera; in a vehicle they always follow the barrel."),
         VrRow::AimDot => ("Crosshair", "Where the weapon points, in red, as far away as what you aim at. Turn it off to aim with the sights alone."),
         VrRow::PhoneControls if by_hand => ("Phone Controls", "Only for the Classic buttons. With One Job Per Hand choose the hand under Phone."),
         VrRow::PhoneControls => ("Phone Controls", "Right Stick: the phone's D-Pad while you hold it. B Opens: on foot with empty hands, tap B for the phone, twice for the map, hold it for B."),
@@ -1584,8 +1587,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::GunThreat => ("Pointing Threatens", "Point a gun at someone and they notice: the game takes aim for as long as it is on them. Off: hold the left trigger to aim."),
         VrRow::PeopleStagger => ("People Stagger", "Run into someone, or they into you, and they stumble: the faster, the harder. At a walk you only stop. Off: people stand like posts."),
         VrRow::HandClimb => ("Ladders by Hand", "With One Job Per Hand. Walk up to a ladder to get on it. Then close a grip and pull your hand down to climb, hand over hand. Push it up to go down. The left stick works as well."),
-        VrRow::HandGoods => ("Goods on Shelves", "On: small things the game keeps fixed in place, like the goods in a shop, can be picked up too. What stands on them comes loose with them. Off: only things that already lie loose."),
-        VrRow::HandMarks => ("Mark What You Can Take", "With empty hands, a small white hand shows on things next to you that you can pick up. It turns pink when you can reach it: close the grip there."),
+        VrRow::HandGoods => ("Goods on Shelves", "On: small things the game keeps fixed in place, like the goods in a shop, can be picked up too. What stands on them comes loose with them. Off: only things that already lie loose. Needs Pick Up Things."),
+        VrRow::HandMarks => ("Mark What You Can Take", "With empty hands, a small white hand shows on things next to you that you can pick up. It turns pink when you can reach it: close the grip there. Needs Pick Up Things."),
         VrRow::HandFood => ("Eat with Your Hand", "With food or a drink in your hand, bring it to your mouth: each time you take a bite or a sip."),
         VrRow::Holsters => ("Holsters", "Each Its Own: pistols at your hips, long guns behind your shoulders, knives and grenades at your chest. Close the right grip where it buzzes to draw. With a weapon in the hand it goes back, or to an empty place, where it stays from then on."),
         VrRow::WheelLaser => ("Weapon Wheel Laser", "While the weapon wheel is open, point at what you want with the right controller and let go of the grip. The right stick works as well."),
@@ -1639,14 +1642,14 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::FgHalfLock => ("DLSS Framegen", "Shows 2 or 3 pictures for each one drawn, in step with the headset: at 90 Hz, 2x draws 45 a second and 3x draws 30. 3x needs an RTX 50 card."),
         VrRow::FoveatedDlss => ("CheekyFoveated DLSS", "Runs DLSS only in the middle of the view, or where you look with eye tracking, which saves a lot of work. The smaller the middle, the faster, and the more of the edge gets softer."),
         VrRow::CheekyPeriphDlaa => ("Cheeky Peripheral DLAA", "Smooths the picture outside the Cheeky middle at half its size. Takes about 400 to 600 MB more video memory; Off takes none."),
-        VrRow::DlssNr => ("Cheeky DLSS-NR", "An extra NVIDIA pass that sharpens and cleans the middle of the view. Costs some speed."),
+        VrRow::DlssNr => ("Cheeky DLSS-NR", "An extra NVIDIA pass that sharpens and cleans the middle of the view. Costs much speed, and needs nvngx_dlssnr.dll in the dlss folder or the driver."),
         VrRow::DlssNrStyle => ("DLSS-NR Style", "Which look the DLSS-NR pass above gives the picture: Standard, Natural or Cinematic."),
-        VrRow::Vrs => ("VR Variable Rate Shading", "Draws the edges of the view more coarsely, where you see less detail. Follows your eyes on a headset with eye tracking. Performance saves the most."),
+        VrRow::Vrs => ("VR Variable Rate Shading", "Draws the edges of the view more coarsely, where you see less detail. Follows your eyes on a headset with eye tracking. Performance saves the most. Does nothing below 1280 x 720 per eye."),
         VrRow::RayTracing => ("VR Ray Tracing", "Real reflections, shadows and bounced light. Full is the console's own. The next two leave parts of it out, Off leaves out all of it: the fastest and plainest."),
         VrRow::RtPerEye => ("FIX RT GI and Reflection flickering", "Stops ray-traced light and reflections from flickering by keeping a history for each eye. Takes about 0.4 to 1.5 GB more video memory and a little speed: turn it off on a card with 8 to 12 GB."),
         VrRow::AsymAer => ("Asymmetric AER", "Alternate AER only. Points each eye's camera the way the headset's lens sits: about 15% fewer wasted pixels and a sharper picture, for no extra video memory."),
         VrRow::RtHistoryFix => ("RT Stereo History Fix", "AER and Synced Stereo only. Shortens the history of ray-traced light, so that one eye's picture does not ghost into the other. With GI as well, shadows get grainier."),
-        VrRow::RtReflHistory => ("RT Reflection History", "How many pictures ray-traced reflections are smoothed over. 4 gives clean water with little ghosting, 1 does not smooth at all."),
+        VrRow::RtReflHistory => ("RT Reflection History", "How many pictures ray-traced reflections are smoothed over. 4 gives clean water with little ghosting, 1 does not smooth at all. Needs RT Stereo History Fix."),
         VrRow::TimeOfDay => ("Time of Day", "Sets the game's clock to morning, afternoon, evening or night at once."),
         VrRow::PerfOverlay => ("Frame Rate Counter (F9)", "Shows the frame rate inside the headset. Small is one line, Medium shows everything. F9 on the keyboard does the same."),
         VrRow::MenuScreen => ("Menu & Cutscene Screen", "How large the floating screen for the game's own menus and cutscenes is. Smaller is easier to take in at once. Follow Game FOV is the old behaviour."),
@@ -1656,7 +1659,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::VehicleHeadAim => ("Vehicle Head Aim", "For a gamepad. While the vehicle's crosshair with three bars shows, you aim with your head. Put the weapon away to look around freely."),
         VrRow::AimEye => ("Aiming Eye", "Depth 3D in first person. While you hold LT, this eye sees exactly what the game's camera sees, so that sights and red dots line up. Choose your dominant eye."),
         VrRow::HandMarkers => ("VR Hand Markers", "Shows a small ball at each controller and a short pointer on the right one, so that you can see where your hands are."),
-        VrRow::MotionControls => ("Controller Aim (LT)", "Hold the left trigger and point the right controller: the gun turns to where it points and keeps following it."),
+        VrRow::MotionControls => ("Controller Aim", "With a weapon out in first person, the gun points where your right controller points. Needs 6DoF Motion Controls set to On."),
         VrRow::ButtonLayout => ("Button Layout", "One Job Per Hand: the right hand holds the weapon and its grip draws it. The left hand steers, holds the phone, and is the D-pad while you hold its grip. Classic: the buttons as they were before. The page Learn shows every button of the one you choose."),
         VrRow::CutsceneView => ("Cutscenes", "True Size: people are as large as in life and you look around as you like. Flat Screen: the film as its makers framed it, on a screen that stands still. Wide Screen: as before, a wide 3D picture in which everything is smaller."),
         VrRow::PhoneHand => ("Phone", "With One Job Per Hand. Left Hand: left grip + left stick up takes it out, the same grip and stick move on it, a click of that stick or A selects, Y or B goes back. Right Hand, B Opens: tap B with empty hands, the right stick moves on it, A selects, B goes back. Twice B is the map in both."),
@@ -1668,7 +1671,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::WorldScale => ("World Scale", "How far apart your eyes are in the game. 1.00x is life size. More makes the world look smaller and its depth stronger, less does the opposite."),
         VrRow::HudScale => ("VR HUD Scale", "Moves the map, messages and the F9 overlay from the edges towards the middle of the view, where you can read them. Lower is closer to the middle."),
         VrRow::Sharpening => ("VR Sharpening", "Makes edges in the picture crisper. Too much gives them bright rims."),
-        VrRow::EdgeFade => ("VR Edge Vignette", "Softens the outer edge of the view, by this many degrees, while you move your head fast."),
+        VrRow::EdgeFade => ("VR Edge Vignette", "Softens the outer edge of the view, by this many degrees. While you play, Late Head Warp takes its place."),
         VrRow::ThrottleMirror => ("Monitor Picture", "What the right eye sees, on the monitor. Smooth is for someone who watches or records; twice a second leaves all the speed to the headset."),
         VrRow::NoNudity => ("No Nudity (CERO)", "Turns on the game's own filter for nudity and keeps the English language."),
     }
@@ -1812,6 +1815,11 @@ fn picture_page(key: &str) -> usize {
     }
 }
 
+/// The game is played with a gamepad: no controller is a hand or aims.
+fn vr_gamepad() -> bool {
+    larp_gpu::vr::tracked_hands() == 0 && !larp_gpu::vr::motion_controls()
+}
+
 /// Desktop-only or VR-duplicated `[picture]` keys hidden from F10 while VR is active.
 fn hidden_in_vr(key: &str) -> bool {
     matches!(
@@ -1829,6 +1837,17 @@ fn hidden_in_vr(key: &str) -> bool {
             | "first_person"
             | "first_person_fov"
             | "panel_scale"
+            // Not carried out for the headset's picture.
+            | "neural_rendering"
+            | "neural_rendering_scale"
+            | "frame_warp"
+            | "frame_warp_reach"
+            | "vrs_enabled"
+            // Nothing in the title reads them.
+            | "desired_fps"
+            | "graphics_quality_preset"
+            | "texture_quality"
+            | "sharpen_intensity"
     )
 }
 
@@ -2571,7 +2590,7 @@ fn control_row_view(s: &State, r: ControlRow) -> (&'static str, String, &'static
             }
             .to_owned(),
             if crate::vehicle::auto_center_hook_active() { "now" } else { "restart" },
-            "Vehicle follow camera: auto (1.5s mouse hold), off (never), or on (stock). F8 cycles live.",
+            "Vehicle follow camera: auto (1.5s mouse hold), off (never), or on (stock). F8 cycles it, but in VR F8 recenters the view.",
         ),
         ControlRow::NativeActions => (
             "Native PC actions",

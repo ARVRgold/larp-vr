@@ -158,7 +158,7 @@ See the [upgrade instructions and VR guide](VR-README.md) before updating from v
 
 ## Changes in 0.9.7
 
-- **Experimental 6DoF Motion Controls** animate both arms in first person. Enable them under **F10 → VR**. Wrist Pitch adjusts hand orientation. Controller Aim (LT) remains a separate setting.
+- **Experimental 6DoF Motion Controls** animate both arms in first person. Enable them under **F10 → VR**. Wrist Pitch adjusts hand orientation. Controller Aim remains a separate setting.
 - **Held items** follow the wrist through movement and turns. The renderer refreshes the attachment if a newer pose arrives before the draw.
 - **Stereo stability** improvements filter small eye spacing fluctuations to reduce unnecessary frame generation resets.
 - **VR Advanced** adds adaptive LOD, HUD follow, pacing diagnostics and experimental hybrid edge fill. See the [VR guide](VR-README.md) for setup and [Kestrel Next](https://github.com/niansi12580/kestrel-next) credits.
@@ -170,7 +170,7 @@ See the [upgrade instructions and VR guide](VR-README.md) before updating from v
 - **F9 performance display** counts complete pairs in Synced Stereo and measures distinct post-AFW submissions when interpolation is active.
 
 - **Fix: the player crouched when you moved the controllers.** The motion "fist punch" pressed B on every fast hand movement, and B crouches on the default layout. The punch is removed; B now comes only from the controller's own B button.
-- **Controller Aim (LT)** is available independently of skeletal tracking.
+- **Controller Aim:** with a weapon out in first person, the gun points where the right controller points.
 - **Fix: the first-person view slowly drifted a few degrees in yaw from the headset.** A thumb resting on a VR stick briefly counted as a stick turn, and the body's catch-up turn leaked into the view on those frames. Releasing LT also snapped the view to where the gun had turned. Stick turns now need a clear push (on at 30 %, off at 15 %), and the view stays where it was when you release LT.
 - **Fix: zoomed cutscenes, an oversized pause menu, and HUD/subtitles outside the headset's view.** larp-vr v0.9.5 runs the ultrawide "any resolution" patches for the VR resolutions, which re-lay the UI and cutscene framing for the headset's aspect and render a larger frame than the headset shows. In VR the resolution goes to the game as asked again, without those patches, as it did up to LC VR 0.9.3 (and larp-vr v0.8.0). The full resolution is kept.
 - **HUD centring down to 30 %, default 40 %.** F10 → VR → VR HUD Scale now goes down to 30 % (it stopped at 50 %), pulling the HUD, subtitles and F9 overlay further into the headset's sweet spot. The default is now 40 % (was 68 %).

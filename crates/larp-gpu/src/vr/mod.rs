@@ -1645,6 +1645,8 @@ pub fn save_settings() {
          rt_history_fix = {}\n\
          rt_refl_history = {}\n\
          aim_eye = {}\n\
+         vehicle_head_aim = {}\n\
+         aim_hud_3d = {}\n\
          hand_markers = {}\n\
          menu_screen_deg = {}\n",
         stereo_mode(),
@@ -1772,6 +1774,8 @@ pub fn save_settings() {
         rt_history_fix(),
         rt_refl_history(),
         aim_eye(),
+        u8::from(vehicle_hud::enabled()),
+        u8::from(aim_hud::enabled()),
         u8::from(hand_markers()),
         menu_screen_deg(),
     );
@@ -1968,6 +1972,14 @@ fn load_saved_settings() {
             },
             "aim_eye" => if let Ok(n) = val.parse::<u32>() {
                 set_aim_eye(n);
+                loaded += 1;
+            },
+            "vehicle_head_aim" => {
+                vehicle_hud::set_enabled(b);
+                loaded += 1;
+            },
+            "aim_hud_3d" => {
+                aim_hud::set_enabled(b);
                 loaded += 1;
             },
             "hand_markers" => {
