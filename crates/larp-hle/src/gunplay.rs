@@ -279,8 +279,6 @@ struct Output {
     /// The left wrist, held to a magazine in the well.
     left: Option<(V, Q)>,
     busy: bool,
-    /// Where the hand goes next: an arrow's end and its tip.
-    cue: Option<[V; 2]>,
     /// Of a revolver: rounds in the cylinder, and whether `mag` moves all of them.
     loaded: i32,
     carry: i32,
@@ -610,19 +608,6 @@ impl Reload {
                 self.flies = None;
             }
         }
-        // To the slide, and up into the well beside the magazine.
-        let pulls = m.slide.filter(|_| (self.rack || frees && self.mag == Mag::Seated) && self.on_slide.is_none());
-        out.cue = if let Some(s) = pulls {
-            let from = add(s, [0.0, if m.bolt { -0.03 } else { 0.0 }, 0.05]);
-            let to = sub(from, [0.09, 0.0, 0.0]);
-            // An open one is pushed home.
-            Some(if open { [to, from] } else { [from, to] })
-        } else if self.mag == Mag::Hand || self.mag == Mag::Out && i.offered && more {
-            let from = add(sub(m.waits(), scale(m.up, 0.05)), if m.single { [0.0, 0.0, 0.035] } else { [0.0, 0.045, 0.0] });
-            Some([from, add(from, scale(m.up, 0.09))])
-        } else {
-            None
-        }.filter(|_| i.guided);
         out.left = held.or(out.left);
         out.busy = matches!(self.mag, Mag::Hand | Mag::Rail(_)) || self.on_slide.is_some() || self.home.is_some();
         out
@@ -753,7 +738,6 @@ impl Reload {
         out.loaded = if self.touched { self.loaded } else { -1 };
         out.carry = self.carry;
         out.emptied = self.emptied;
-        out.cue = (i.guided && self.mag == Mag::Hand).then(|| [0.13, 0.04].map(|back| sub(chamber, scale(up, m.travel + back))));
         out.busy = matches!(self.mag, Mag::Hand | Mag::Rail(_)) || self.on_slide.is_some();
         out
     }
@@ -872,13 +856,6 @@ impl Reload {
             }
         };
         out.slide = self.on_slide.map_or(0.0, |p| p.now);
-        // Below the next shell, or over the pump.
-        let empty = i.clip <= 0 && self.loaded <= 0 && !self.rack;
-        out.cue = if self.mag == Mag::Hand || i.offered && empty && i.total > 0 {
-            Some([0.13, 0.04].map(|back| add(sub(m.seat, scale(m.up, m.travel + back)), [0.0, 0.0, -0.03])))
-        } else {
-            m.slide.filter(|_| self.rack && self.on_slide.is_none()).map(|s| [0.045, -0.045].map(|x| add(s, [x, 0.0, 0.08])))
-        }.filter(|_| i.guided);
         // On the pump the left hand still holds and steers the weapon.
         out.busy = matches!(self.mag, Mag::Hand | Mag::Rail(_));
         out
@@ -1786,20 +1763,6 @@ fn resized(p: V, q: Q, by: f32) -> V {
     sub(scale(add(p, palm), by), palm)
 }
 
-/// An arrow to what the left hand does next, in the actor's frame.
-static CUE: Mutex<Option<([V; 2], Instant)>> = Mutex::new(None);
-
-/// Shows it, with the player at `body` and the camera at `cam`.
-pub(super) fn cue(body: Matrix, cam: Matrix) {
-    let cue = CUE.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, at)| at.elapsed() < Duration::from_millis(100));
-    let seen = cue.zip(basis(body)).zip(basis(cam)).map(|(((ends, _), axes), [right, ahead, up])| ends.map(|v| {
-        let at = add(world(body[3]), add(add(scale(axes[0], v[0]), scale(axes[1], v[1])), scale(axes[2], v[2])));
-        let d = sub(at, world(cam[3]));
-        [dot(right, d), dot(up, d), -dot(ahead, d)]
-    }));
-    vr::show_arrow(seen);
-}
-
 /// One step per camera: reload, magazine in hand and finger poses. Returns whether the left
 /// hand is taken by the reload.
 pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Option<&Carried>, head: Option<V>, down: V) -> bool {
@@ -1868,7 +1831,7 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     #[cfg(feature = "lab")]
     if std::env::var_os("LARP_LAB_AIM").is_some() {
         let palm = left.map(|(p, q)| add(p, qrot(q, LEFT_PALM)));
-        vr::log_msg(&format!("vr: lab palm={palm:.3?} turn={turn:.4?} slide={:.2} rack={} mag={:?} cue={:.3?} clip={} busy={}", out.slide, state.rack, state.mag, out.cue, ammo.clip, out.busy));
+        vr::log_msg(&format!("vr: lab palm={palm:.3?} turn={turn:.4?} slide={:.2} rack={} mag={:?} clip={} busy={}", out.slide, state.rack, state.mag, ammo.clip, out.busy));
     }
     for &event in &out.events {
         vr::log_msg(&format!("vr: reload {event:?} model={model:08x} left={left:.3?}"));
@@ -1893,7 +1856,6 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     SHOWN_ON.store(skeleton, Release);
     drop(shown);
     PUMPED.store(if mech.tube { (out.slide * mech.slide_travel() * size * 1e6) as usize } else { 0 }, Release);
-    *CUE.lock().unwrap_or_else(|e| e.into_inner()) = out.cue.filter(|_| vr::reload_arrows() != 0).map(|c| (c.map(|v| add(origin, qrot(turn, scale(v, size)))), input.now));
     // Where the hand is let go of, it comes back to the controller's place within a moment.
     static AWAY: Mutex<Option<(Instant, V, Q)>> = Mutex::new(None);
     let mut away = AWAY.lock().unwrap_or_else(|e| e.into_inner());
@@ -2698,7 +2660,7 @@ mod tests {
             // Empty: nothing opens by itself, and the belt gives nothing before the bolt is drawn.
             for _ in 0..40 {
                 let o = next(&mut s, 0, 0.0, false, away);
-                assert!(o.events.is_empty() && o.slide == 0.0 && o.cue.is_some());
+                assert!(o.events.is_empty() && o.slide == 0.0);
             }
             assert!(next(&mut s, 0, 1.0, true, away).events.is_empty());
             next(&mut s, 0, 0.0, false, at(bolt, UNTURNED));
@@ -2725,7 +2687,7 @@ mod tests {
             // Loaded once the hand shuts it.
             let back = add(bolt, [-0.10, 0.0, 0.0]);
             let o = next(&mut s, 0, 0.0, false, at(back, UNTURNED));
-            assert!(o.slide == 1.0 && o.cue.is_some());
+            assert!(o.slide == 1.0);
             assert_eq!(next(&mut s, 0, 1.0, false, at(back, UNTURNED)).events, [Event::Rack]);
             assert_eq!(next(&mut s, 0, 1.0, false, at(bolt, UNTURNED)).events, [Event::Shut, Event::Fill]);
             let o = next(&mut s, 5, 0.0, false, away);
@@ -2794,11 +2756,9 @@ mod tests {
             let mut s = Reload::default();
             // With rounds in it there is nothing to do.
             let o = next(&mut s, 1, 0.0, away);
-            assert!(o.cue.is_none() && o.mag.is_none() && o.events.is_empty());
+            assert!(o.mag.is_none() && o.events.is_empty());
             if bolt {
-                // Empty, its bolt has to be drawn. The arrow points back along it.
-                let [from, to] = next(&mut s, 0, 0.0, away).cue.unwrap();
-                assert!(to[0] < from[0] - 0.08 && (to[2] - from[2]).abs() < 1e-4);
+                // Empty, its bolt has to be drawn.
                 for _ in 0..40 {
                     assert!(next(&mut s, 0, 0.0, away).events.is_empty());
                 }
@@ -2813,11 +2773,9 @@ mod tests {
             for _ in 0..20 {
                 next(&mut s, 0, 0.0, away);
             }
-            // The new one hangs there, and the arrow points up into the well.
+            // The new one hangs there.
             let o = next(&mut s, 0, 0.0, away);
             assert_eq!(o.mag, Some((UNTURNED, m.waits(), 1.0)));
-            let [from, to] = o.cue.unwrap();
-            assert!(dot(sub(to, from), m.up) > 0.08);
             // Too far away the hand takes nothing.
             assert!(next(&mut s, 0, 1.0, add(m.waits(), [0.0, 0.4, 0.0])).events.is_empty());
             next(&mut s, 0, 0.0, away);
@@ -2835,14 +2793,13 @@ mod tests {
             }
             let o = next(&mut s, 0, 0.0, away);
             near(o.mag.unwrap().1, m.seat, 1e-4);
-            let [from, to] = o.cue.unwrap();
-            assert!(to[0] < from[0] - 0.08);
             // The bolt or the slide loads it.
             next(&mut s, 0, 1.0, on(0.0));
             let back = next(&mut s, 0, 1.0, on(0.09)).events;
             let home = next(&mut s, 0, 0.0, on(0.09)).events;
             assert_eq!([back, home].concat(), if bolt { [Event::Rack, Event::Shut, Event::Fill].to_vec() } else { [Event::Rack, Event::Fill].to_vec() });
-            assert!(next(&mut s, 5, 0.0, away).cue.is_none() && !s.rack);
+            next(&mut s, 5, 0.0, away);
+            assert!(!s.rack);
             // Changed before it was empty, only a bolt has to be worked again.
             let mut s = Reload { mag: Mag::Hand, was_trigger: true, took: Some((at(0.0), true)), seen: 1, ..Reload::default() };
             let o = next(&mut s, 1, 1.0, at(0.07));

@@ -66,8 +66,6 @@ option!(SHOTGUN_PUMP, shotgun_pump, set_shotgun_pump, 1);
 option!(BOLT_BY_HAND, bolt_by_hand, set_bolt_by_hand, 2, 1);
 // The settings menu: 0 on a flat screen without the world, 1 hanging in the live world.
 option!(MENU_IN_WORLD, menu_in_world, set_menu_in_world, 1, 1);
-// Blue arrows to what the left hand does next in a reload.
-option!(RELOAD_ARROWS, reload_arrows, set_reload_arrows, 1, 1);
 // Whether the weapon in the hand takes the newest camera's place instead of the last arm pose's.
 option!(WEAPON_SYNC, weapon_sync, set_weapon_sync, 1, 1);
 // How hard a shot throws the weapon in the hands: 0 not at all, 1 light, 2 medium, 3 strong.
@@ -229,8 +227,16 @@ option!(CAR_MIRRORS, car_mirrors, set_car_mirrors, 2, 2);
 /// the vehicle, the left and the right one.
 pub type Mirrors = [u32; 10];
 static MIRRORS: std::sync::Mutex<Mirrors> = std::sync::Mutex::new([0; 10]);
+// Around these mirrors the in-between pictures show the newest real one (`mirror_frames`): 0 off,
+// 1 on, 2 marks them to look at.
+option!(MIRROR_FRAMES, mirror_frames, set_mirror_frames, 2, 1);
+static PLACES: std::sync::Mutex<super::mirror_frames::Places> = std::sync::Mutex::new([None; 3]);
+pub(super) fn mirror_places() -> super::mirror_frames::Places {
+    *PLACES.lock().unwrap_or_else(|e| e.into_inner())
+}
 /// The player looks out of a vehicle's inside: the way straight back from it, and its mirrors.
 pub fn set_mirrors(seen: Option<([f32; 3], [Option<[f32; 3]>; 3])>) {
+    *PLACES.lock().unwrap_or_else(|e| e.into_inner()) = seen.map_or([None; 3], |(_, at)| at);
     *MIRRORS.lock().unwrap_or_else(|e| e.into_inner()) = seen.map_or([0; 10], |(back, at)| told(car_mirrors(), back, at));
 }
 /// How the glasses at the left and the right were found to stand in the world since the last call,

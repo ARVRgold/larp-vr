@@ -41,6 +41,56 @@ pub(super) fn wanted(list: Option<u32>) -> bool {
         && !IN_BODIES.get()
 }
 
+/// Most programs that draw the ground take their place in the world from the mesh. These, for ground
+/// with beds of leaves and mud on it, rebuild it from the picture like the water: a point relative to
+/// the eye, plus an origin that is the middle's. Their patterns lay in the same spot of both
+/// pictures, far below the leaves. The mesh is right, so the list stays with the middle, and only
+/// the pixel programs read the origin of their eye. (`PS_TexturedDeferred`, from a search through all
+/// pixel programs of the title. Of the other families, `PS_DeferredTextured` rebuilds a place too,
+/// but only to look up a coarse map.)
+const REBUILD: [u64; 20] = [
+    0x492f_c9d3_3448_9efe, 0xa52d_d186_ce2c_6d4b, 0xd4a2_6c61_d22b_c186, 0x0b52_8512_ac07_a87f,
+    0x0219_6e46_730f_685b, 0x176f_07dc_b0b3_489d, 0x0f87_5cb8_2084_eaae, 0x6db3_3212_7667_280b,
+    0x02ff_1207_8399_abd9, 0x6a95_a0dd_f9ce_7d21, 0xfa21_d6e5_49cd_7844, 0xf7e1_d1eb_6ccd_3923,
+    // The same ground's `PS_PuddleDetect`.
+    0x8660_e982_2ebe_4b62, 0xb4c4_69a7_a0aa_1117, 0xdbe0_5c1e_82f1_0e1a, 0x89dd_a956_58f1_a02a,
+    0x7c29_df0d_7759_34be, 0x8816_9dac_ef79_a267, 0xabc6_a80d_46ed_c294, 0x4634_28a8_f170_a0cc,
+];
+
+/// Where such a program has the global constants: the table and the entry of its register b0.
+pub(crate) fn global_of(program: &str, used: &[larp_shader::UsedResource]) -> Option<(u8, u32)> {
+    use larp_shader::{ResourceType, RootType};
+    u64::from_str_radix(program, 16).ok().filter(|p| REBUILD.contains(p))?;
+    used.iter()
+        .find(|u| u.kind == ResourceType::Cbv && u.root == RootType::Table && u.lower_bound == 0)
+        .map(|u| (u.slot, u.table_offset_dwords / 8))
+}
+
+/// The title's global constants as its programs get them.
+pub(crate) const GLOBAL: usize = 480;
+pub(crate) type Global = [u8; GLOBAL];
+/// The camera's place relative to the origin, and the origin itself with the sign turned.
+const CAMERA_AT: usize = 0xB0;
+const ORIGIN_AT: usize = 0xC0;
+
+/// The constants with the origin at the camera, for a program that adds it to a point relative to
+/// the camera. None if it is there already, as in every mode but native stereo.
+pub(crate) fn for_the_eye(mut global: Global) -> Option<Global> {
+    let read = |g: &Global, at: usize| -> [f32; 3] {
+        std::array::from_fn(|i| f32::from_le_bytes(g[at + i * 4..at + i * 4 + 4].try_into().unwrap()))
+    };
+    let (off, origin) = (read(&global, CAMERA_AT), read(&global, ORIGIN_AT));
+    // Half the distance between two eyes. Anything else is no such pair.
+    let far = off.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if !(1e-5..0.2).contains(&far) {
+        return None;
+    }
+    for i in 0..3 {
+        global[ORIGIN_AT + i * 4..ORIGIN_AT + i * 4 + 4].copy_from_slice(&(origin[i] - off[i]).to_le_bytes());
+    }
+    Some(global)
+}
+
 /// The world matrix, the block of 384 bytes and the origin the title makes its global constants of.
 #[repr(C, align(32))]
 pub(super) struct Constants {
@@ -188,6 +238,33 @@ mod tests {
             // Nothing else in the block changes.
             assert!(c.block[0x40..0x80].iter().chain(&c.block[0xC0..0x100]).chain(&c.block[0x140..]).all(|b| *b == 7));
         }
+    }
+
+    #[test]
+    fn a_rebuilt_place_is_the_same_from_both_eyes() {
+        let middle = [-4149.86_f32, -4480.29, 12.5];
+        let point = [-4148.0_f32, -4478.5, 11.0];
+        for off in [[0.0283_f32, 0.0137, 0.0], [-0.0283, -0.0137, 0.0]] {
+            let mut g = [7u8; GLOBAL];
+            for i in 0..3 {
+                g[0xB0 + i * 4..0xB4 + i * 4].copy_from_slice(&off[i].to_le_bytes());
+                g[0xC0 + i * 4..0xC4 + i * 4].copy_from_slice(&(-middle[i]).to_le_bytes());
+            }
+            let own = for_the_eye(g).unwrap();
+            for i in 0..3 {
+                let seen = point[i] - (middle[i] + off[i]);
+                let place = seen - f32::from_le_bytes(own[0xC0 + i * 4..0xC4 + i * 4].try_into().unwrap());
+                assert!((place - point[i]).abs() < 2e-3, "{place} {}", point[i]);
+            }
+            assert!(own.iter().zip(&g).enumerate().all(|(i, (a, b))| a == b || (0xC0..0xCC).contains(&i)));
+        }
+        // The camera is the origin, or this is something else.
+        for off in [0.0_f32, 3.0, f32::NAN] {
+            let mut g = [0u8; GLOBAL];
+            g[0xB0..0xB4].copy_from_slice(&off.to_le_bytes());
+            assert!(for_the_eye(g).is_none());
+        }
+        assert!(global_of("6a95a0ddf9ce7d21", &[]).is_none() && global_of("", &[]).is_none());
     }
 
     #[test]

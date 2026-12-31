@@ -603,6 +603,9 @@ pub(crate) struct Stage {
     /// (`crate::shader_replace::heap_structures`): each bind keeps what the
     /// heap's structure slots show (`crate::rt::heap_structures`).
     pub(crate) heap_structures: bool,
+    /// Where the title's global constants are (table and entry) if the stage rebuilds its place in the
+    /// world from the picture: each eye has its own there (`crate::vr::dual::own_origin`).
+    pub(crate) own_origin: Option<(u8, u32)>,
     /// The stage runs its program's quad mask variant (`Shader::quad_translated`).
     pub(crate) quad: bool,
     /// The stage fell back to the unreplaced translation after D3D12 refused
@@ -1339,6 +1342,7 @@ impl HostPipeline {
                 heap_structures: !stage_fallback
                     && !stage_lean
                     && crate::shader_replace::heap_structures(&shader.hash),
+                own_origin: crate::vr::dual::own_origin::global_of(&shader.hash, &translated.used),
                 quad,
                 fallback: stage_fallback,
                 lean: stage_lean,
@@ -2620,6 +2624,7 @@ mod tests {
             promoted_samplers: vec![(0, 0, 1, 15)],
             walks_listed: false,
             heap_structures: false,
+            own_origin: None,
             quad: false,
             fallback: false,
             lean: false,

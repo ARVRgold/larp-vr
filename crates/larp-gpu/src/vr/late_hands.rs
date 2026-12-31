@@ -256,12 +256,17 @@ fn outside(b: &Crate, at: V) -> f32 {
 /// Room for the shader's numbers.
 pub(super) const WORDS: usize = 2 * HAND;
 /// Four words a row, as laid out in `vrstereo.hlsl`.
-const HAND: usize = 4 * 58;
+const HAND: usize = 4 * 59;
 const ELBOW_ROW: usize = 9;
+/// Whether the depth comes with the title's material classes.
+pub(super) const CLASSES: usize = 4 * SHIFT_ROWS + 3;
+/// Further than this the hair on an arm stays behind (m, radians).
+const HAIR: (f32, f32) = (0.002, 0.006);
 const BEND_ROWS: usize = 10;
 const CUBE_ROWS: usize = 14;
 const EDGE_ROWS: usize = 50;
 const SHIFT_ROWS: usize = 56;
+const JITTER_ROW: usize = 58;
 
 /// The room as the shader has it: from the head that drew the picture, in its camera's axes.
 struct Seen {
@@ -352,6 +357,8 @@ pub(super) struct Picture {
     pub view: [f32; 2],
     /// An in-between picture: how far it is from the pair before to this one.
     pub between: Option<f32>,
+    /// How far the texels of each eye's depth were off (texels).
+    pub jitter: [[f32; 2]; 2],
 }
 
 impl Track {
@@ -375,14 +382,16 @@ impl Track {
             let drawn = old.map_or([h.wrist; 3], |(t, b)| [h.wrist, Pose::between(&b.wrist, &h.wrist, t), b.wrist]);
             let now = d.then(&h.wrist);
             // Seen from the wrist.
-            let rest = |p: &Pose| {
+            let within = |p: &Pose, much: (f32, f32)| {
                 let p = h.wrist.back().then(p);
                 let q = p.turn();
-                length(p.at) < NOTHING.0 && 2.0 * length([q.x, q.y, q.z]) < NOTHING.1
+                length(p.at) < much.0 && 2.0 * length([q.x, q.y, q.z]) < much.1
             };
-            if rest(&now) && rest(&drawn[2]) {
+            let both = |much| within(&now, much) && within(&drawn[2], much);
+            if both(NOTHING) {
                 continue;
             }
+            let wide = if both(HAIR) { 0.0 } else { 1.0 };
             any = true;
             let word = &mut words[k * HAND..(k + 1) * HAND];
             let mut put = |row: usize, v: &[f32]| v.iter().enumerate().for_each(|(i, x)| word[4 * row + i] = x.to_bits());
@@ -440,9 +449,13 @@ impl Track {
             let arm = cut(elbow, wrist);
             // In the rows' last words.
             let places = if old.is_some() { 3.0 } else { 1.0 };
-            for (row, x) in [(ELBOW_ROW, arm), (BEND_ROWS, long), (BEND_ROWS + 1, boxes as f32), (BEND_ROWS + 2, places)] {
+            for (row, x) in [(ELBOW_ROW, arm), (BEND_ROWS, long), (BEND_ROWS + 1, boxes as f32), (BEND_ROWS + 2, places), (BEND_ROWS + 3, wide)] {
                 word[4 * row + 3] = x.to_bits();
             }
+        }
+        // For both hands, in the first one's rows.
+        for (word, v) in words[4 * JITTER_ROW..].iter_mut().zip(shown.jitter.as_flattened()) {
+            *word = v.to_bits();
         }
         any.then_some(Late { words })
     }
@@ -555,8 +568,12 @@ pub(super) mod tests {
             Hands([left.hands().0[1], self.hands().0[1]])
         }
         pub(in super::super) fn hands(&self) -> Hands {
+            self.roomy(0.02)
+        }
+        /// With boxes that reach `by` past what they hold.
+        pub(in super::super) fn roomy(&self, by: f32) -> Hands {
             let (at, q) = self.grip();
-            let wider = |b: Crate| Crate { half: b.half.map(|x| x + 0.02), ..b };
+            let wider = |b: Crate| Crate { half: b.half.map(|x| x + by), ..b };
             // A magazine's length down.
             let tall = |b: Crate| if self.1 { Crate { at: add(b.at, [0.0, -0.08, 0.0]), half: [b.half[0], b.half[1] + 0.08, b.half[2] + 0.03], ..b } } else { b };
             Hands([None, Some(Drawn {

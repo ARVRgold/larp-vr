@@ -22,6 +22,53 @@ pub(super) struct Hands {
     pub busy: bool,
 }
 
+/// What each hand holds that is no weapon, and when it was last drawn there.
+static PROPS: Mutex<[Option<(Crate, Instant)>; 2]> = Mutex::new([None; 2]);
+
+/// The model with these bounds (its middle, its least corner), drawn at `rows`, in the axes of the wrist.
+fn around(middle: V, least: V, rows: &Matrix, wrist: (V, Q), body: Matrix) -> Option<Crate> {
+    let axes = basis(body)?;
+    let to_body = |v: V| axes.map(|a| dot(a, v));
+    let to_wrist = |v: V| qrot(conj(wrist.1), v);
+    let place = to_wrist(sub(to_body(sub(world(rows[3]), world(body[3]))), wrist.0));
+    let ways: [V; 3] = std::array::from_fn(|i| to_wrist(to_body(xyz(rows[i]))));
+    let sizes = ways.map(length);
+    if sizes.iter().any(|s| !(0.2..5.0).contains(s)) {
+        return None;
+    }
+    Some(Crate {
+        at: (0..3).fold(place, |p, i| add(p, scale(ways[i], middle[i]))),
+        axes: std::array::from_fn(|i| scale(ways[i], 1.0 / sizes[i])),
+        half: std::array::from_fn(|i| (middle[i] - least[i]) * sizes[i] + ROUND),
+    })
+}
+
+/// Called for each thing the title draws on the player's hand.
+pub(super) fn prop(hand: usize, entity: usize, rows: &Matrix, wrists: &[Option<Motion>; 2], body: Matrix) {
+    if vr::late_hands() == 0 {
+        return;
+    }
+    let found = || {
+        let w = &wrists[hand].as_ref()?.motion;
+        let [x, y, z, _, a, b, c] = read::<usize>(entity.checked_add(0x20)?).and_then(model_bounds)?;
+        around([x, y, z], [a, b, c], rows, (w.to, w.rotation), body)
+    };
+    // One further away than a hand reaches hangs on the arm.
+    if let Some(b) = found().filter(|b| length(b.at) - length(b.half) < 0.25 && b.half.iter().all(|h| *h < 0.6)) {
+        let mut props = PROPS.lock().unwrap_or_else(|e| e.into_inner());
+        // The largest, if there are several.
+        let size = |b: &Crate| b.half.iter().product::<f32>();
+        if props[hand].is_none_or(|(old, at)| at.elapsed() > PROP_FRESH || size(&b) >= size(&old) * 0.99) {
+            props[hand] = Some((b, Instant::now()));
+        }
+    }
+}
+const PROP_FRESH: Duration = Duration::from_millis(100);
+
+fn in_hand(k: usize) -> Option<Crate> {
+    PROPS.lock().unwrap_or_else(|e| e.into_inner())[k].filter(|(_, at)| at.elapsed() < PROP_FRESH).map(|(b, _)| b)
+}
+
 fn put_elsewhere(held: Target, placed: Target) -> bool {
     let turn = qnorm(qmul(placed.rotation, conj(held.rotation)));
     let angle = 2.0 * length([turn[0], turn[1], turn[2]]).atan2(turn[3].abs());
@@ -82,6 +129,8 @@ pub(super) fn note(hands: Hands, carried: Option<&Carried>, body: Matrix, cam: M
         let gun = carried.filter(|_| k == 1);
         let thing = if let Some(c) = gun {
             weapon(c)
+        } else if let Some(b) = in_hand(k) {
+            Some(b)
         } else if phone && (k == 0) == vr::phone_in_left_hand() {
             // The palm is to the other side in each hand, and the phone is turned to the eyes.
             Some(from_to([-0.02, -0.10, -0.14], [0.28, 0.24, 0.14]))
@@ -110,6 +159,7 @@ pub(super) fn note(hands: Hands, carried: Option<&Carried>, body: Matrix, cam: M
 #[cfg(test)]
 mod tests {
     use super::*;
+    const UPRIGHT: Q = [0.0, 0.0, 0.0, 1.0];
 
     #[test]
     fn a_hand_that_was_put_somewhere_stays_there() {
@@ -118,6 +168,13 @@ mod tests {
         assert!(!put_elsewhere(at, Target { wrist: [0.22, 0.42, 0.3], ..at }));
         assert!(put_elsewhere(at, Target { wrist: [0.2, 0.4, 0.4], ..at }));
         assert!(put_elsewhere(at, Target { rotation: qnorm(qmul([0.0, 0.0, 0.3, 1.0], at.rotation)), ..at }));
+        // A book in the hand, on a player who looks to the left: 20 cm ahead of the wrist, larger than its model.
+        let body = [[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [5.0, 6.0, 7.0, 0.0]];
+        let rows = [[0.0, 2.0, 0.0, 0.0], [-2.0, 0.0, 0.0, 0.0], [0.0, 0.0, 2.0, 0.0], [5.0 - 0.4, 6.0 + 0.3, 7.0, 0.0]];
+        let axes = basis(body).unwrap();
+        let at = axes.map(|a| dot(a, [-0.4, 0.3, 0.0]));
+        let b = around([0.0, 0.0, 0.05], [-0.1, -0.02, -0.1], &rows, (sub(at, [0.0, 0.0, 0.2]), UPRIGHT), body).unwrap();
+        assert!(length(sub(b.at, [0.0, 0.0, 0.3])) < 1e-5 && (b.half[0] - 0.2 - ROUND).abs() < 1e-5 && (b.half[2] - 0.3 - ROUND).abs() < 1e-5, "{b:?}");
         let b = from_to([-0.03, -0.12, -0.11], [0.23, 0.12, 0.11]);
         assert!((b.at[0] - 0.10).abs() < 1e-6 && (b.half[1] - 0.12).abs() < 1e-6);
     }

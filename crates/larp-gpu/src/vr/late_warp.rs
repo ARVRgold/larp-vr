@@ -38,6 +38,8 @@ pub(super) struct Guides {
     near: f32,
     far: f32,
     inverted: bool,
+    /// How far its texels were off (texels).
+    pub jitter: [[f32; 2]; 2],
 }
 impl Guides {
     pub(super) fn of(pair: &[Option<DepthSnapshot>; 2]) -> Option<Self> {
@@ -65,6 +67,7 @@ impl Guides {
                 near: l.near,
                 far: l.far,
                 inverted: l.depth_inverted,
+                jitter: [l.jitter, r.jitter],
             })
     }
 }

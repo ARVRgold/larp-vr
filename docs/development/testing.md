@@ -23,10 +23,16 @@ In a test run started with `LARP_NO_DAMAGE=1` nothing hurts the player.
 
 For a rifle's scope (*Rifle Scope*), check both ways to open it. Raised to the eye, the round window is where the rifle points: turn the rifle and the window and its picture go with it, turn the head and it stays. Opened with the left grip or the trigger, the window is in the middle of the view with a level horizon, and only its picture follows the rifle. Both eyes have the same picture, with the cross infinitely far away. A shot lands on the cross at every zoom. `vr.log` has a line `scope open=` for each time it opens or closes, with the eye's distance from the rear lens.
 
-For reloading by hand (*Manual Reload*), empty a pistol, a rifle, a bolt-action rifle, a revolver and a shotgun, each with every choice. The blue arrow always points at the next step and is gone when there is none. A bolt-action rifle drops its empty magazine when the bolt is drawn, and fires only after the bolt was drawn again behind the new one. A semi-automatic rifle never asks for a bolt. `vr.log` has a line `reload` for each step.
+For reloading by hand (*Manual Reload*), empty a pistol, a rifle, a bolt-action rifle, a revolver and a shotgun, each with every choice. A bolt-action rifle drops its empty magazine when the bolt is drawn, and fires only after the bolt was drawn again behind the new one. A semi-automatic rifle never asks for a bolt. `vr.log` has a line `reload` for each step.
 
 For the menu in the world (*This Menu*), open it on foot, at the wheel and over the title's own menu, where it is a flat screen. The world goes on around it and nothing the hands do there reaches the game: no shot, no fist, no reload, no threat. The spot is where the controller points. Look away for a second and it comes after you; walk a step and it stays.
 
 In Native Stereo, check that an effect has depth: freeze a scene, take both eyes, and compare how far it is moved between them with the ground beside it. No offset at all means both eyes have the same picture of it. Programs that rebuild a point from the depth buffer need the eye's own origin in the title's constants. `LARP_EYE_LISTS=11,1,81` names the draw lists that get it, and an empty value none, for comparison. Meshes keep the origin between the eyes, because their places are stored relative to it. A program that lights a mesh from its own place, as glass does, needs the sun's shadow constants from there too: `LARP_MESH_SHADOW_LISTS=13` names the draw lists that get those, and the log then says which lists ask for them.
+
+A pixel program can do the same for one material alone (beds of leaves on the ground did). Its mesh is right then and the list has to stay as it is: only that program gets the eye's origin, by its hash (`REBUILD` in `own_origin.rs`).
+
+For *Late Hands*, hold a hand and a weapon close to a wall, a dashboard and a table and move them fast: what they come close to stays where it is, and nothing of the background shows between the fingers and the grip.
+
+For the pictures between two real ones, look at the mirrors while driving past trees. `mirror_frames = 2` in `vr_settings.ini` tints what is taken from the real picture, 0 leaves everything to the maker of the pictures.
 
 A reviewer should be able to reproduce the claim from the PR alone. Include commands, before and after observations, evidence and a short account of what was not tested.

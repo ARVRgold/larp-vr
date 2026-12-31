@@ -15,8 +15,8 @@ mod kernels;
 use kernels::Kernels;
 const SOURCE: &str = include_str!("vrstereo.hlsl");
 /// Compiled when the first picture was due, FXC kept the headset dark for more than ten seconds.
-static KERNELS: Kernels<9> = Kernels::new("Stereo", SOURCE, [
-    "CS_Aim", "CS_Splat", "CS_Warp", "CS_Clear", "CS_HudQuad", "CS_Tiles", "CS_TilesWide", "CS_WarpLate", "CS_WarpHands",
+static KERNELS: Kernels<10> = Kernels::new("Stereo", SOURCE, [
+    "CS_Aim", "CS_Splat", "CS_Warp", "CS_Clear", "CS_HudQuad", "CS_Tiles", "CS_TilesWide", "CS_WarpLate", "CS_WarpHands", "CS_People",
 ]);
 
 /// Compiles (or loads) the warp's bytecode before the headset thread needs it.
@@ -26,8 +26,8 @@ pub(crate) fn prewarm() {
 
 // 63 constants + one descriptor table use all 64 root-signature DWORDs.
 const CONSTANTS: u32 = 63;
-const SRVS: u32 = 9;
-const UAVS: u32 = 4;
+const SRVS: u32 = 12;
+const UAVS: u32 = 5;
 /// Late Hands' numbers.
 const CBVS: u32 = 1;
 const HANDS: usize = (super::late_hands::WORDS * 4).next_multiple_of(256);
@@ -165,6 +165,7 @@ struct Shared {
     pso_clear: ID3D12PipelineState,
     pso_hud_quad: ID3D12PipelineState,
     pso_tiles: [ID3D12PipelineState; 2],
+    pso_people: ID3D12PipelineState,
     pso_late: [ID3D12PipelineState; 2],
     views: ID3D12DescriptorHeap,
     cpu: usize,
@@ -264,7 +265,7 @@ impl Shared {
             })
         };
 
-        let [aim, splat, warp, clear, hud_quad, tiles, wide, late, hands] = KERNELS.bytecode()?;
+        let [aim, splat, warp, clear, hud_quad, tiles, wide, late, hands, people] = KERNELS.bytecode()?;
         let pso_aim = make_pso(aim, "CS_Aim")?;
         let pso_splat = make_pso(splat, "CS_Splat")?;
         let pso_warp = make_pso(warp, "CS_Warp")?;
@@ -272,6 +273,7 @@ impl Shared {
         let pso_hud_quad = make_pso(hud_quad, "CS_HudQuad")?;
         let pso_late = [make_pso(late, "CS_WarpLate")?, make_pso(hands, "CS_WarpHands")?];
         let pso_tiles = [make_pso(tiles, "CS_Tiles")?, make_pso(wide, "CS_TilesWide")?];
+        let pso_people = make_pso(people, "CS_People")?;
 
         let (cpu, gpu, step) = unsafe {
             (
@@ -296,7 +298,7 @@ impl Shared {
             }
         }
         Ok(Self {
-            root, pso_aim, pso_splat, pso_warp, pso_clear, pso_hud_quad, pso_tiles, pso_late, views, cpu, gpu, step,
+            root, pso_aim, pso_splat, pso_warp, pso_clear, pso_hud_quad, pso_tiles, pso_people, pso_late, views, cpu, gpu, step,
             _hands: hands, hands_at: hands_at as usize, next: AtomicU32::new(0),
         })
     }
@@ -334,7 +336,7 @@ fn upload_buffer(device: &ID3D12Device, bytes: usize) -> Result<ID3D12Resource, 
 }
 
 /// Depth SRV format compatible with a depth texture's underlying format.
-fn depth_srv_format(fmt: DXGI_FORMAT) -> DXGI_FORMAT {
+pub(super) fn depth_srv_format(fmt: DXGI_FORMAT) -> DXGI_FORMAT {
     match fmt {
         DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R32_FLOAT => DXGI_FORMAT_R32_FLOAT,
         DXGI_FORMAT_D32_FLOAT_S8X24_UINT | DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS => {
@@ -348,8 +350,17 @@ fn depth_srv_format(fmt: DXGI_FORMAT) -> DXGI_FORMAT {
     }
 }
 
+/// The view of the material classes the title keeps beside its depth (the stencil), if it does.
+pub(super) fn class_srv_format(fmt: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+    match fmt {
+        DXGI_FORMAT_R32G8X24_TYPELESS => Some(DXGI_FORMAT_X32_TYPELESS_G8X24_UINT),
+        DXGI_FORMAT_R24G8_TYPELESS => Some(DXGI_FORMAT_X24_TYPELESS_G8_UINT),
+        _ => None,
+    }
+}
+
 /// Color SRV format (converting typeless to UNORM where needed).
-fn color_srv_format(fmt: DXGI_FORMAT) -> DXGI_FORMAT {
+pub(super) fn color_srv_format(fmt: DXGI_FORMAT) -> DXGI_FORMAT {
     match fmt {
         DXGI_FORMAT_R8G8B8A8_TYPELESS => DXGI_FORMAT_R8G8B8A8_UNORM,
         DXGI_FORMAT_B8G8R8A8_TYPELESS => DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -384,6 +395,9 @@ pub(crate) struct StereoResources {
     /// Which pair of pictures the depth belongs to. 0: not known.
     pub(super) pair_drawn: u64,
     last_tiles: Option<(u64, u32, u32)>,
+    /// The people in both pictures, for Late Hands, and the pair it was made for.
+    people: Option<ID3D12Resource>,
+    last_people: Option<(u64, u32, u32)>,
 }
 
 unsafe impl Send for StereoResources {}
@@ -513,6 +527,8 @@ impl StereoResources {
             late_hands: None,
             pair_drawn: 0,
             last_tiles: None,
+            people: None,
+            last_people: None,
         })
     }
 
@@ -675,6 +691,35 @@ impl StereoResources {
             }
         }
 
+        // What each texel of the two depths shows. Without it both views are empty.
+        let classes = [depth, old_depth].map(|t| t.and_then(|t| class_srv_format(unsafe { t.GetDesc() }.Format).map(|f| (t, f))));
+        let has_classes = classes.iter().all(Option::is_some);
+        for (i, class) in classes.into_iter().enumerate() {
+            let class = class.filter(|_| has_classes);
+            let mut srv = src_srv;
+            srv.Format = class.map_or(DXGI_FORMAT_X32_TYPELESS_G8X24_UINT, |(_, f)| f);
+            srv.Anonymous.Texture2D = D3D12_TEX2D_SRV { MipLevels: 1, PlaneSlice: 1, ..Default::default() };
+            unsafe { device.CreateShaderResourceView(class.map(|(t, _)| t), Some(&srv), slot(9 + i as u32)) };
+        }
+
+        let people = late_hands.is_some() && constants.flags & F_LATE != 0;
+        if people && self.people.is_none() {
+            let mut desc = unsafe { self.dmap.GetDesc() };
+            (desc.Width, desc.Format) = (2 * desc.Width, DXGI_FORMAT_R16G16_FLOAT);
+            self.people = Some(create_default_resource(device, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)?);
+        }
+        let mut people_srv = src_srv;
+        people_srv.Format = DXGI_FORMAT_R16G16_FLOAT;
+        let people_uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: DXGI_FORMAT_R16G16_FLOAT,
+            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV::default() },
+        };
+        unsafe {
+            device.CreateShaderResourceView(self.people.as_ref(), Some(&people_srv), slot(11));
+            device.CreateUnorderedAccessView(self.people.as_ref(), None, Some(&people_uav), slot(SRVS + 4));
+        }
+
         let dmap_uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
             Format: DXGI_FORMAT_R32_FLOAT,
             ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
@@ -776,6 +821,9 @@ impl StereoResources {
             if let Some(hands) = &late_hands {
                 // SAFETY: that part of the buffer is this table's, and as long.
                 std::ptr::copy_nonoverlapping(hands.words.as_ptr(), hands_at as *mut u32, hands.words.len().min(HANDS / 4));
+                if has_classes {
+                    (hands_at as *mut u32).add(super::late_hands::CLASSES).write(1f32.to_bits());
+                }
             }
             // The nearest depth in tiles, once for each pair.
             let tiles_key = (self.pair_drawn, constants.rw, constants.rh);
@@ -790,6 +838,13 @@ impl StereoResources {
                 list.ResourceBarrier(&[transition(&self.dmap, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
             } else if run_splat {
                 self.last_tiles = None;
+            }
+            if let Some(tex) = self.people.as_ref().filter(|_| people && (self.pair_drawn == 0 || self.last_people != Some(tiles_key))) {
+                self.last_people = Some(tiles_key);
+                list.ResourceBarrier(&[transition(tex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+                list.SetPipelineState(&sh.pso_people);
+                list.Dispatch((2 * constants.rw).div_ceil(8), constants.rh.div_ceil(8), 1);
+                list.ResourceBarrier(&[transition(tex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
             }
 
             // Phase 1: Stereo warp into persistent cached eye UAV textures, then copy to OpenXR swapchain.
@@ -951,6 +1006,7 @@ impl StereoResources {
             device.CreateUnorderedAccessView(&self.land, None, Some(&land_uav_desc), slot(SRVS + 1));
             device.CreateUnorderedAccessView(stage, None, Some(&stage_uav_desc), slot(SRVS + 2));
             device.CreateUnorderedAccessView(stage, None, Some(&stage_uav_desc), slot(SRVS + 3));
+            device.CreateUnorderedAccessView(stage, None, Some(&stage_uav_desc), slot(SRVS + 4));
         }
 
         let constants = StereoConstants {
@@ -1004,6 +1060,7 @@ mod tests {
             (windows::core::s!("CS_HudQuad"), "CS_HudQuad"),
             (windows::core::s!("CS_Tiles"), "CS_Tiles"),
             (windows::core::s!("CS_TilesWide"), "CS_TilesWide"),
+            (windows::core::s!("CS_People"), "CS_People"),
         ] {
             let bc = crate::host::compile(SOURCE, entry, windows::core::s!("cs_5_1"))
                 .unwrap_or_else(|e| panic!("vrstereo.hlsl {name} failed to compile: {e}"));

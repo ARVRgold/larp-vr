@@ -1,6 +1,5 @@
 //! Marks on what a free hand can take: small hands at its place in the world, which the shader
-//! draws over the picture where it otherwise draws the hand markers. And one arrow at the weapon, to
-//! what the left hand does next.
+//! draws over the picture where it otherwise draws the hand markers.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -31,27 +30,6 @@ static WORDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// Without news for this long they go.
 const FRESH: Duration = Duration::from_millis(250);
 
-/// The arrow's end and its tip, in the room as well.
-static ARROW: Mutex<Option<([V; 2], Instant)>> = Mutex::new(None);
-
-/// From the title's camera to the right, up and back (m): the arrow's end and its tip.
-pub fn show_arrow(ends: Option<[V; 2]>) {
-    let head = *HEAD.lock().unwrap_or_else(|e| e.into_inner());
-    *ARROW.lock().unwrap_or_else(|e| e.into_inner()) = ends.zip(head).map(|(ends, (eyes, turn))| (ends.map(|v| {
-        let v = q_rotate(turn, v.map(|x| x / world_scale().max(0.1)));
-        std::array::from_fn(|i| eyes[i] + v[i])
-    }), Instant::now()));
-}
-
-fn arrow() -> Option<[V; 2]> {
-    ARROW.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, when)| when.elapsed() < FRESH).map(|(ends, _)| ends)
-}
-
-/// Whether there is one. The crosshair makes way for it.
-pub(super) fn arrow_shown() -> bool {
-    arrow().is_some()
-}
-
 /// Each: from the title's camera to the right, up and back (m), and whether it is in reach.
 pub fn show_marks(marks: &[Mark]) {
     let head = *HEAD.lock().unwrap_or_else(|e| e.into_inner());
@@ -75,12 +53,7 @@ pub(super) fn packed(eyes: V, head: XrQuaternionf) -> Option<([u32; 3], [u32; 2]
     words.clear();
     // Snapped as the hand markers are.
     let place = |at: V, step: f32| wheel_pointer::in_head(at, eyes, head).map(|x| (x / step).round() * step);
-    if let Some(ends) = arrow().map(|ends| ends.map(|at| place(at, 0.001))).filter(|ends| ends.iter().all(|v| v[2] < -0.05)) {
-        for (v, kind) in ends.into_iter().zip([2.0, 3.0]) {
-            words.extend([pack_f16x2(v[0], v[1]), pack_f16x2(v[2], kind)]);
-        }
-    }
-    for &(at, near) in shown.0.iter().filter(|_| marks).take(MARKS - words.len() / 2) {
+    for &(at, near) in shown.0.iter().filter(|_| marks).take(MARKS) {
         // Behind the head: not drawn.
         let v = place(at, 0.003);
         if v[2] < 0.0 {
@@ -136,13 +109,5 @@ mod tests {
         assert!(words([0, 0]).is_empty());
         show_marks(&[]);
         assert!(packed([0.0; 3], turn(0.0)).is_none());
-        // An arrow has its end and its tip, and goes when nothing asks for it. Behind the head there is none.
-        show_arrow(Some([[0.0, -0.2, -0.5], [0.0, -0.2, -0.4]]));
-        let (ends, _) = seen([0.1, 1.6, 0.0], 90.0);
-        let [(_, [far, 2.0]), (_, [near, 3.0])] = ends[..] else { panic!("{ends:?}") };
-        assert!(arrow_shown() && (near - far - 0.1 / world_scale()).abs() < 0.003, "{far} {near}");
-        assert!(packed([0.1, 1.6, 0.0], turn(-90.0)).is_none());
-        show_arrow(None);
-        assert!(!arrow_shown() && packed([0.0; 3], turn(0.0)).is_none());
     }
 }

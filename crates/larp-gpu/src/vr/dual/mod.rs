@@ -11,7 +11,7 @@ pub(crate) mod local_shadow;
 mod math;
 mod once;
 mod mesh_shadows;
-mod own_origin;
+pub(crate) mod own_origin;
 mod overlap;
 mod ped_hooks;
 mod stereo_hooks;
@@ -274,6 +274,12 @@ pub(crate) fn fg_camera(stamp: super::MotionStamp) -> Option<Matrix> {
         return None;
     }
     rec.cam_eye.get(eye).copied()
+}
+
+/// The cameras both eyes of a pair were drawn with, while it is young.
+pub(super) fn cameras(pair: u64) -> Option<[Matrix; 2]> {
+    let ledger = LEDGER.lock().unwrap_or_else(|e| e.into_inner());
+    ledger.iter().flatten().find(|r| r.pair == pair).map(|r| r.cam_eye)
 }
 
 pub(crate) fn sr() -> Option<(usize, u32, super::MotionStamp)> {

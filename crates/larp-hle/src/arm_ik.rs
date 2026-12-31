@@ -249,7 +249,6 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         gunplay::recoil(&mut targets, c.hold.turn, supported);
     }
     gunplay::note_muzzle(player, carried.as_ref(), targets[1], body, cam, moved);
-    gunplay::cue(body, cam);
     scope::look(cam, supported);
     late::note(late::Hands { room, held: held_there, placed, shown: targets, supported, busy }, carried.as_ref(), body, cam);
     // The aim follows the weapon in the hand also while the title does not draw it.
@@ -4368,6 +4367,9 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
             let shown = spun.map_or(new, |(angle, open)| spin::turn(new, gunplay::finger_at(handle), angle, open));
             unsafe {
                 out.write_unaligned(shown);
+            }
+            if own < 0 && attached_to(record, player) {
+                late::prop(in_hand, entity, &shown, &wrists, body);
             }
             if side == 1 && own >= 0 && !part {
                 hurl::drawn(entity, &shown);

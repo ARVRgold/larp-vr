@@ -5102,6 +5102,22 @@ macro_rules! once {
     }};
 }
 
+/// The title's global constants at `handle` as a program has to read them that rebuilds its place from
+/// the picture (`own_origin`).
+fn constants_of_eye(handle: u64) -> Option<crate::vr::dual::own_origin::Global> {
+    use crate::vr::dual::own_origin::{GLOBAL, Global, for_the_eye};
+    let words = crate::descriptor::record_words(handle);
+    let Some(View::Constant(address, size)) = decoded_view(crate::descriptor::record_from_words(words)) else {
+        return None;
+    };
+    if address == 0 || (size as usize) < GLOBAL {
+        return None;
+    }
+    let at = crate::pieces::readable(address, GLOBAL as u64, crate::pieces::Reader::Fill);
+    // SAFETY: the title's constants, which the bind reads as well.
+    for_the_eye(unsafe { (at as *const Global).read_unaligned() })
+}
+
 /// Resolve before taking a dynamic slot. A refused upload leaves the
 /// entry vacant, while an ordinary missing or read-only copy gets a null.
 #[inline]
@@ -7150,6 +7166,9 @@ impl State {
                         unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
                     }
                 }
+            }
+            if let Some(global) = stage.own_origin.filter(|_| crate::vr::water_depth() == 1) {
+                self.eye_constants(list, stage, compute, global);
             }
             if let Some(pending) = &pending_cache {
                 self.promoted_stage_cache.finish(
@@ -9297,6 +9316,42 @@ impl State {
         self.promoted_cbv_gpu_tracked(list, compute, table_slot, entry, &mut steady)
     }
 
+    /// Gives the stage the title's global constants for the eye being drawn (`own_origin`), where it
+    /// reads them through a root view. `global` is the table and the entry they are in.
+    #[cold]
+    fn eye_constants(&mut self, list: &HostList, stage: &crate::pipeline::host::Stage, compute: bool, global: (u8, u32)) {
+        if let Some(&(.., param)) = stage.promoted_cbvs.iter().find(|c| (c.0, c.1) == global)
+            && let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(global.0))
+            && let Some(of_eye) = constants_of_eye(table.wrapping_add(u64::from(global.1) * 32))
+            && let Some((gpu, to)) = list.scratch(of_eye.len() as u64)
+        {
+            // SAFETY: the list's own memory of that length, and an open list.
+            unsafe {
+                to.copy_from_nonoverlapping(of_eye.as_ptr(), of_eye.len());
+                self.sent.set(list, compute, param, Arg::Cbv, gpu);
+            }
+        }
+    }
+
+    /// The same for a stage that reads them through a list of the views in `table`: the word of the
+    /// eye's own for that list.
+    #[cold]
+    fn eye_entry(
+        &mut self,
+        list: &HostList,
+        host: &crate::descriptor::host::HostHeap,
+        heap_key: usize,
+        table: u64,
+        entry: u32,
+    ) -> Option<(u32, u32)> {
+        let of_eye = constants_of_eye(table.wrapping_add(u64::from(entry) * 32))?;
+        let (buffer, offset, _, to) = list.scratch_view(of_eye.len() as u64)?;
+        // SAFETY: the list's own memory of that length.
+        unsafe { to.copy_from_nonoverlapping(of_eye.as_ptr(), of_eye.len()) };
+        let room = (of_eye.len() as u64).next_multiple_of(256);
+        self.table_raw_at(heap_key, host, &buffer, offset, room, false).map(|(index, _)| (entry, index))
+    }
+
     fn promoted_cbv_gpu_tracked(
         &mut self,
         list: &HostList,
@@ -10541,6 +10596,13 @@ impl State {
             let check_constants = persistent && !table_plan.constant_reads.is_empty();
             #[cfg(not(feature = "diagnostics"))]
             let check_constants = false;
+            let of_eye = pipeline
+                .stages
+                .iter()
+                .find(|s| std::ptr::eq(s.translated(), t))
+                .and_then(|s| s.own_origin)
+                .filter(|global| global.0 == slot && crate::vr::water_depth() == 1)
+                .and_then(|global| self.eye_entry(list, host, heap_key, table, global.1));
             // Borrow just the list storage, leaving the live guard and own
             // table cache available while preparing this stage's placement.
             let existing = match at {
@@ -10628,7 +10690,10 @@ impl State {
                     snapshot.entries[i] = record;
                 }
             }
-            let needs_own = !twins.is_empty() || !viewed.is_empty() || pack_shifts;
+            if of_eye.is_some() {
+                cached_own = None;
+            }
+            let needs_own = !twins.is_empty() || !viewed.is_empty() || pack_shifts || of_eye.is_some();
             let placed = built.placement(slot, at, reach, needs_own, cached_own);
             let own_start = if stood.is_some() && placed.is_none() {
                 let start = words.len();
@@ -10699,9 +10764,15 @@ impl State {
                     }
                     Some(())
                 })?;
+                if let Some((entry, word)) = of_eye
+                    && let Some(own) = words.get_mut(start + entry as usize)
+                {
+                    *own = word;
+                }
                 starts.push(Placed { slot, source: Source::Own(start), len: words.len() - start, chunk: 0, offset: 0 });
                 if cfg!(not(feature = "diagnostics"))
                     && single_table_stage
+                    && of_eye.is_none()
                     && twins.is_empty()
                     && (!viewed.is_empty() || pack_shifts)
                     && picks.is_empty()

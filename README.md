@@ -17,13 +17,13 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - *Phone:* in the left hand, on the left grip and stick, whose click selects as A does, B goes back, and holding the right grip still opens the weapon wheel. Or in the right hand, opened with B.
 - *Map:* the left grip and stick choose what it shows, such as weapons, clothes or food.
 - **In a car, on a motorcycle or in a boat** your hands are free. Close a grip at the wheel or the handlebar and that hand holds it, turns with it and steers. Push a free hand onto the middle of the wheel to honk. Closed anywhere else, the left one is the phone and the right one the weapon. The left stick drives and steers too, so the right trigger can shoot. On a motorcycle, leaning to the side steers as well (*Lean to Steer*). The view turns to the front when you get in.
-- **In a plane or a helicopter** the grips are the controls, wherever your hands are. Right grip: the stick, by tilting your hand. Left grip: the collective of a helicopter, up and down, or the throttle of a plane, forward and back, which stays where you leave it. X and B turn the nose. With both hands on the controls the right trigger shoots and the left one aims. Without a grip the usual buttons fly (*Flying By Hand*).
+- **In a plane or a helicopter** the grips are the controls, wherever your hands are. Right grip: the stick, by tilting your hand. Left grip: the collective of a helicopter, up and down, or the throttle of a plane, forward and back, which stays where you leave it. The right stick turns the nose to the side, as do X and B. With both hands on the controls the right trigger shoots and the left one aims. Without a grip the usual buttons fly (*Flying By Hand*).
 - **This menu hangs in the world:** the game stays around you while you change a setting, so you see at once what it does. It stays where you opened it and comes after you when you look away (*This Menu*). The first time it opens by itself and tells you how to close it.
 - **Weapon wheel:** point at a weapon with a laser from your hand, or use the stick.
 - *Holsters:* each weapon has its own place: pistols at the hips, long guns behind the shoulders, knives and grenades at the chest. Close the right grip there to draw one or put it away. *Last Weapon* has the right hip and shoulder only.
 
 **Hands and body**
-- **Reload by hand:** take a magazine at your belt and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses whether the new one comes from your belt or waits under the gun, and how much helps your hand. A blue arrow shows the next step (*Reload Arrows*).
+- **Reload by hand:** take a magazine at your belt and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses whether the new one comes from your belt or waits under the gun, and how much helps your hand.
 - **Loose things** can be picked up, carried and thrown with either hand. So can the goods on shop shelves; what stands on them comes down with them. A small hand marks what is near, and turns pink when you can take it.
 - **Doors** follow the hand that holds them, and open for one that pushes.
 - **People:** with empty hands, close a grip on someone to grab them. Someone knocked out is searched with a short squeeze. Keep the grip closed and that arm, leg or shirt stays in your hand: the limp body hangs from it, drags along behind you, and flies when you swing it and let go. *People by Hand* can also carry them on the shoulder instead, the way the game does.
@@ -44,7 +44,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **The crosshair** is drawn at the distance of what the gun points at (*Crosshair*).
 
 **Cars and cutscenes**
-- **Mirrors follow your head** and show both eyes the road behind you (*Car Mirrors*). The game aims the one in the middle once, when you get in.
+- **Mirrors follow your head** and show both eyes the road behind you (*Car Mirrors*). The game aims the one in the middle once, when you get in. They hold together in the pictures made between two real ones.
 - **Cutscenes** all round you and as large as life (*True Size*), or on a *Flat Screen*. The game's blur at the edges of its films is left out.
 
 **Picture and delay**, all off at first, Native Stereo only
@@ -57,6 +57,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 
 **The picture in both eyes**, Native Stereo only
 - **Water has depth:** waves, foam and the ground under water used to be the same flat picture in both eyes (*Water and Marks*).
+- **Leaves lie on the forest floor** and not above it (the same setting).
 - **Marks lie on the ground:** blood, dirt and bullet holes no longer float a little above it (the same setting).
 - **Shadows lie on shop windows** instead of hanging in the air halfway to them (the same setting).
 - **Spray, sparks, smoke and wind** move once for both eyes, not once for each: the same drops in both, at the game's speed.

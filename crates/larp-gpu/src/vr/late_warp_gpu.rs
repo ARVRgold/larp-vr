@@ -94,9 +94,27 @@ impl Gpu {
     /// Four bytes a texel.
     fn upload(&self, size: [u32; 2], format: DXGI_FORMAT, texels: &[u32]) -> Arc<ID3D12Resource> {
         let tex = self.texture(size, format, D3D12_RESOURCE_STATE_COPY_DEST);
+        self.fill(&tex, 0, texels);
+        self.run(|list| unsafe {
+            list.ResourceBarrier(&[transition(&tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+        });
+        Arc::new(tex)
+    }
+    /// A depth with the title's classes beside it, as the title keeps them.
+    fn upload_classes(&self, size: [u32; 2], depth: &[u32], classes: &[u8]) -> Arc<ID3D12Resource> {
+        let tex = self.texture(size, DXGI_FORMAT_R32G8X24_TYPELESS, D3D12_RESOURCE_STATE_COPY_DEST);
+        self.fill(&tex, 0, depth);
+        self.fill(&tex, 1, classes);
+        self.run(|list| unsafe {
+            list.ResourceBarrier(&[transition(&tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+        });
+        Arc::new(tex)
+    }
+    fn fill<T: Copy>(&self, tex: &ID3D12Resource, plane: u32, texels: &[T]) {
+        let desc = unsafe { tex.GetDesc() };
         let mut fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
         let mut bytes = 0;
-        unsafe { self.device.GetCopyableFootprints(&tex.GetDesc(), 0, 1, 0, Some(&mut fp), None, None, Some(&mut bytes)) };
+        unsafe { self.device.GetCopyableFootprints(&desc, plane, 1, 0, Some(&mut fp), None, None, Some(&mut bytes)) };
         let up = self.resource(
             D3D12_HEAP_TYPE_UPLOAD,
             &D3D12_RESOURCE_DESC {
@@ -114,8 +132,8 @@ impl Gpu {
         unsafe {
             let mut p = std::ptr::null_mut();
             up.Map(0, None, Some(&mut p)).unwrap();
-            for (j, row) in texels.chunks_exact(size[0] as usize).enumerate() {
-                let at = p.cast::<u8>().add(j * fp.Footprint.RowPitch as usize).cast::<u32>();
+            for (j, row) in texels.chunks_exact(desc.Width as usize).enumerate() {
+                let at = p.cast::<u8>().add(j * fp.Footprint.RowPitch as usize).cast::<T>();
                 std::ptr::copy_nonoverlapping(row.as_ptr(), at, row.len());
             }
             up.Unmap(0, None);
@@ -124,7 +142,7 @@ impl Gpu {
             let to = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: std::mem::ManuallyDrop::new(Some(tex.clone())),
                 Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: plane },
             };
             let from = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: std::mem::ManuallyDrop::new(Some(up.clone())),
@@ -132,13 +150,7 @@ impl Gpu {
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: fp },
             };
             list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
-            list.ResourceBarrier(&[transition(
-                &tex,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            )]);
         });
-        Arc::new(tex)
     }
     fn read(&self, tex: &ID3D12Resource, [w, h]: [u32; 2]) -> Vec<u32> {
         let rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -267,7 +279,7 @@ fn drawn(gpu: &Gpu, h: &Head) -> Pair {
         let px: Vec<u32> = draw(h, e, RENDER, full).iter().map(|p| (NEAR / p.1).to_bits()).collect();
         gpu.upload(RENDER, DXGI_FORMAT_R32_FLOAT, &px)
     });
-    Pair { color, guides: Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true } }
+    Pair { color, guides: Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] } }
 }
 fn constants() -> StereoConstants {
     let ([out_l, in_l, top, bot], [in_r, out_r, ..]) = (eye_view(0), eye_view(1));
@@ -390,7 +402,7 @@ fn only_a_picture_as_wide_as_the_view_is_carried_on_past_its_edge() {
     let (from, now) = (head(0.0, 0.0, [0.0; 3]), head(12.0, 0.0, [0.0; 3]));
     let white = gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &vec![u32::MAX; (SRC[0] * SRC[1]) as usize]);
     let depth = [0, 1].map(|_| gpu.upload(RENDER, DXGI_FORMAT_R32_FLOAT, &vec![(NEAR / 10.0).to_bits(); (RENDER[0] * RENDER[1]) as usize]));
-    let guides = Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true };
+    let guides = Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] };
     for (size, window) in [(T, false), ([0.45, 0.42], true)] {
         let mut c = constants();
         (c.tw, c.th, c.clamp_tw, c.clamp_th, c.edge_fade) = (size[0], size[1], size[0], size[1], 0.03);
@@ -484,10 +496,13 @@ fn bench_late_warp() {
             let (a, b) = (armed(o, d, &was), armed(o, d, &left));
             if a.0 < b.0 { a } else { b }
         };
-        let px: Vec<u32> = draw_of(&h, e, render, full, both).iter().map(|p| (NEAR / p.1).to_bits()).collect();
-        gpu.upload(render, DXGI_FORMAT_R32_FLOAT, &px)
+        let seen = draw_of(&h, e, render, full, both);
+        let px: Vec<u32> = seen.iter().map(|p| (NEAR / p.1).to_bits()).collect();
+        // With the title's classes, as in the game.
+        let kinds: Vec<u8> = seen.iter().map(|p| if p.2 == 9 { 0x41 } else { 0 }).collect();
+        gpu.upload_classes(render, &px, &kinds)
     });
-    let guides = Guides { depth, render, near: NEAR, far: 10_000.0, inverted: true };
+    let guides = Guides { depth, render, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] };
     let mut track = late_hands::Track::default();
     track.pair(1, Wrist::new([0.09, -0.16, -0.38], [8.0, 6.0, 0.0]).rifle(rifle).with(&Wrist::new([-0.18, -0.20, -0.36], [-8.0, 6.0, 0.0])));
     track.pair(2, was.with(&left));
@@ -519,7 +534,7 @@ fn bench_late_warp() {
             let now = [Wrist::new([-0.15 + by, -0.20, -0.36], [-8.0, 6.0, 0.0]), Wrist::new([0.12 + by, -0.16, -0.38], [8.0, 6.0, 0.0])];
             let moves = track.moves(now.map(|w| Some(w.grip()))).unwrap();
             track.late(&moves, &late_hands::Picture {
-                head: (h.q, h.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T, between: between.then_some(0.5),
+                head: (h.q, h.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T, between: between.then_some(0.5), jitter: [[0.0; 2]; 2],
             })
         });
         let mut ms = Vec::new();
@@ -569,6 +584,88 @@ fn armed(o: [f32; 3], dir: [f32; 3], on: &late_hands::tests::Wrist) -> (f32, [f3
     best
 }
 
+/// The same hand just before the frame of a car's window, which goes across the picture.
+fn at_a_frame(o: [f32; 3], dir: [f32; 3], on: &late_hands::tests::Wrist) -> (f32, [f32; 3], u8) {
+    let (hand, mut best) = (armed(o, dir, on), (1e9f32, 0usize));
+    // A bar 5 cm high and 4 cm deep, 47 cm away.
+    let (low, high) = ([-3.0, -0.145, -0.51], [3.0, -0.095, -0.47]);
+    let (mut near, mut far, mut side) = (0.02f32, 1e9f32, 0usize);
+    for i in 0..3 {
+        let w = if dir[i].abs() < 1e-7 { 1e-7 } else { dir[i] };
+        let (a, b) = ((low[i] - o[i]) / w, (high[i] - o[i]) / w);
+        if a.min(b) > near { (near, side) = (a.min(b), i); }
+        far = far.min(a.max(b));
+    }
+    if near < far { best = (near, side); }
+    if best.0 >= hand.0 {
+        return hand;
+    }
+    let p: [f32; 3] = std::array::from_fn(|i| o[i] + dir[i] * best.0);
+    let wave = 0.10 * ((p[0] * 50.0).sin() + (p[1] * 90.0).sin());
+    (best.0, [0.62, 0.15, 0.2].map(|v: f32| (v + 0.1 * best.1 as f32 + wave).clamp(0.02, 0.98)), 7)
+}
+
+/// A hand close to something moves alone, if the depth has the title's classes.
+#[test]
+#[ignore = "requires D3D12"]
+fn what_the_hand_comes_close_to_stays() {
+    use late_hands::tests::Wrist;
+    let gpu = Gpu::new();
+    let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let from = head(4.0, -3.0, [0.0; 3]);
+    let full = [T[0], T[0], T[1], T[1]];
+    let was = Wrist::new([0.08, -0.13, -0.32], [4.0, 6.0, 0.0]);
+    let color = [0, 1].map(|e| {
+        let px: Vec<u32> = draw_of(&from, e, SRC, full, |o, d| at_a_frame(o, d, &was)).iter().map(|p| p.0).collect();
+        gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &px)
+    });
+    let seen = [0, 1].map(|e| draw_of(&from, e, RENDER, full, |o, d| at_a_frame(o, d, &was)));
+    let plain = seen.each_ref().map(|s| {
+        let px: Vec<u32> = s.iter().map(|p| (NEAR / p.1).to_bits()).collect();
+        (gpu.upload(RENDER, DXGI_FORMAT_R32_FLOAT, &px), px)
+    });
+    let marked = [0, 1].map(|e| {
+        let kinds: Vec<u8> = seen[e].iter().map(|p| match p.2 { 9 => 0x41, 7 => 0x42, _ => 0x04 }).collect();
+        gpu.upload_classes(RENDER, &plain[e].1, &kinds)
+    });
+    let guides = Guides { depth: plain.map(|p| p.0), render: RENDER, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] };
+    let mut track = late_hands::Track::default();
+    track.pair(1, was.roomy(0.06));
+    track.pair(2, was.roomy(0.06));
+    for (name, share, now) in [("along", 0.2, Wrist::new([0.15, -0.13, -0.32], [4.0, 6.0, 0.0])), ("away", 0.7, Wrist::new([0.05, -0.19, -0.30], [8.0, -2.0, 0.0]))] {
+        let mut wrong = [[0.0; 2]; 2];
+        for (k, depth) in [&guides.depth, &marked].into_iter().enumerate() {
+            let mut c = constants();
+            Shift::new((from.q, Some(from.p)), (from.q, from.p), IPD, 1.0).apply(&mut c, &guides, (from.q, Some(from.p)), (from.q, Some(from.p)), false, IPD, 1.0);
+            let shown = late_hands::Picture { head: (from.q, from.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T, between: None, jitter: [[0.0; 2]; 2] };
+            let moves = track.moves([None, Some(now.grip())]).unwrap();
+            warp.late_hands = Some(track.late(&moves, &shown).unwrap());
+            gpu.run(|list| {
+                warp.record(&gpu.device, list, &color[0], Some(&color[1]), Some(&depth[0]), None, Some(&depth[1]), None, None, [&targets[0], &targets[1]], c, 0, 0).unwrap()
+            });
+            for e in 0..2 {
+                let want = draw_of(&from, e, EYE, eye_view(e), |o, d| at_a_frame(o, d, &now));
+                let got = gpu.read(&targets[e], EYE);
+                // The head is still: what shows the frame before and after shows it all along. Right
+                // beside the hand it may be made up, and its own edge has steps.
+                let then = draw_of(&from, e, EYE, eye_view(e), |o, d| at_a_frame(o, d, &was));
+                let off = |a: u32, b: u32| (0..3).any(|i| ((a >> (8 * i)) & 255).abs_diff((b >> (8 * i)) & 255) > 24);
+                let row = 4 * EYE[0] as usize;
+                let clear = |s: &[(u32, f32, u8)], i: usize| [i - row, i - 14, i, i + 14, i + row].iter().all(|k| s[*k].2 == 7);
+                let frame: Vec<bool> = (row..got.len() - row).filter(|i| clear(&want, *i) && clear(&then, *i)).map(|i| off(got[i], want[i].0)).collect();
+                wrong[k][e] = 100.0 * frame.iter().filter(|b| **b).count() as f32 / frame.len() as f32;
+                save(&format!("frame-{name}-{}-{}", ["all", "people"][k], ["L", "R"][e]), got.into_iter());
+                save(&format!("frame-{name}-truth-{}", ["L", "R"][e]), want.iter().map(|p| p.0));
+            }
+        }
+        println!("{name}: {:.2?}% of the frame wrong without classes, {:.2?}% with", wrong[0], wrong[1]);
+        for e in 0..2 {
+            assert!(wrong[0][e] > 1.0 && wrong[1][e] < share * wrong[0][e], "{name} eye {e}");
+        }
+    }
+}
+
 /// Late Hands against the picture it stands in for: hands drawn at one place and shown at another.
 #[test]
 #[ignore = "requires D3D12"]
@@ -597,7 +694,7 @@ fn the_hand_is_shown_where_the_controller_is_now() {
                 let px: Vec<u32> = draw_of(&camera, e, RENDER, full, |o, d| armed(o, d, on)).iter().map(|p| (NEAR / p.1).to_bits()).collect();
                 gpu.upload(RENDER, DXGI_FORMAT_R32_FLOAT, &px)
             });
-            Pair { color, guides: Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true } }
+            Pair { color, guides: Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] } }
         };
         let pair = shot(&was);
         // As the frame generators do it with a hand they lose: half the one, half the other.
@@ -624,7 +721,7 @@ fn the_hand_is_shown_where_the_controller_is_now() {
             shift.apply(&mut c, &pair.guides, (from.q, Some(from.p)), (from.q, Some(from.p)), between, IPD, 1.0);
             let shown = late_hands::Picture {
                 head: (from.q, from.p), tilt: tilt.to_radians(), scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T,
-                between: between.then_some(0.5),
+                between: between.then_some(0.5), jitter: [[0.0; 2]; 2],
             };
             let mut errors = [[(0.0, 0.0); 2]; 2];
             for (k, on) in [false, true].into_iter().enumerate() {
@@ -651,4 +748,86 @@ fn the_hand_is_shown_where_the_controller_is_now() {
             }
         }
     }
+}
+
+/// Around a mirror an in-between picture shows the real one after it, moved as the vehicle there
+/// moves. Everything else in it stays as it was made.
+#[test]
+#[ignore = "requires D3D12"]
+fn a_mirror_shows_the_real_picture_between_two() {
+    use crate::vr::{DepthSnapshot, mirror_frames};
+    let gpu = Gpu::new();
+    let made_of = |[w, h]: [u32; 2], f: &dyn Fn(f32, f32) -> u32| -> Vec<u32> {
+        (0..h).flat_map(|j| (0..w).map(move |i| (i, j))).map(|(i, j)| f((i as f32 + 0.5) / w as f32, (j as f32 + 0.5) / h as f32)).collect()
+    };
+    let color = |u: f32, v: f32| (u * 255.0).round() as u32 | ((v * 255.0).round() as u32) << 8;
+    const BLUE: u32 = 0xffff_0000;
+    let (z, moved) = (0.6f32, [0.05f32, -0.03]);
+    let depth = made_of(RENDER, &|_, _| (NEAR / z).to_bits());
+    // The vehicle on the left, somebody's sleeve on the right of the mirror.
+    let classes: Vec<u8> = made_of(RENDER, &|u, _| if u < 0.55 { 2 } else { 1 }).iter().map(|c| *c as u8).collect();
+    let camera = |side: f32| [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, -1.0, 0.0, 0.0], [100.0 + side * IPD, 20.0, 3.0, 1.0]];
+    let guide = || {
+        Some(DepthSnapshot {
+            reset: false,
+            depth: Some(gpu.upload_classes(RENDER, &depth, &classes)),
+            motion: None,
+            motion_stamp: None,
+            motion_scale: [1.0; 2],
+            jitter: [0.0; 2],
+            vectors_jittered: false,
+            render: RENDER,
+            near: NEAR,
+            far: 1000.0,
+            fov_rad: 2.0 * T[1].atan(),
+            depth_inverted: true,
+            game_pitch_rad: None,
+            cam_mtx: None,
+            seq: 1,
+        })
+    };
+    let guides = [guide(), guide()];
+    let real = [0, 1].map(|_| gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &made_of(SRC, &color)));
+    let rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    let made = [0, 1].map(|_| {
+        let tex = gpu.texture(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, rt);
+        gpu.run(|list| unsafe { list.ResourceBarrier(&[transition(&tex, rt, D3D12_RESOURCE_STATE_COPY_DEST)]) });
+        gpu.fill(&tex, 0, &made_of(SRC, &|_, _| BLUE));
+        gpu.run(|list| unsafe { list.ResourceBarrier(&[transition(&tex, D3D12_RESOURCE_STATE_COPY_DEST, read)]) });
+        tex
+    });
+    let place = [-0.1, z, 0.05];
+    // In the picture before it stood where its image is `moved` on.
+    let before = [place[0] + moved[0] * 2.0 * T[0] * z, z, place[2] - moved[1] * 2.0 * T[1] * z];
+    let shown = |pair, place| mirror_frames::Shown { pair, places: [Some(place), None, None], cameras: [-0.5, 0.5].map(camera) };
+    let (t, mut round) = (0.25, 0);
+    let mut picture = mirror_frames::Picture {
+        made: made.each_ref(), real: real.each_ref().map(|r| &**r), guides: &guides, mirrors: Some([shown(1, before), shown(2, place)]), t, tangents: T,
+    };
+    assert!(gpu.run(|list| mirror_frames::record(&gpu.device, list, &mut round, &picture)));
+    gpu.run(|list| unsafe { list.ResourceBarrier(&made.each_ref().map(|m| transition(m, read, rt))) });
+    for (e, side) in [-0.5, 0.5].into_iter().enumerate() {
+        let got = gpu.read(&made[e], SRC);
+        let mut counts = [0usize; 2];
+        for (n, &c) in got.iter().enumerate() {
+            let uv = [(n as u32 % SRC[0]) as f32 + 0.5, (n as u32 / SRC[0]) as f32 + 0.5];
+            let uv = [uv[0] / SRC[0] as f32, uv[1] / SRC[1] as f32];
+            let q: [f32; 2] = std::array::from_fn(|i| uv[i] - (1.0 - t) * moved[i]);
+            let at = [(q[0] * 2.0 - 1.0) * T[0] * z + side * IPD - place[0], (1.0 - q[1] * 2.0) * T[1] * z - place[2]];
+            let away = (at[0] * at[0] + at[1] * at[1]).sqrt();
+            // Texels at the edge may fall to either side.
+            if (away - 0.2).abs() < 0.01 || (q[0] - 0.55).abs() < 0.01 {
+                continue;
+            }
+            let mirror = away < 0.2 && q[0] < 0.55;
+            counts[usize::from(mirror)] += 1;
+            let want = if mirror { color(q[0], q[1]) } else { BLUE };
+            let off = (0..3).map(|i| ((c >> (8 * i) & 255) as i32 - (want >> (8 * i) & 255) as i32).abs()).max().unwrap();
+            assert!(off <= 2, "eye {e} at {uv:?}: {c:08x} instead of {want:08x}");
+        }
+        assert!(counts[1] > 20_000 && counts[0] > 500_000, "{counts:?}");
+    }
+    picture.mirrors = Some([shown(1, before), mirror_frames::Shown { places: [None; 3], ..shown(2, place) }]);
+    assert!(!gpu.run(|list| mirror_frames::record(&gpu.device, list, &mut round, &picture)));
 }
