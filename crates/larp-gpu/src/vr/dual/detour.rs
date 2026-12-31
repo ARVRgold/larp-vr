@@ -168,6 +168,48 @@ pub unsafe fn install_call_site_hook(
     Ok(())
 }
 
+/// Hooks a 6-byte `FF 90 disp32` (`call [rax + slot]`): it becomes a direct call of `replacement` and a
+/// `nop`. The replacement calls the title's function itself, through the same table.
+/// Only before the title's threads start.
+pub unsafe fn install_vtable_call_hook(
+    call_addr: usize,
+    slot: u32,
+    replacement: usize,
+) -> Result<(), String> {
+    if call_addr < 0x10000 {
+        return Err("invalid call site".to_string());
+    }
+    let mut expected = [0xFF, 0x90, 0, 0, 0, 0];
+    expected[2..].copy_from_slice(&slot.to_le_bytes());
+    unsafe {
+        let actual = core::slice::from_raw_parts(call_addr as *const u8, 6);
+        if actual != expected {
+            return Err(format!(
+                "vtable call mismatch at {call_addr:#x}: got {actual:02x?}"
+            ));
+        }
+        let relay = alloc_near_relay(call_addr, replacement)?;
+        let rel = ((relay as isize).wrapping_sub((call_addr + 5) as isize)) as i32;
+        let mut call = [0xE8, 0, 0, 0, 0, 0x90];
+        call[1..5].copy_from_slice(&rel.to_le_bytes());
+        let mut old_prot = 0u32;
+        if VirtualProtect(
+            call_addr as *const c_void,
+            6,
+            PAGE_EXECUTE_READWRITE,
+            &mut old_prot,
+        ) == 0
+        {
+            return Err(format!("VirtualProtect({call_addr:#x}) failed"));
+        }
+        core::ptr::copy_nonoverlapping(call.as_ptr(), call_addr as *mut u8, 6);
+        let mut dummy = 0u32;
+        let _ = VirtualProtect(call_addr as *const c_void, 6, old_prot, &mut dummy);
+        let _ = FlushInstructionCache(GetCurrentProcess(), call_addr as *const c_void, 6);
+    }
+    Ok(())
+}
+
 /// Installs a thread-safe 5-byte `E9 rel32` inline detour via a near relay stub (`alloc_near_relay`),
 /// supporting RIP-independent prologues as short as 5 bytes (e.g. `push`+`sub rsp` before a
 /// RIP-relative `mov eax, cs:TlsIndex` at `+8`) without relocating RIP-relative operands!

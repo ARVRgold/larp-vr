@@ -9,6 +9,8 @@ mod detour;
 mod game_scanner;
 pub(crate) mod local_shadow;
 mod math;
+mod once;
+mod own_origin;
 mod overlap;
 mod ped_hooks;
 mod stereo_hooks;

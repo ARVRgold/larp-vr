@@ -21,4 +21,6 @@ To see the player's own body in VR from outside, start with `LARP_VR_OUTSIDE=<fi
 
 In a test run started with `LARP_NO_DAMAGE=1` nothing hurts the player.
 
+In Native Stereo, check that an effect has depth: freeze a scene, take both eyes, and compare how far it is moved between them with the ground beside it. No offset at all means both eyes have the same picture of it. Programs that rebuild a point from the depth buffer need the eye's own origin in the title's constants. `LARP_EYE_LISTS=11,1,81` names the draw lists that get it, and an empty value none, for comparison. Meshes keep the origin between the eyes, because their places are stored relative to it.
+
 A reviewer should be able to reproduce the claim from the PR alone. Include commands, before and after observations, evidence and a short account of what was not tested.

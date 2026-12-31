@@ -1977,7 +1977,7 @@ impl Presenting {
             };
             (space, pose)
         });
-        if crate::vr::active() && !crate::overlay::menu_shown() && crate::vr::should_skip_desktop_present() {
+        if crate::vr::active() && !crate::overlay::menu_shown() && crate::vr::should_skip_desktop_present(eye_opt) {
             let entered = Instant::now();
             let ui = pictures.over.first().map(|(r, _)| (r, OVER_REST));
             crate::vr::submit_frame_eye(host, source, PICTURE_REST, ui, DXGI_FORMAT(pictures.made_for.2), fg_age_ms, fg_frac, eye_opt, exact_q);

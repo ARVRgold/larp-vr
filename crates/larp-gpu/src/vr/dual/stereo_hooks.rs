@@ -1740,6 +1740,9 @@ unsafe fn apply_eye_to_frame_viewport(
                     ((p_main + 0x90) as *mut [f32; 4]).write_unaligned(eye_cam_pos);
                 }
                 // `qword_147B9A460` & `qword_1476B4600` (`lea rcx/rsi, [rip+...]`) are INLINE global structs!
+                if vp_addr == base + RVA_G_FRAME_VIEWPORTS + *((base + RVA_G_VIEWPORT_IDX_B) as *const i32) as usize * GRC_VIEWPORT_SIZE {
+                    super::own_origin::lens(base, eye_cam_pos);
+                }
                 for rva in [RVA_CB_ATMOS_RAY, RVA_CB_WATER_RAY] {
                     let dst = base + rva;
                     ((dst + 0x00) as *mut [f32; 4]).write_unaligned(gx.0);
@@ -2408,6 +2411,43 @@ unsafe extern "system" fn hk_free_draw_list(mgr: usize, dl: usize) -> usize {
     unsafe { orig(mgr, dl) }
 }
 
+/// The title's global constants for the eye being drawn, relative to that eye (`own_origin`), if the
+/// calling thread is in a list that is drawn that way and they are the main camera's.
+unsafe fn own_origin_constants(
+    world: usize,
+    block: usize,
+    sector: usize,
+    fctx: &DualPassFrameCtx,
+) -> Option<super::own_origin::Constants> {
+    if !super::own_origin::wanted(current_dl_type()) || world < 0x10000 || block < 0x10000 || sector < 0x10000 {
+        return None;
+    }
+    let e = fctx.eye & 1;
+    let place = |m: &super::Matrix| -> [f32; 3] { std::array::from_fn(|i| m[3][i]) };
+    let from = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { std::array::from_fn(|i| a[i] - b[i]) };
+    let near = |a: [f32; 3]| a.iter().map(|v| v * v).sum::<f32>() < 0.25;
+    unsafe {
+        let origin = super::vrik::decode_rage_sector_pos(*(sector as *const [u8; 16]));
+        let (origin, eye) = ([origin.x, origin.y, origin.z], place(&fctx.rec.cam_eye[e]));
+        let by = from(eye, origin);
+        if !near(from(origin, place(&fctx.rec.union_cam)))
+            || !is_perspective_proj(&*((block + 0x40) as *const [[f32; 4]; 4]))
+            || by.iter().all(|v| v.abs() < 0.002)
+        {
+            return None;
+        }
+        let mut own = super::own_origin::Constants {
+            world: (world as *const [u8; 64]).read_unaligned(),
+            block: (block as *const [u8; 384]).read_unaligned(),
+            origin: encode_eye_sector(fctx, e),
+        };
+        let before = (!own.shifted())
+            .then(|| from(place(&fctx.rec.prev_cam_eye[e]), place(&fctx.rec.prev_union_cam)));
+        own.to_eye(by, before);
+        Some(own)
+    }
+}
+
 unsafe extern "system" fn hk_upload_global_matrices(
     ctx: usize,
     world_ptr: usize,
@@ -2434,6 +2474,9 @@ unsafe extern "system" fn hk_upload_global_matrices(
                 return unsafe { orig(ctx, world_ptr, blk_ptr, sector_ptr) };
             }
 
+            if let Some(own) = unsafe { own_origin_constants(world_ptr, blk_ptr, sector_ptr, &fctx) } {
+                return unsafe { orig(ctx, own.world.as_ptr() as usize, own.block.as_ptr() as usize, own.origin.as_ptr() as usize) };
+            }
             let mut local_blk = AlignedMatrixBlock([0u8; 384]);
             let eye = fctx.eye;
             let patched = unsafe {
@@ -2468,6 +2511,9 @@ unsafe extern "system" fn hk_compute_upload_global_matrices(
                 && current_dl_type()
                     .is_some_and(|t| is_shared_once_dl_type(t) || is_shadow_map_dl_type(t));
             if !skip_shared_p0 {
+                if let Some(own) = unsafe { own_origin_constants(world_ptr, blk_ptr, sector_ptr, &fctx) } {
+                    return unsafe { orig(ctx, own.world.as_ptr() as usize, own.block.as_ptr() as usize, own.origin.as_ptr() as usize) };
+                }
                 let mut local_blk = AlignedMatrixBlock([0u8; 384]);
                 let eye = fctx.eye;
                 let patched = unsafe {
@@ -5118,6 +5164,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
             Err(e) => vlog!("[stereo] WARN PresentX dispatch hook skipped: {e}"),
         }
     }
+    unsafe { super::once::install(base) };
+    unsafe { super::own_origin::install(base) };
     vlog!("[dual_pass] renderer hooks installed, symmetric");
     Ok(())
 }

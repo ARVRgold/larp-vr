@@ -18320,7 +18320,7 @@ impl Host {
                     crate::vr::submit_frame(self, &back, D3D12_RESOURCE_STATE_PRESENT, None, format, 0);
                 }
             }
-            if crate::overlay::menu_shown() || xefg || !crate::vr::should_skip_desktop_present() {
+            if crate::overlay::menu_shown() || xefg || !crate::vr::should_skip_desktop_present(None) {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 #[cfg(windows)]

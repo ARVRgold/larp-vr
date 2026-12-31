@@ -87,6 +87,8 @@ option!(HAND_PEOPLE, hand_people, set_hand_people, 2, 1);
 // Fists hit who they meet, as hard as they are fast, and catch blows before the face. Off, a swing
 // is the title's button for its own punch.
 option!(HAND_FISTS, hand_fists, set_hand_fists, 1, 1);
+// A gun pointed at somebody is aimed at them, without the left trigger. As above.
+option!(GUN_THREAT, gun_threat, set_gun_threat, 1, 1);
 // The performance panel and the practice board are a layer of their own that keeps still before
 // the eyes; 0: drawn into the title's picture.
 option!(HEAD_PANELS, head_panels, set_head_panels, 1, 1);
@@ -217,6 +219,12 @@ option!(PACING_TRACE, pacing_trace, set_pacing_trace, 1);
 // Native Stereo with the title's list calls translated by threads of the layer's, from the next
 // start on (`crate::xr::native_deferred_at_launch`).
 option!(NATIVE_DEFER_LISTS, native_defer_lists, set_native_defer_lists, 1);
+// What moves by itself moves once for both eyes (`dual::once`): 0 nothing, 1 spray, smoke and
+// sparks, 2 the wind too.
+option!(SHARED_MOTION, shared_motion, set_shared_motion, 2, 2);
+// Water and the marks on things at their real distance in native stereo (`dual::own_origin`):
+// 0 as before, 1 on.
+option!(WATER_DEPTH, water_depth, set_water_depth, 1, 1);
 option!(HUD_FOLLOW, hud_follow, set_hud_follow, 2);
 option!(AFW_NEAR, afw_near, set_afw_near, 5);
 static AFW_NEAR_VEH: AtomicU32 = AtomicU32::new(1);

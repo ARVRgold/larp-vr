@@ -56,7 +56,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, hand_climb, set_hand_climb, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists};
+pub use comfort::{crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
 mod pd;
 mod holster;
 pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
@@ -180,6 +180,11 @@ static NO_NUDITY: AtomicBool = AtomicBool::new(false);      // true = in-engine 
 static HUD_SCALE_X100: AtomicU32 = AtomicU32::new(40);      // 0.40x HUD scale pulls UI elements toward FOV center
 static THROTTLE_DESKTOP_MIRROR: AtomicBool = AtomicBool::new(true); // throttle desktop mirror to 2Hz in VR to save GPU copy + DWM
 static LAST_DESKTOP_MIRROR_MS: AtomicU64 = AtomicU64::new(0);
+/// The eye the last picture of the game was for, or [`BOTH_EYES`]. The monitor only shows the right
+/// one's: pictures of both in turn would shake.
+static PICTURE_EYE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(BOTH_EYES);
+const BOTH_EYES: usize = 2;
+const MONITOR_EYE: usize = 1;
 /// CheekyFoveated DLSS center subrect percentage (`100` = Off / Full, `75` = Quality, `65` = Balanced, `55` = Perf, `45` = Aggressive, `35` = Ultra, `25` = Extreme).
 static FOVEATED_DLSS_PCT: AtomicU32 = AtomicU32::new(100);
 static CHEEKY_PERIPH_DLAA: AtomicBool = AtomicBool::new(false);
@@ -1160,8 +1165,10 @@ pub enum Presses {
     Eats,
     /// The click of the left stick: a hand on the middle of the steering wheel.
     Horn,
+    /// A: both fists before the face in a fight.
+    Blocks,
 }
-static PRESSED_UNTIL_MS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static PRESSED_UNTIL_MS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 /// Holds it for so long from now, whatever was said before; 0 lets go of it.
 pub fn press(which: Presses, ms: u64) {
     PRESSED_UNTIL_MS[which as usize].store(if ms == 0 { 0 } else { elapsed_ms() + ms }, Ordering::Relaxed);
@@ -1536,6 +1543,8 @@ pub fn save_settings() {
          hair_sync = {}\n\
          adaptive_lod = {}\n\
          native_defer_lists = {}\n\
+         shared_motion = {}\n\
+         water_depth = {}\n\
          adaptive_crowd = {}\n\
          pacing_trace = {}\n\
          late_tick = {}\n\
@@ -1580,6 +1589,7 @@ pub fn save_settings() {
          stick_drives = {}\n\
          head_panels = {}\n\
          hand_food = {}\n\
+         gun_threat = {}\n\
          laser_menu = {}\n\
          controls_learned = {}\n\
          vehicle_hint = {}\n\
@@ -1651,6 +1661,8 @@ pub fn save_settings() {
         u8::from(hair_sync()),
         adaptive_lod(),
         native_defer_lists(),
+        shared_motion(),
+        water_depth(),
         adaptive_crowd(),
         pacing_trace(),
         late_tick(),
@@ -1695,6 +1707,7 @@ pub fn save_settings() {
         stick_drives(),
         head_panels(),
         hand_food(),
+        gun_threat(),
         laser_menu(),
         controls_learned(),
         vehicle_hint(),
@@ -1825,6 +1838,8 @@ fn load_saved_settings() {
             "hair_sync" => if matches!(val, "0" | "1") { set_hair_sync(val == "1"); loaded += 1; },
             "adaptive_lod" => if let Ok(n) = val.parse::<u32>() { set_adaptive_lod(n); loaded += 1; },
             "native_defer_lists" => if let Ok(n) = val.parse::<u32>() { set_native_defer_lists(n); loaded += 1; },
+            "shared_motion" => if let Ok(n) = val.parse::<u32>() { set_shared_motion(n); loaded += 1; },
+            "water_depth" => if let Ok(n) = val.parse::<u32>() { set_water_depth(n); loaded += 1; },
             "adaptive_crowd" => if let Ok(n) = val.parse::<u32>() { set_adaptive_crowd(n); loaded += 1; },
             "pacing_trace" => if let Ok(n) = val.parse::<u32>() { set_pacing_trace(n); loaded += 1; },
             "late_tick" => if let Ok(n) = val.parse::<u32>() { set_late_tick(n); loaded += 1; },
@@ -1866,6 +1881,7 @@ fn load_saved_settings() {
             "stick_drives" => if let Ok(n) = val.parse::<u32>() { set_stick_drives(n); loaded += 1; },
             "head_panels" => if let Ok(n) = val.parse::<u32>() { set_head_panels(n); loaded += 1; },
             "hand_food" => if let Ok(n) = val.parse::<u32>() { set_hand_food(n); loaded += 1; },
+            "gun_threat" => if let Ok(n) = val.parse::<u32>() { set_gun_threat(n); loaded += 1; },
             "holsters" => if let Ok(n) = val.parse::<u32>() { set_holsters(n); loaded += 1; },
             "holster_places" => { holster::read_kept(val); loaded += 1; },
             "laser_menu" => if let Ok(n) = val.parse::<u32>() { set_laser_menu(n); loaded += 1; },
@@ -2024,11 +2040,19 @@ pub(crate) fn eye_gaze_uv() -> ([f32; 2], bool) {
         ([0.5, 0.5], false)
     }
 }
-/// Returns `true` when the desktop monitor mirror blit + `SwapChain::Present` can be skipped
-/// to save GPU bandwidth & DWM overhead while playing in VR (still refreshes at ~2 Hz so the
+/// Returns `true` when the desktop monitor mirror blit + `SwapChain::Present` can be skipped: for the
+/// other eye's pictures (`eye`, or the last one submitted), and with the throttle for most of the
+/// rest, which saves GPU bandwidth & DWM overhead while playing in VR (still refreshes at ~2 Hz so the
 /// desktop window stays responsive, and never skips while the F10 menu is open).
-pub(crate) fn should_skip_desktop_present() -> bool {
-    if !active() || !THROTTLE_DESKTOP_MIRROR.load(Ordering::Relaxed) || crate::overlay::menu_shown() {
+pub(crate) fn should_skip_desktop_present(eye: Option<usize>) -> bool {
+    if !active() || crate::overlay::menu_shown() {
+        return false;
+    }
+    let eye = eye.unwrap_or_else(|| PICTURE_EYE.load(Ordering::Relaxed));
+    if stereo_true() && !screen_view() && eye == 1 - MONITOR_EYE {
+        return true;
+    }
+    if !THROTTLE_DESKTOP_MIRROR.load(Ordering::Relaxed) {
         return false;
     }
     let now = elapsed_ms();
@@ -4012,12 +4036,14 @@ fn submit_frame_inner(
             (AER_FALLBACK_EYE.fetch_add(1, Ordering::Relaxed) & 1) as usize
         };
         let eye = raw_eye ^ usize::from(swap);
+        PICTURE_EYE.store(eye, Ordering::Relaxed);
         let mut aer = ring.mailbox.aer_eyes.lock().unwrap_or_else(|e| e.into_inner());
         aer[eye].push_back(frame_obj.clone());
         while aer[eye].len() > 6 {
             aer[eye].pop_front();
         }
     } else if !stereo_true() {
+        PICTURE_EYE.store(BOTH_EYES, Ordering::Relaxed);
         let mut aer = ring.mailbox.aer_eyes.lock().unwrap_or_else(|e| e.into_inner());
         if !aer[0].is_empty() || !aer[1].is_empty() {
             aer[0].clear();

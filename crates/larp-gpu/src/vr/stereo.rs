@@ -365,7 +365,8 @@ impl StereoResources {
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         )?;
 
-        let land_elems = 2u32 * eye_w * eye_h + 2; // aim depth and timestamp
+        // The aim's depth and time, then the marks.
+        let land_elems = 2u32 * eye_w * eye_h + 2 + 2 * super::MARKS as u32;
         let land = create_default_resource(
             device,
             &D3D12_RESOURCE_DESC {
@@ -693,6 +694,11 @@ impl StereoResources {
                 list.ResourceBarrier(&[uav_barrier()]);
             }
 
+            let marks = if constants.flags & (F_HANDS | F_RETICLE) == F_HANDS { super::marks::words(constants.hand_l) } else { Vec::new() };
+            if !marks.is_empty() {
+                self.put_marks(list, &marks)?;
+            }
+
             // Phase 1: Stereo warp into persistent cached eye UAV textures, then copy to OpenXR swapchain.
             list.ResourceBarrier(&[
                 transition(cl, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
@@ -715,6 +721,22 @@ impl StereoResources {
         }
         self.last_warp_key = Some(warp_key);
         Ok(false)
+    }
+
+    /// Writes the marks behind everything else in `land`.
+    fn put_marks(&self, list: &ID3D12GraphicsCommandList, words: &[u32]) -> Result<(), String> {
+        use windows::core::Interface;
+        let list2: ID3D12GraphicsCommandList2 = list.cast().map_err(|e| format!("vr marks: {e}"))?;
+        // SAFETY: the buffer has room for them, and rests as a UAV.
+        unsafe {
+            let first = self.land.GetGPUVirtualAddress() + u64::from(2 * self.eye_w * self.eye_h + 2) * 4;
+            let writes: Vec<_> = words.iter().take(2 * super::MARKS).enumerate()
+                .map(|(i, &Value)| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER { Dest: first + i as u64 * 4, Value }).collect();
+            list.ResourceBarrier(&[transition(&self.land, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            list2.WriteBufferImmediate(writes.len() as u32, writes.as_ptr(), None);
+            list.ResourceBarrier(&[transition(&self.land, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+        }
+        Ok(())
     }
 
     /// Runs `CS_HudQuad` and copies the result into the OpenXR 3D HUD/Menu quad swapchain image.

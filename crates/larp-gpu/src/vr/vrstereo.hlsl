@@ -802,6 +802,23 @@ float2 aim_intercept(float2 axis)
     return o.xy - axis*o.z;
 }
 
+// The way from `p` to an open hand about as high as wide, its fingers up: below nothing inside it.
+float hand_line(float2 p, float2 a, float2 b, float r)
+{
+    float2 ab = b - a;
+    return length(p - a - ab * saturate(dot(p - a, ab) / dot(ab, ab))) - r;
+}
+float hand_shape(float2 p)
+{
+    float2 q = abs(p - float2(-0.04, -0.42)) - float2(0.26, 0.26);
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.16;
+    d = min(d, hand_line(p, float2(-0.36, -0.20), float2(-0.50, 0.42), 0.095));
+    d = min(d, hand_line(p, float2(-0.15, -0.10), float2(-0.19, 0.74), 0.105));
+    d = min(d, hand_line(p, float2(0.07, -0.10), float2(0.11, 0.78), 0.105));
+    d = min(d, hand_line(p, float2(0.27, -0.15), float2(0.38, 0.60), 0.105));
+    return min(d, hand_line(p, float2(0.24, -0.55), float2(0.70, 0.02), 0.115));
+}
+
 [numthreads(1,1,1)]
 void CS_Aim(uint3 tid:SV_DispatchThreadID)
 {
@@ -1426,29 +1443,32 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         float3 lc = float3(lcxy, unpack_h2(hand_l1).x) - eye_o;
         float cover = 0.0;
         float rim = 0.0;
-        // From 8 on they are marks on what the hands can take: a dot in a ring, with a dark
-        // outline, larger and filled for those in reach (a bit each).
+        // With 8 there are marks on what the hands can take instead, `hand_r0` of them behind the
+        // aim's words: a small open hand with a dark outline, larger and pink for those in reach.
         float mode = (flags & F_RETICLE) != 0u ? 0.0 : unpack_h2(hand_l1).y;
         bool marks = mode > 7.5;
         if (marks)
         {
-            uint reach = (uint)(mode - 7.5);
-            [unroll]
-            for (int mi = 0; mi < 3; ++mi)
+            uint count = min(hand_r0, 32u);
+            [loop]
+            for (uint mi = 0; mi < count; ++mi)
             {
-                float3 m3 = mi == 0 ? rc : mi == 1 ? rt : lc;
+                uint word = 2u * eye_w * eye_h + 2u + 2u * mi;
+                float2 zn = unpack_h2(land[word + 1u]);
+                float3 m3 = float3(unpack_h2(land[word]), zn.x) - eye_o;
                 if (m3.z < -0.05)
                 {
-                    bool held = (reach >> mi & 1u) != 0u;
+                    bool held = zn.y > 0.5;
                     // As large as on the thing itself, but never too small to see.
-                    float size = max((held ? 0.020 : 0.015) / -m3.z, held ? 0.016 : 0.012);
-                    float at = length(px - m3.xy / -m3.z) / size;
-                    float soft = (left_t + right_t) / ((float)eye_w * size);
-                    float off = held ? at - 0.80 : min(abs(at - 0.80) - 0.13, at - 0.30);
-                    c.rgb *= 1.0 - 0.55 * saturate((0.20 - off) / soft + 0.5);
-                    c.rgb = lerp(c.rgb, held ? float3(1.0, 0.36, 0.61) : float3(1.0, 1.0, 1.0), 0.92 * saturate(0.5 - off / soft));
-                    if (held)
-                        c.rgb = lerp(c.rgb, float3(1.0, 1.0, 1.0), saturate(0.5 - (at - 0.32) / soft));
+                    float size = max((held ? 0.018 : 0.013) / -m3.z, held ? 0.0145 : 0.0105);
+                    float2 at = (px - m3.xy / -m3.z) / size;
+                    if (dot(at, at) < 2.6)
+                    {
+                        float soft = (left_t + right_t) / ((float)eye_w * size);
+                        float off = hand_shape(at);
+                        c.rgb *= 1.0 - 0.60 * saturate((0.16 - off) / max(soft, 0.12) + 0.5);
+                        c.rgb = lerp(c.rgb, held ? float3(1.0, 0.36, 0.61) : float3(1.0, 1.0, 1.0), 0.92 * saturate(0.5 - off / soft));
+                    }
                 }
             }
         }
