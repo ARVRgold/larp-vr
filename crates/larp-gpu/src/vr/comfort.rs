@@ -137,6 +137,8 @@ option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
 option!(CONTROLS_LEARNED, controls_learned, set_controls_learned, 2);
 // How often the player was told what the triggers do with a weapon at the wheel.
 option!(VEHICLE_HINT, vehicle_hint, set_vehicle_hint, 3);
+// And how an aircraft is flown.
+option!(FLIGHT_HINT, flight_hint, set_flight_hint, 3);
 // The phone in the hand: 0 as the title has it, 1 with the right stick as its D-pad, 2 also taken
 // out with B.
 option!(PHONE_CONTROLS, phone_controls, set_phone_controls, 2);

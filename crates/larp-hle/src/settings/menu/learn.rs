@@ -351,10 +351,10 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
     let mut air = flying();
     if vr::hand_flying() != 0 {
         air.splice(0..0, [
-            key("Hold right grip, tilt your hand", "Take the stick", pad::RIGHT_GRIP, "Squeeze it wherever your hand is comfortable: that is the middle. Tilt your hand forward to dive, back to climb, to a side to roll there. Let go and the stick is straight again."),
-            key("Hold left grip, move your hand", "Take the power", pad::LEFT_GRIP, "In a helicopter up climbs, down sinks, and letting go hovers. In a plane forward is faster and back is slower or brakes, and the throttle stays where you leave it."),
-            key("Left stick, right grip held", "Turn the nose", pad::LEFT_STICK | pad::RIGHT_GRIP, "The pedals: left and right turn the nose. Forward and back are the power until your left hand takes it."),
-            key("Right trigger, both grips held", "Shoot", pad::RIGHT_TRIGGER | BOTH, "With both hands on the controls the trigger fires, if the aircraft has weapons."),
+            key("Hold right grip, tilt your hand", "The stick", pad::RIGHT_GRIP, "Squeeze it wherever your hand is comfortable: that is the middle. Tilt your hand forward to dive, back to climb, to a side to roll there. Let go and the stick is straight again."),
+            key("Hold left grip, move your hand", "The power", pad::LEFT_GRIP, "In a helicopter up climbs, down sinks, and letting go hovers. In a plane forward is faster and back is slower or brakes, and the throttle stays where you leave it."),
+            key("Both grips, right trigger", "Shoot", pad::RIGHT_TRIGGER | BOTH, "With both hands on the controls the right trigger fires and the left one aims, if the aircraft has weapons. With one hand on them the triggers are the power, as without."),
+            key("Both grips + A", "Pause menu", BOTH | pad::A, "Also the way to this menu while both hands fly, because X turns the nose there: both grips + A first, then both grips + X."),
         ]);
     }
     if !no_dpad() {
@@ -421,7 +421,7 @@ fn flying() -> Vec<Key> {
     vec![
         key("Left stick", "Climb, dive, roll", pad::LEFT_STICK, "Pull it back to climb, push it to dive, and roll to the sides."),
         key("Right and left trigger", "More and less power", pad::RIGHT_TRIGGER | pad::LEFT_TRIGGER, "Right for more, left for less."),
-        key("X and B", "Turn left, turn right", pad::X | pad::B, "Turns the nose to the left with X and to the right with B."),
+        key("X and B", "Turn the nose left, right", pad::X | pad::B, "X turns the nose to the left and B to the right, as the pedals do. In a helicopter that is how you turn on the spot. A plane turns by rolling to a side and pulling back."),
         key("Left stick click", "Landing gear", pad::LEFT_CLICK, "Takes the wheels in and lets them out."),
     ]
 }
@@ -834,6 +834,8 @@ pub(super) struct Lesson {
     pub(super) first: bool,
     /// Since when a weapon is out at the wheel, and when it was last seen.
     armed: Option<(Instant, Instant)>,
+    /// Since when an aircraft is flown.
+    flies: Option<Instant>,
     /// What stands over the view: the step, whether it is done, and what comes before it.
     drawn: Option<(usize, bool, Option<&'static str>)>,
     next: Option<Instant>,
@@ -855,6 +857,8 @@ const SETTLE: Duration = Duration::from_secs(4);
 /// How often it is told what the triggers do with a weapon at the wheel, and for how long.
 const HINTS: u32 = 3;
 const HINT: Duration = Duration::from_secs(5);
+/// For how long it is told how to fly.
+const FLIGHT: Duration = Duration::from_secs(14);
 /// A weapon is put away when it was not seen for this long: a long frame is no reason to tell again.
 const AWAY: Duration = Duration::from_secs(2);
 const EVERY: Duration = Duration::from_millis(25);
@@ -869,7 +873,10 @@ pub(crate) fn practising() -> bool {
 /// Follows the practice and draws it when it changed.
 pub(super) fn poll(s: &mut State, now: Instant) {
     PRACTISING.store(s.menu.lesson.practice.is_some(), Ordering::Relaxed);
-    let hint = vr::vehicle_hint() < HINTS && vr::in_vehicle();
+    if s.menu.lesson.flies.is_some() && !flies() {
+        s.menu.lesson.flies = None;
+    }
+    let hint = (vr::vehicle_hint() < HINTS || vr::flight_hint() < HINTS) && vr::in_vehicle();
     let idle = s.menu.lesson.practice.is_none() && s.menu.lesson.drawn.is_none() && vr::controls_learned() != 0 && !hint;
     if idle || !vr::active() || s.menu.lesson.next.is_some_and(|at| now < at) {
         return;
@@ -916,6 +923,16 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
                 return;
             }
         }
+    } else if vr::flight_hint() < HINTS && flies() {
+        // The first times the player sits in the pilot's seat.
+        let since = lesson.flies.get_or_insert(now);
+        if now.saturating_duration_since(*since) < FLIGHT {
+            want = (n.play && !n.menu && n.pad.active).then_some((usize::MAX - 2, false, None));
+            panel = (want.is_some() && want != lesson.drawn).then(|| at_the_controls(crate::vehicle::in_helicopter()));
+        } else if lesson.drawn.is_some() {
+            vr::set_flight_hint(vr::flight_hint() + 1);
+            vr::save_settings();
+        }
     } else if vr::vehicle_hint() < HINTS {
         // The first times a weapon is out at the wheel.
         let armed = n.gun && n.play && !n.menu && n.pad.active && crate::arm_ik::atwheel::on() && vr::in_vehicle();
@@ -941,6 +958,22 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
         overlay::hide_in_view();
     }
     lesson.drawn = want;
+}
+
+/// The hands fly what the player sits in.
+fn flies() -> bool {
+    vr::hand_flying() != 0 && vr::one_job_per_hand() && crate::vehicle::seat() == crate::vehicle::Seat::AircraftPilot
+}
+
+fn at_the_controls(helicopter: bool) -> Panel {
+    let (title, power) = if helicopter {
+        ("Flying a helicopter", "Left grip: hand up climbs, down sinks.")
+    } else {
+        ("Flying a plane", "Left grip: hand forward is faster, back slower.")
+    };
+    let lines = ["Right grip: tilt your hand, that is the stick.", power, "X turns the nose left, B turns it right.", "Both grips: the right trigger shoots."];
+    let lines = lines.into_iter().map(|line| span(1, line, Tone::Text)).collect();
+    board(vec![span(1, title, Tone::Heading)], BOTH | pad::X | pad::B, lines, "Without a grip: left stick steers, triggers are the power.")
 }
 
 fn armed_at_the_wheel() -> Panel {

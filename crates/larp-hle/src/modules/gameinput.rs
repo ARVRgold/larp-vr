@@ -536,6 +536,8 @@ static VR_ASKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new
 static GRIPS_APART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Both hands hold the wheel: only with X they are one, for the menu.
 static ON_THE_WHEEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Both hands have the controls of an aircraft: X is the title's there.
+static FLIES_BOTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The buttons of the pads and of the keyboard's stand-in, without the VR controllers'.
 static OTHER_BUTTONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -621,7 +623,7 @@ fn sampled_menu_held(pad: &PadState, keys: &[KeyState], back: u32, chord: bool,
         let vr_mod = larp_gpu::vr::dpad_mod_active(&vr);
         let vr_both = vr.active && vr.left_grip && vr.right_grip && !GRIPS_APART.load(Ordering::Relaxed);
         if (vr_mod && vr.x)
-            || (vr_both && vr.x)
+            || (vr_both && vr.x && !FLIES_BOTH.load(Ordering::Relaxed))
             || (ON_THE_WHEEL.load(Ordering::Relaxed) && vr.x)
             || (pad.buttons & CHORD_VR_MENU) == CHORD_VR_MENU
             || (pad.buttons & CHORD_VR_MENU_ALT) == CHORD_VR_MENU_ALT
@@ -3125,17 +3127,18 @@ mod host {
         larp_gpu::vr::set_hand_flies(craft, flies);
         let fly_both = flies == [true, true];
         let wheel_in_both = at_wheel == [true, true];
-        // With both hands on an aircraft's controls the four keys are this mod's: nobody jumps out by
-        // mistake.
+        // With both hands on an aircraft's controls A and Y are this mod's: nobody jumps out by mistake.
+        // X and B turn the nose.
         let both = fly_both || if wheel_in_both { vr.x } else { grips.both(closed, strict) };
         let chord = both && pressed.iter().any(|&p| p);
         let held = grips.step(closed, chord, now);
         super::GRIPS_APART.store(strict && !fly_both && (wheel_in_both || !grips.both([true, true], true)), Ordering::Relaxed);
         super::ON_THE_WHEEL.store(wheel_in_both, Ordering::Relaxed);
+        super::FLIES_BOTH.store(fly_both, Ordering::Relaxed);
         drop(grips);
         let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
-        for (taken, down) in taken.iter_mut().zip(pressed) {
-            *taken = down && (*taken || both);
+        for (k, (taken, down)) in taken.iter_mut().zip(pressed).enumerate() {
+            *taken = down && (*taken || (both && !(fly_both && matches!(k, 1 | 2))));
         }
         let keys: [bool; 4] = std::array::from_fn(|k| pressed[k] && !taken[k]);
         drop(taken);
@@ -3250,9 +3253,8 @@ mod host {
         let pointed = menumouse::vr_pointer(larp_gpu::vr::map_pointer_uv(), trig_dz(vr.right_trigger), right_y);
         buttons |= pointed.buttons;
         let mut triggers = [brake, gas];
-        static PEDALS: Mutex<super::flight::Pedals> = Mutex::new(super::flight::Pedals::new());
-        if place == Place::Air && !air_pad {
-            let flown = PEDALS.lock().unwrap_or_else(|e| e.into_inner()).step(larp_gpu::vr::hand_flight(), [left_x, left_y], triggers);
+        if place == Place::Air {
+            let flown = super::flight::pad(larp_gpu::vr::hand_flight(), [left_x, left_y], triggers);
             buttons |= flown.buttons;
             ([left_x, left_y], triggers) = (flown.stick, flown.triggers);
         }
@@ -3294,6 +3296,7 @@ mod host {
         }
         super::GRIPS_APART.store(false, Ordering::Relaxed);
         super::ON_THE_WHEEL.store(false, Ordering::Relaxed);
+        super::FLIES_BOTH.store(false, Ordering::Relaxed);
         crate::arm_ik::atwheel::claim([false; 2], false, [false; 2], std::time::Instant::now());
         larp_gpu::vr::set_hand_flies(Some(None), [false; 2]);
         larp_gpu::vr::set_hand_steers([false; 2], true);
