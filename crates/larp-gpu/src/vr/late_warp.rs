@@ -140,7 +140,8 @@ impl Shift {
     }
 
     /// The head as it `drawn` the picture and as it drew its `depth` (an in-between picture borrows
-    /// the depth of the pair after it). `spacing` and `scale` as in [`Shift::new`].
+    /// the depth of the pair after it). `smeared`: near things trail over what is beside them, as in
+    /// a picture that was searched for. `spacing` and `scale` as in [`Shift::new`].
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply(
         &self,
@@ -148,12 +149,12 @@ impl Shift {
         g: &Guides,
         (drawn_q, drawn_p): (XrQuaternionf, Option<[f32; 3]>),
         (depth_q, depth_p): (XrQuaternionf, Option<[f32; 3]>),
-        between: bool,
+        smeared: bool,
         spacing: f32,
         scale: f32,
     ) {
         c.flags |= stereo::F_LATE;
-        if between {
+        if smeared {
             c.flags |= stereo::F_LATE_BETWEEN;
         }
         let view = [c.out_l, c.in_l, c.in_r, c.out_r].into_iter().fold(0.0, f32::max);

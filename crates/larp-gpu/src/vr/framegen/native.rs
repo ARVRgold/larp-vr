@@ -93,6 +93,19 @@ pub(in crate::vr) fn select(
     newest
 }
 
+/// The pictures made from the title's own motion (`between`), which cost far less than a search.
+pub(in crate::vr) enum Own {
+    /// Search for all of them.
+    Off,
+    /// Its motion is missing, as after a cut.
+    NotThisPair,
+    /// They will be drawn into these, whichever is on show. `ahead`: the real one is shown at
+    /// once and they carry on from it, instead of leading up to it.
+    Ready { images: [ID3D12Resource; 2], ahead: bool },
+}
+/// So many pairs in a row may lack their motion before the search takes over.
+const PATIENCE: u32 = 20;
+
 type Shape = (u64, u32, i32);
 pub(in crate::vr) struct Native {
     pub settings: (u32, u32),
@@ -110,6 +123,10 @@ pub(in crate::vr) struct Native {
     shown_phase: Option<usize>,
     endpoint_due: bool,
     broken: bool,
+    /// The pictures of this pair are made from the title's motion.
+    own: bool,
+    ahead: bool,
+    lacking: u32,
     stats: [u64; 6],
 }
 
@@ -142,6 +159,9 @@ impl Native {
             shown_phase: None,
             endpoint_due: false,
             broken: false,
+            own: false,
+            ahead: false,
+            lacking: 0,
             stats: [0; 6],
         }
     }
@@ -164,9 +184,13 @@ impl Native {
             STATE.store(0, Relaxed);
         }
     }
+    /// Whether the pictures of this pair are made from the title's motion.
+    pub(in crate::vr) fn own(&self) -> bool {
+        self.own
+    }
     pub(in crate::vr) fn drain(&self) -> Option<u64> {
         let (input, when, _) = self.last?;
-        (self.endpoint_due && elapsed_ms().saturating_sub(when) < 150).then_some(input.serial)
+        (self.endpoint_due && !self.ahead && elapsed_ms().saturating_sub(when) < 150).then_some(input.serial)
     }
     #[cfg(test)]
     pub(in crate::vr) fn phased(&self) -> bool {
@@ -187,6 +211,7 @@ impl Native {
         colors: [&ID3D12Resource; 2],
         guidance: &[Option<DepthSnapshot>; 2],
         (display_ns, period_ns, capture_ms): (i64, u64, u64),
+        own: Own,
     ) -> Option<(Output, f32)> {
         let (rate, quality) = self.settings;
         let now = elapsed_ms();
@@ -232,7 +257,34 @@ impl Native {
             self.spacing_ns = self.spacing_ns.max(period);
             let prior = self.last.map(|(p,_,_)|p.poses);
             self.last = Some((input, now, shape));
-            if rate > 1 && !self.broken {
+            let own = if self.dlss.is_some() || rate < 2 { Own::Off } else { own };
+            (self.own, self.ahead) = (false, false);
+            let search = match (own, prior) {
+                (Own::Off, _) => true,
+                (Own::Ready { images, ahead }, Some(old)) => {
+                    // One more ahead, in case the next real one is late.
+                    for k in 1..rate + u32::from(ahead) {
+                        let t = k as f32 / rate as f32 + f32::from(u8::from(ahead));
+                        let poses = std::array::from_fn(|i| super::q_nlerp(old[i], input.poses[i], t));
+                        self.pending.push_back((Output { images: images.clone(), poses, extra: true }, t));
+                    }
+                    (self.own, self.ahead, self.lacking, self.endpoint_due) = (true, ahead, 0, true);
+                    self.stats[1] += 1;
+                    STATE.store(1, Relaxed);
+                    false
+                }
+                _ => {
+                    self.lacking = self.lacking.saturating_add(1);
+                    self.lacking > PATIENCE
+                }
+            };
+            if !search {
+                // The search starts anew when it is needed.
+                for (eye, d) in self.eyes.iter_mut().zip(guidance) {
+                    (eye.pose, eye.endpoint) = (None, d.as_ref().and_then(super::Endpoint::of));
+                }
+                self.previous_right = None;
+            } else if rate > 1 && !self.broken {
                 // Native order before a possible eye swap is Lprev,Rprev,L,R.
                 // Both guides must span exactly the same interval. Never mix a
                 // stale mono guide on one side with optical fallback on the other.
@@ -364,11 +416,18 @@ impl Native {
                 period_ns.max(1),
                 self.spacing_ns.max(1),
             );
+            if self.ahead {
+                let step = phase.checked_sub(1)?.min(self.pending.len().checked_sub(1)?);
+                if self.shown_phase.replace(step) != Some(step) {
+                    self.stats[3] += 1;
+                }
+                return self.pending.get(step).cloned();
+            }
             if phase < self.pending.len() {
                 // Both eyes share a display tick. Only slot zero is populated by
                 // advance() in paced mode. A late tick may jump directly to slot
                 // two. Never touch a skipped slot or redraw a repeated phase.
-                if self.phased && phase != 0 && self.shown_phase != Some(phase) {
+                if self.phased && !self.own && phase != 0 && self.shown_phase != Some(phase) {
                     for (eye, guide) in self.eyes.iter().zip(guidance) {
                         if let Err(reason) = eye.draw_phase(phase, guide.as_ref()) {
                             vr_log(&format!("vr: Native Hybrid reverting to batch: {reason}"));

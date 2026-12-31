@@ -986,6 +986,45 @@ float2 late_clear(int e, float3 dir, float w, float texel_w)
     return late_pixel(dir + float3(away * reach, 0.0));
 }
 
+// Behind a near thing, where no eye has seen anything: what is beside its nearest edge goes on
+// there, mirrored at the edge. Along the way of the head it would streak where the edge runs nearly
+// the same way, as a car's roof does above the windscreen.
+// `dir`: where the drawn eye would have seen the hidden point at the inverse distance `w`. Whatever
+// is nearer than `most` belongs to the near thing. `skip`: texels beside it that it has a share in.
+float2 late_behind(int e, float3 dir, float w, float most, float skip)
+{
+    // Along the picture's axes only, or the pieces would not fit together.
+    static const float2 AXES[4] = { float2(0.0, 1.0), float2(0.0, -1.0), float2(1.0, 0.0), float2(-1.0, 0.0) };
+    float texel = 2.0 * tw / (float)rw * max(-dir.z, 1e-4);
+    float2 way = 0.0;
+    float edge = 0.0, r = 1.5;
+    [loop]
+    for (int i = 0; i < 6 && edge == 0.0; ++i)
+    {
+        float before = i == 0 ? 0.0 : r;
+        r *= 2.0;
+        [unroll]
+        for (int k = 0; k < 4; ++k)
+        {
+            float2 axis = AXES[k] * texel;
+            if (late_inverse(e, dir + float3(axis * r, 0.0), w).x >= most)
+                continue;
+            float inner = before, outer = r;
+            [unroll]
+            for (int j = 0; j < 5; ++j)
+            {
+                float mid = 0.5 * (inner + outer);
+                if (late_inverse(e, dir + float3(axis * mid, 0.0), w).x < most) outer = mid; else inner = mid;
+            }
+            if (edge == 0.0 || outer < edge) { edge = outer; way = axis; }
+        }
+    }
+    float3 mirrored = dir + float3(way * (2.0 * edge + skip), 0.0);
+    if (late_inverse(e, mirrored, w).x >= most)
+        mirrored = dir + float3(way * (edge + skip), 0.0);
+    return late_pixel(mirrored);
+}
+
 // `eye`: the eye whose picture to read, normally `e` itself. `veil` > 0: hidden, blur that wide.
 float2 late_sample(int e, float3 wr, inout int eye, inout float veil)
 {
@@ -1059,14 +1098,9 @@ float2 late_sample(int e, float3 wr, inout int eye, inout float veil)
             break;
         other_w = seen.x;
     }
-    // Neither did. Continue the background from beyond that edge, mirrored so it does not streak.
-    float close_by = min(open_w + ((flags & F_LATE_BETWEEN) != 0u ? 8.0 : 2.5) * texel_w, NEAREST);
-    float beyond = clamp(2.0 * open_w - open_s, close_by, NEAREST);
-    float2 b = late_inverse(e, wr + shift * beyond, beyond);
-    if (b.x > open_s + step_w)
-        beyond = close_by;
-    veil = clamp((open_w - open_s) / texel_w * 0.25, 1.0, 12.0);
-    return late_pixel(wr + shift * beyond);
+    // Neither did.
+    veil = 1.0;
+    return late_behind(e, wr + shift * open_s, open_s, lerp(open_s, open_w, 0.5), (flags & F_LATE_BETWEEN) != 0u ? 6.0 : 2.0);
 }
 
 // A soft patch for what no eye has seen.

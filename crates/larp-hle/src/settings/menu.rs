@@ -240,6 +240,7 @@ enum VrRow {
     NativeDeferLists,
     SharedMotion,
     WaterDepth,
+    ExactFrames,
     AdaptiveCrowd,
     PacingTrace,
     LateTick,
@@ -487,6 +488,7 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::HeadLead,
     VrRow::LateWarp,
     VrRow::LateHands,
+    VrRow::ExactFrames,
     VrRow::ViewTilt,
     VrRow::RtHistoryFix,
     VrRow::RtReflHistory,
@@ -622,6 +624,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
                 VrRow::NativeDeferLists | VrRow::SharedMotion | VrRow::WaterDepth => native,
                 VrRow::CameraPrediction => pd_afw,
                 VrRow::HeadLead | VrRow::LateWarp | VrRow::LateHands | VrRow::ViewTilt => native,
+                VrRow::ExactFrames => native && larp_gpu::vr::native_rate() > 1 && !larp_gpu::vr::native_dlss(),
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
                 VrRow::AsymAer => larp_gpu::vr::stereo_mode() == 8,
                 VrRow::LateTick | VrRow::FreePairs => native,
@@ -651,7 +654,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
             VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => mode == 5 && launcher_nonlinear_flag(),
             VrRow::FgBackend => mode == 5,
             VrRow::FgHalfLock => fg_on && !native,
-            VrRow::OfaResolution => (alternate && larp_gpu::vr::framegen::alternate_hybrid()) || (native && larp_gpu::vr::native_rate() > 1 && !larp_gpu::vr::native_dlss())
+            VrRow::OfaResolution => (alternate && larp_gpu::vr::framegen::alternate_hybrid()) || (native && larp_gpu::vr::native_rate() > 1 && !larp_gpu::vr::native_dlss() && larp_gpu::vr::exact_frames() == 0)
                 || (mode == 5 && backend == 1),
             VrRow::AfwNear | VrRow::AfwNearVeh => pd_afw || hybrid,
             VrRow::HybridReflect => pd_afw || hybrid,
@@ -783,6 +786,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::HairSync | VrRow::NativeDeferLists => vec!["Off".into(), "On".into()],
         VrRow::SharedMotion => vec!["Each Eye Its Own".into(), "Spray Alike".into(), "Spray and Wind Alike".into()],
         VrRow::WaterDepth => vec!["Flat".into(), "True Depth".into()],
+        VrRow::ExactFrames => vec!["Searched For".into(), "By the Game's Motion".into(), "Ahead, Less Delay".into()],
         VrRow::AdaptiveLod => vec!["Off".into(), "Grass and clutter".into(), "Grass, clutter + distance".into()],
         VrRow::AdaptiveCrowd => vec!["Off".into(), "Down to 70%".into(), "Down to 50%".into(), "Down to 30%".into()],
         VrRow::PacingTrace | VrRow::LateTick | VrRow::FreePairs => vec!["Off".into(), "On".into()],
@@ -1016,6 +1020,8 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::HeadLead => vr::head_lead() as usize,
         VrRow::LateWarp => vr::late_warp() as usize,
         VrRow::LateHands => vr::late_hands() as usize,
+        // 3 and 4 are 1 and 2 with marks, from the file.
+        VrRow::ExactFrames => match vr::exact_frames() { n @ 0..=2 => n as usize, n => n as usize - 2 },
         VrRow::ViewTilt => vr::view_tilt() as usize,
         VrRow::AfwNear => vr::afw_near() as usize,
         VrRow::AfwNearVeh => vr::afw_near_veh() as usize,
@@ -1355,6 +1361,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::HeadLead => vr::set_head_lead(idx as u32),
         VrRow::LateWarp => vr::set_late_warp(idx as u32),
         VrRow::LateHands => vr::set_late_hands(idx as u32),
+        VrRow::ExactFrames => vr::set_exact_frames(idx as u32),
         VrRow::ViewTilt => vr::set_view_tilt(idx as u32),
         VrRow::AfwNear => vr::set_afw_near(idx as u32),
         VrRow::AerCabinSr => vr::set_aer_cabin_sr(idx != 0),
@@ -1624,6 +1631,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HeadLead => ("Head Latency Compensation", "Experimental, Native Stereo only. Draws each picture for where your head will be when you see it, so that the edge of the view keeps up with fast turns. Try Half if the view overshoots when you stop."),
         VrRow::LateWarp => ("Late Head Warp", "Native Stereo with DLSS only. Moves each picture to where your head is just before you see it, so that leaning and walking around keep up with you. Fills the edge that a fast turn uncovers."),
         VrRow::LateHands => ("Late Hands", "With Late Head Warp: your hands and weapons are shown where the controllers are just before you see the picture, and the crosshair goes with them. Costs a little frame rate while they move."),
+        VrRow::ExactFrames => ("Pictures In Between", "With Native Output Hybrid. By the Game's Motion: everything stands where the game says it was between two drawn pictures, so that nothing smears or tears beside a roof or a mirror while you drive. It also leaves the card more time to draw. Ahead: each drawn picture is shown at once and carried on from there, which takes away delay, but what comes out from behind something near is guessed. Searched For: found by comparing two pictures, as before."),
         VrRow::ViewTilt => ("View Tilt", "Native Stereo only. Headsets show more ground than sky, but the game draws as much of both. This leaves out the sky that you cannot see, which saves some work and video memory at the same sharpness."),
         VrRow::AfwNear => ("Disable AFW up close", "PureDark AFW and Kestrel Hybrid. Things nearer than this come from each eye's own last picture. Removes halos and trails around hands and close objects, but may make them judder."),
         VrRow::AfwNearVeh => ("Disable AFW in Vehicle", "PureDark AFW and Kestrel Hybrid. The same inside vehicles only, up to 1.35 m: the cabin and mirrors come from each eye's own picture. On foot nothing changes."),
@@ -3824,6 +3832,13 @@ mod tests {
             let saved=std::fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap();
             assert!(saved.contains(&format!("water_depth = {i}\n")));
         }
+        assert_eq!(vr_current_idx(s,VrRow::ExactFrames),1);
+        for i in [2,0,1] {
+            vr_apply(s,VrRow::ExactFrames,i);
+            assert_eq!(vr_current_idx(s,VrRow::ExactFrames),i);
+            let saved=std::fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap();
+            assert!(saved.contains(&format!("exact_frames = {i}\n")));
+        }
         for (row,key,max) in [
             (VrRow::HairSync,"hair_sync",1),
             (VrRow::AdaptiveLod,"adaptive_lod",2),
@@ -4029,7 +4044,13 @@ mod tests {
             assert_eq!(vr::native_rate(),rate);
             assert_eq!(vr::native_dlss(),idx>=4);
             assert_eq!(vr_current_idx(&s,VrRow::NativeOutput),idx);
-            assert_eq!(vr_rows_for(VR_PAGE).contains(&VrRow::OfaResolution),(1..=3).contains(&idx));
+            let hybrid=(1..=3).contains(&idx);
+            assert_eq!(vr_rows_for(VR_ADV_PAGE).contains(&VrRow::ExactFrames),hybrid);
+            // Only the search has a resolution.
+            for exact in [0,1] {
+                vr::set_exact_frames(exact);
+                assert_eq!(vr_rows_for(VR_PAGE).contains(&VrRow::OfaResolution),hybrid && exact==0);
+            }
         }
     }
 

@@ -33,6 +33,8 @@ A pixel program can do the same for one material alone (beds of leaves on the gr
 
 For *Late Hands*, hold a hand and a weapon close to a wall, a dashboard and a table and move them fast: what they come close to stays where it is, and nothing of the background shows between the fingers and the grip.
 
-For the pictures between two real ones, look at the mirrors while driving past trees. `mirror_frames = 2` in `vr_settings.ini` tints what is taken from the real picture, 0 leaves everything to the maker of the pictures.
+For the pictures between two real ones, look at the mirrors while driving past trees. `mirror_frames = 2` in `vr_settings.ini` tints what is taken from the real picture there, 0 leaves the mirrors as the rest is made.
+
+Those pictures come from the title's own motion and depth (`between.rs`). `exact_frames = 3` marks each pixel by where it is from: green the newest real picture, blue the one before, red neither. 4 does the same for the pictures ahead of the newest one. Red should be rare between two pictures. Look beside things that rush past close by, such as a pillar of the car with trees behind it. `exact_frames = 0` goes back to the search by the optical flow, which also takes over after 20 pairs without motion.
 
 A reviewer should be able to reproduce the claim from the PR alone. Include commands, before and after observations, evidence and a short account of what was not tested.

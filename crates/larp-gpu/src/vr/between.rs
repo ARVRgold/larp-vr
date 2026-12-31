@@ -1,0 +1,373 @@
+//! The pictures between two real ones, by the title's own motion.
+//!
+//! The optical flow of the card searches both real ones for what is alike. Beside a roof or a
+//! mirror that rushes past nothing is, and the scenery smeared there or a sign tore. But the title
+//! says how far every pixel has moved and how near it is, so each pixel of the in-between picture
+//! is looked up in the newest real one along its motion. Where something has moved over it since,
+//! the real picture before still has it. This also costs the card far less.
+use super::framegen::alternate::{leads_on, native::Own};
+use super::{DepthSnapshot, screen_pass, stereo, vr_log};
+use crate::host::transition;
+use std::sync::OnceLock;
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::core::s;
+
+/// Texels of the depth to a side of a tile that knows what moves in front and what behind.
+const TILE: u32 = 32;
+const LAYER: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
+const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+const COMPUTE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+const TARGET: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_RENDER_TARGET;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct Constants {
+    render: [f32; 2],
+    jitter: [f32; 2],
+    before_jitter: [f32; 2],
+    motion_uv: [f32; 2],
+    depth_size: [f32; 2],
+    size: [f32; 2],
+    left: f32,
+    near: f32,
+    far: f32,
+    inverted: u32,
+    marked: u32,
+}
+const WORDS: u32 = (size_of::<Constants>() / 4) as u32;
+/// Real, before, motion, depth, depth before, tiles in front and behind.
+const VIEWS: u32 = 7;
+/// Tiles, tiles with those around them, the picture.
+const PASSES: u32 = 3;
+/// Two for the tiles, two for those with the ones around them, the picture.
+const TARGETS: u32 = 5;
+/// Tables for both eyes of so many pictures under way.
+const ROUNDS: u32 = 4;
+
+struct Shared {
+    root: ID3D12RootSignature,
+    passes: [ID3D12PipelineState; PASSES as usize],
+}
+// SAFETY: free-threaded D3D12 objects.
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+
+impl Shared {
+    fn new(device: &ID3D12Device, [vs, tiles, wide, picture]: &[Vec<u8>; 4]) -> windows::core::Result<Self> {
+        let root = screen_pass::root(device, WORDS, VIEWS)?;
+        let make = |ps: &[u8], formats: &[DXGI_FORMAT]| screen_pass::pipeline(device, &root, [vs, ps], formats);
+        let passes = [make(tiles, &[LAYER; 2])?, make(wide, &[LAYER; 2])?, make(picture, &[FORMAT])?];
+        Ok(Self { root, passes })
+    }
+}
+
+fn compiled() -> Result<[Vec<u8>; 4], String> {
+    let source = include_str!("between.hlsl");
+    let make = |entry, target| crate::host::compile(source, entry, target).map_err(|e| e.to_string());
+    let ps = s!("ps_5_1");
+    Ok([make(s!("VS"), s!("vs_5_1"))?, make(s!("PS_Tiles"), ps)?, make(s!("PS_Wide"), ps)?, make(s!("PS"), ps)?])
+}
+
+/// `None` until the shaders are there: the headset does not wait for them.
+fn shared(device: &ID3D12Device) -> Option<&'static Shared> {
+    static CODE: OnceLock<Result<[Vec<u8>; 4], String>> = OnceLock::new();
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    static SHARED: OnceLock<Option<Shared>> = OnceLock::new();
+    ASKED.call_once(|| {
+        let job = || drop(CODE.set(compiled()));
+        if cfg!(test) {
+            job();
+        } else {
+            let _ = std::thread::Builder::new().name("larp-between-shaders".into()).spawn(job);
+        }
+    });
+    let code = CODE.get()?;
+    let made = SHARED.get_or_init(|| match code.as_ref().map_err(Clone::clone).and_then(|c| Shared::new(device, c).map_err(|e| e.to_string())) {
+        Ok(shared) => {
+            vr_log("vr: in-between pictures follow the title's own motion");
+            Some(shared)
+        }
+        Err(e) => {
+            vr_log(&format!("vr: no in-between pictures by the title's motion: {e}"));
+            None
+        }
+    });
+    made.as_ref()
+}
+
+/// A real picture for both eyes.
+pub(super) struct Picture<'a> {
+    /// Real pictures count up by one.
+    pub serial: u64,
+    pub real: [&'a ID3D12Resource; 2],
+    pub guides: &'a [Option<DepthSnapshot>; 2],
+    /// Pictures carry on from this one instead of leading up to it.
+    pub ahead: bool,
+    pub marked: bool,
+}
+
+/// A real picture kept for the ones after it: the title draws over its own soon.
+struct Kept {
+    serial: Option<u64>,
+    images: [ID3D12Resource; 2],
+    guides: [Option<DepthSnapshot>; 2],
+}
+
+pub(super) struct Between {
+    shape: Shape,
+    kept: [Kept; 2],
+    /// The in-between picture. There is only ever one on show.
+    made: [ID3D12Resource; 2],
+    layers: [ID3D12Resource; 4],
+    views: ID3D12DescriptorHeap,
+    targets: ID3D12DescriptorHeap,
+    round: u32,
+    /// The in-between picture that is done already: it is shown for several refreshes.
+    done: Option<(u64, u32)>,
+}
+/// Size and format of the pictures, and what the tiles cover.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Shape {
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    render: [u32; 2],
+}
+
+/// Says why there is no such picture, each reason once.
+fn left_alone(reason: u32, text: std::fmt::Arguments) {
+    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if SAID.fetch_or(1 << reason, std::sync::atomic::Ordering::Relaxed) >> reason & 1 == 0 {
+        vr_log(&format!("vr: no in-between picture by the title's motion: {text}"));
+    }
+}
+
+/// What an eye of an in-between picture is made from.
+struct Eye<'a> {
+    now: &'a DepthSnapshot,
+    was: &'a DepthSnapshot,
+    before: &'a ID3D12Resource,
+    motion: (&'a ID3D12Resource, DXGI_FORMAT),
+    depth: [&'a ID3D12Resource; 2],
+    depth_size: [u32; 2],
+    depth_format: DXGI_FORMAT,
+}
+
+impl Between {
+    fn new(device: &ID3D12Device, shape: Shape) -> Result<Self, String> {
+        let texture = |[w, h]: [u32; 2], format, flags, state| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: w.into(),
+                Height: h,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: flags,
+                ..Default::default()
+            };
+            stereo::create_default_resource(device, &desc, state)
+        };
+        let kept = || -> Result<Kept, String> {
+            let image = || texture(shape.size, shape.format, D3D12_RESOURCE_FLAG_NONE, READ);
+            Ok(Kept { serial: None, images: [image()?, image()?], guides: [None, None] })
+        };
+        let drawn = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        let made = || texture(shape.size, FORMAT, drawn, COMPUTE);
+        let layer = || texture(shape.render.map(|v| v.div_ceil(TILE)), LAYER, drawn, READ);
+        let heap = |kind, each| screen_pass::heap(device, kind, ROUNDS * 2 * each).map_err(|e| e.to_string());
+        Ok(Self {
+            shape,
+            kept: [kept()?, kept()?],
+            made: [made()?, made()?],
+            layers: [layer()?, layer()?, layer()?, layer()?],
+            views: heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, PASSES * VIEWS)?,
+            targets: heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, TARGETS)?,
+            round: 0,
+            done: None,
+        })
+    }
+
+    /// Whether the pictures between the one before and `picture` can be made, and where they will
+    /// be. What `this` held before may only be in lists that are done.
+    pub fn offer(this: &mut Option<Self>, device: &ID3D12Device, picture: &Picture) -> Own {
+        let render = picture.guides[0].as_ref().map_or([0; 2], |g| g.render);
+        // SAFETY: a live texture.
+        let desc = unsafe { picture.real[0].GetDesc() };
+        let shape = Shape { size: [desc.Width as u32, desc.Height], format: desc.Format, render };
+        if shape.render.contains(&0) || shape.size.contains(&0) {
+            return Own::NotThisPair;
+        }
+        if this.as_ref().is_none_or(|b| b.shape != shape) {
+            *this = None;
+            match Self::new(device, shape) {
+                Ok(made) => *this = Some(made),
+                Err(e) => left_alone(0, format_args!("{e}")),
+            }
+        }
+        match this {
+            Some(this) if this.eyes(picture).is_some() && shared(device).is_some() => Own::Ready { images: this.made.clone(), ahead: picture.ahead },
+            _ => Own::NotThisPair,
+        }
+    }
+
+    /// Draws the picture that is `t` of the way to `picture`, if one is asked for, and keeps
+    /// `picture` for the next. All textures are and stay readable by compute shaders.
+    pub fn record(&mut self, device: &ID3D12Device, list: &ID3D12GraphicsCommandList, picture: &Picture, t: Option<f32>) -> bool {
+        let drawn = t.is_some_and(|t| self.draw(device, list, picture, t));
+        self.keep(list, picture);
+        drawn
+    }
+
+    /// Both eyes or none.
+    fn eyes<'a>(&'a self, picture: &'a Picture) -> Option<[Eye<'a>; 2]> {
+        let before = picture.serial.checked_sub(1)?;
+        let before = self.kept.iter().find(|k| k.serial == Some(before))?;
+        let eye = |e: usize| {
+            let (Some(now), Some(was)) = (&picture.guides[e], &before.guides[e]) else {
+                left_alone(1, format_args!("nothing known of eye {e}"));
+                return None;
+            };
+            if !leads_on(now, was) || [now.render, was.render] != [self.shape.render; 2] {
+                left_alone(2, format_args!("the motion of eye {e} is not from the picture before"));
+                return None;
+            }
+            let (Some(motion), Some(depth), Some(depth_before)) = (now.motion.as_deref(), now.depth.as_deref(), was.depth.as_deref()) else {
+                left_alone(3, format_args!("eye {e}: motion {} depth {} {}", now.motion.is_some(), now.depth.is_some(), was.depth.is_some()));
+                return None;
+            };
+            // SAFETY: live textures.
+            let [m, d, b, real] = unsafe { [motion.GetDesc(), depth.GetDesc(), depth_before.GetDesc(), picture.real[e].GetDesc()] };
+            let Some(format) = stereo::motion_format(m.Format) else {
+                left_alone(4, format_args!("motion {:?}", m.Format));
+                return None;
+            };
+            let size = |d: &D3D12_RESOURCE_DESC| [d.Width as u32, d.Height];
+            let covers = |d: &D3D12_RESOURCE_DESC| size(d).iter().zip(self.shape.render).all(|(a, b)| *a >= b);
+            if (size(&d), d.Format) != (size(&b), b.Format) || !covers(&d) || !covers(&m) || (size(&real), real.Format) != (self.shape.size, self.shape.format) {
+                left_alone(5, format_args!("depth {:?} {:?}, motion {:?}, picture {:?}", size(&d), size(&b), size(&m), size(&real)));
+                return None;
+            }
+            Some(Eye { now, was, before: &before.images[e], motion: (motion, format), depth: [depth, depth_before], depth_size: size(&d), depth_format: d.Format })
+        };
+        Some([eye(0)?, eye(1)?])
+    }
+
+    fn keep(&mut self, list: &ID3D12GraphicsCommandList, picture: &Picture) {
+        // SAFETY: live textures.
+        let fits = |r: &ID3D12Resource| unsafe { r.GetDesc() };
+        let fits = picture.real.map(fits).iter().all(|d| ([d.Width as u32, d.Height], d.Format) == (self.shape.size, self.shape.format));
+        if !fits || self.kept.iter().any(|k| k.serial == Some(picture.serial)) {
+            return;
+        }
+        // Not over the one before: pictures between the two may still come.
+        let before = picture.serial.checked_sub(1);
+        let kept = &mut self.kept[usize::from(self.kept[0].serial == before)];
+        for (to, from) in kept.images.iter().zip(picture.real) {
+            let place = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+                // SAFETY: a borrowed pointer; the location never releases it.
+                pResource: unsafe { std::mem::transmute_copy(r) },
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let (source, dest) = (D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            // SAFETY: live textures of one shape and an open list.
+            unsafe {
+                list.ResourceBarrier(&[transition(from, COMPUTE, source), transition(to, READ, dest)]);
+                list.CopyTextureRegion(&place(to), 0, 0, 0, &place(from), None);
+                list.ResourceBarrier(&[transition(from, source, COMPUTE), transition(to, dest, READ)]);
+            }
+        }
+        kept.serial = Some(picture.serial);
+        kept.guides = picture.guides.clone().map(|g| g.map(|g| DepthSnapshot { motion: None, ..g }));
+    }
+
+    fn draw(&mut self, device: &ID3D12Device, list: &ID3D12GraphicsCommandList, picture: &Picture, t: f32) -> bool {
+        if self.done == Some((picture.serial, t.to_bits())) {
+            return true;
+        }
+        let (Some(eyes), Some(shared)) = (self.eyes(picture), shared(device)) else { return false };
+        let mut round = self.round;
+        let render = self.shape.render.map(|v| v as f32);
+        for (e, eye) in eyes.into_iter().enumerate() {
+            let Eye { now, was, before, motion: (motion, motion_format), depth: [depth, depth_before], depth_size, depth_format } = eye;
+            let made = &self.made[e];
+            let constants = Constants {
+                render,
+                jitter: now.jitter,
+                before_jitter: was.jitter,
+                motion_uv: std::array::from_fn(|i| now.motion_scale[i] / render[i]),
+                depth_size: depth_size.map(|v| v as f32),
+                size: self.shape.size.map(|v| v as f32),
+                left: 1.0 - t,
+                near: now.near,
+                far: now.far,
+                inverted: u32::from(now.depth_inverted),
+                marked: u32::from(picture.marked),
+            };
+            let place = round % (ROUNDS * 2);
+            round = round.wrapping_add(1);
+            let (color, deep) = (screen_pass::view(stereo::color_srv_format(self.shape.format), 0), screen_pass::view(stereo::depth_srv_format(depth_format), 0));
+            let (moves, layer) = (screen_pass::view(motion_format, 0), screen_pass::view(LAYER, 0));
+            // SAFETY: live objects on one device and an open list. The tables of a picture still
+            // under way are not written again (`ROUNDS`).
+            unsafe {
+                let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                let cpu = self.views.GetCPUDescriptorHandleForHeapStart().ptr;
+                for pass in 0..PASSES {
+                    // The first pass has nothing to read there and the last reads the second's.
+                    let tiles = if pass == 1 { &self.layers[..2] } else { &self.layers[2..] };
+                    let set = [
+                        (picture.real[e], &color),
+                        (before, &color),
+                        (motion, &moves),
+                        (depth, &deep),
+                        (depth_before, &deep),
+                        (&tiles[0], &layer),
+                        (&tiles[1], &layer),
+                    ];
+                    for (i, (texture, desc)) in set.into_iter().enumerate() {
+                        let at = (place * PASSES + pass) * VIEWS + i as u32;
+                        device.CreateShaderResourceView(texture, Some(desc), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + (at * step) as usize });
+                    }
+                }
+                let rtv = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+                let first = self.targets.GetCPUDescriptorHandleForHeapStart().ptr + (place * TARGETS * rtv) as usize;
+                let targets: [_; TARGETS as usize] = std::array::from_fn(|i| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: first + i * rtv as usize });
+                for (texture, target) in self.layers.iter().chain([made]).zip(targets) {
+                    device.CreateRenderTargetView(texture, None, target);
+                }
+                let read = [picture.real[e], motion, depth, depth_before];
+                let turn = |a, b, x, y| {
+                    let [real, motion, depth, before] = read.map(|r| transition(r, a, b));
+                    [real, motion, depth, before, transition(made, x, y)]
+                };
+                list.ResourceBarrier(&turn(COMPUTE, READ, COMPUTE, TARGET));
+                list.SetGraphicsRootSignature(&shared.root);
+                list.SetDescriptorHeaps(&[Some(self.views.clone())]);
+                list.SetGraphicsRoot32BitConstants(0, WORDS, (&raw const constants).cast(), 0);
+                let gpu = self.views.GetGPUDescriptorHandleForHeapStart().ptr;
+                let tiles = self.shape.render.map(|v| v.div_ceil(TILE));
+                for (pass, pipeline) in (0..PASSES).zip(&shared.passes) {
+                    let table = gpu + u64::from((place * PASSES + pass) * VIEWS * step);
+                    list.SetGraphicsRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table });
+                    list.SetPipelineState(pipeline);
+                    let own = (pass * 2) as usize;
+                    if let Some([near, far]) = self.layers.get(own..own + 2) {
+                        list.ResourceBarrier(&[transition(near, READ, TARGET), transition(far, READ, TARGET)]);
+                        screen_pass::fill(list, &targets[own..own + 2], tiles, screen_pass::whole(tiles));
+                        list.ResourceBarrier(&[transition(near, TARGET, READ), transition(far, TARGET, READ)]);
+                    } else {
+                        screen_pass::fill(list, &targets[own..=own], self.shape.size, screen_pass::whole(self.shape.size));
+                    }
+                }
+                list.ResourceBarrier(&turn(READ, COMPUTE, TARGET, COMPUTE));
+            }
+        }
+        self.round = round;
+        self.done = Some((picture.serial, t.to_bits()));
+        true
+    }
+}

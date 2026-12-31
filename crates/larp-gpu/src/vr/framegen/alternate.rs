@@ -91,6 +91,11 @@ fn accepts_guide(d: &DepthSnapshot, previous: Option<Endpoint>) -> bool {
         && d.jitter.iter().all(|j| j.is_finite() && j.abs() <= 1.0)
 }
 
+/// `now` tells how everything has moved since `before`, the last picture of the same eye.
+pub(in crate::vr) fn leads_on(now: &DepthSnapshot, before: &DepthSnapshot) -> bool {
+    accepts_guide(now, Endpoint::of(before))
+}
+
 fn guide_for(d: &DepthSnapshot, previous: Option<Endpoint>) -> Option<Guide> {
     if !accepts_guide(d, previous) {
         return None;

@@ -270,13 +270,16 @@ struct Pair {
     guides: Guides,
 }
 fn drawn(gpu: &Gpu, h: &Head) -> Pair {
+    drawn_of(gpu, h, scene)
+}
+fn drawn_of(gpu: &Gpu, h: &Head, scene: impl Fn([f32; 3], [f32; 3]) -> (f32, [f32; 3], u8) + Sync + Copy) -> Pair {
     let full = [T[0], T[0], T[1], T[1]];
     let color = [0, 1].map(|e| {
-        let px: Vec<u32> = draw(h, e, SRC, full).iter().map(|p| p.0).collect();
+        let px: Vec<u32> = draw_of(h, e, SRC, full, scene).iter().map(|p| p.0).collect();
         gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &px)
     });
     let depth = [0, 1].map(|e| {
-        let px: Vec<u32> = draw(h, e, RENDER, full).iter().map(|p| (NEAR / p.1).to_bits()).collect();
+        let px: Vec<u32> = draw_of(h, e, RENDER, full, scene).iter().map(|p| (NEAR / p.1).to_bits()).collect();
         gpu.upload(RENDER, DXGI_FORMAT_R32_FLOAT, &px)
     });
     Pair { color, guides: Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] } }
@@ -319,8 +322,11 @@ fn compare(got: &[u32], want: &[(u32, f32, u8)], e: usize, from: &Head, now: &He
     (sum / f64::from(n), 100.0 * f64::from(bad) / f64::from(n))
 }
 fn save(name: &str, px: impl Iterator<Item = u32>) {
+    save_of(name, EYE, px);
+}
+fn save_of(name: &str, [w, h]: [u32; 2], px: impl Iterator<Item = u32>) {
     let Some(dir) = std::env::var_os("LARP_TEST_IMAGES") else { return };
-    let mut out = format!("P6\n{} {}\n255\n", EYE[0], EYE[1]).into_bytes();
+    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
     px.for_each(|p| out.extend_from_slice(&p.to_le_bytes()[..3]));
     std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), out).unwrap();
 }
@@ -389,6 +395,66 @@ fn the_warped_picture_matches_the_scene_from_the_new_head_pose() {
             println!("no late warp   tilt {tilt} eye {e}: mean {mean:.2} wrong {wrong:.2}%");
             assert!(mean < 1.5 && wrong < 1.2, "no late warp, tilt {tilt} eye {e}");
         }
+    }
+}
+
+/// Sky and leaves behind the front edge of a car's roof, which runs nearly the way the head goes.
+fn below_a_roof(o: [f32; 3], dir: [f32; 3]) -> (f32, [f32; 3], u8) {
+    let t = (-0.55 - o[2]) / dir[2];
+    let (x, y) = (o[0] + t * dir[0], o[1] + t * dir[1]);
+    if t > 0.0 && y > 0.2 + 0.08 * x {
+        return (t, [0.05, 0.05, 0.05], 1);
+    }
+    let t = (-15.0 - o[2]) / dir[2];
+    if t <= 0.0 {
+        return (1e3, [0.3; 3], 3);
+    }
+    let (x, y) = (o[0] + t * dir[0], o[1] + t * dir[1]);
+    if y > 12.0 + 2.0 * (x * 0.4).sin() {
+        return (t, [0.6, 0.75, 0.9], 2);
+    }
+    let v = (x * 9.0 + 2.0 * (y * 3.0).sin()).sin() * (y * 8.0 + 1.5 * (x * 2.0).cos()).sin();
+    (t, [0.25 + 0.2 * v, 0.4 + 0.25 * v, 0.15], 2)
+}
+
+/// The strip of leaves that comes out from under the roof is not known. It has to look like the
+/// leaves beside it: neither streaks nor one color.
+#[test]
+#[ignore = "requires D3D12"]
+fn what_comes_out_from_under_a_roof_does_not_streak() {
+    let gpu = Gpu::new();
+    let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let (from, now) = (head(0.0, 0.0, [0.0; 3]), head(0.0, 0.0, [0.05, -0.012, 0.0]));
+    let pair = drawn_of(&gpu, &from, below_a_roof);
+    let mut c = constants();
+    let place = (from.q, Some(from.p));
+    Shift::new(place, (now.q, now.p), IPD, 1.0).apply(&mut c, &pair.guides, place, place, false, IPD, 1.0);
+    gpu.run(|list| {
+        warp.record(&gpu.device, list, &pair.color[0], Some(&pair.color[1]), Some(&pair.guides.depth[0]), None,
+            Some(&pair.guides.depth[1]), None, None, [&targets[0], &targets[1]], c, 0, 0).unwrap()
+    });
+    for e in 0..2 {
+        let got = gpu.read(&targets[e], EYE);
+        let want = draw_of(&now, e, EYE, eye_view(e), below_a_roof);
+        save(&format!("roof-{e}"), got.iter().copied());
+        save(&format!("roof-{e}-want"), want.iter().map(|p| p.0));
+        // How much the green changes from pixel to pixel to the side and down, in the first rows below it.
+        let green = |c: u32| (c >> 8 & 255) as i32;
+        let mut change = [[0i64; 2]; 2];
+        for x in 200..EYE[0] as usize - 200 {
+            let edge = (0..EYE[1] as usize).rev().find(|y| want[y * EYE[0] as usize + x].2 == 1).unwrap();
+            for y in edge + 4..edge + 14 {
+                let i = y * EYE[0] as usize + x;
+                for (n, step) in [1, EYE[0] as usize].into_iter().enumerate() {
+                    change[0][n] += i64::from((green(got[i + step]) - green(got[i])).abs());
+                    change[1][n] += i64::from((green(want[i + step].0) - green(want[i].0)).abs());
+                }
+            }
+        }
+        let share = [0, 1].map(|n| change[0][n] as f64 / change[1][n] as f64);
+        println!("eye {e}: changes to the side {:.2}, down {:.2} of what they should be", share[0], share[1]);
+        assert!(share.iter().all(|s| (0.6..1.5).contains(s)), "eye {e}: {share:?}");
     }
 }
 
@@ -830,4 +896,154 @@ fn a_mirror_shows_the_real_picture_between_two() {
     }
     picture.mirrors = Some([shown(1, before), mirror_frames::Shown { places: [None; 3], ..shown(2, place) }]);
     assert!(!gpu.run(|list| mirror_frames::record(&gpu.device, list, &mut round, &picture)));
+}
+
+/// Something near comes past what is far behind it. The picture between the two is the one that
+/// would have been drawn then, also where it uncovers what neither side of it shows any more.
+#[test]
+#[ignore = "requires D3D12"]
+fn a_picture_between_two_follows_what_moves() {
+    use crate::vr::between::{Between, Picture};
+    use crate::vr::native_pair::Own;
+    use crate::vr::{DepthSnapshot, MotionStamp};
+    let gpu = Gpu::new();
+    let made_of = |[w, h]: [u32; 2], f: &dyn Fn(f32, f32) -> u32| -> Vec<u32> {
+        (0..h).flat_map(|j| (0..w).map(move |i| (i, j))).map(|(i, j)| f((i as f32 + 0.5) / w as f32, (j as f32 + 0.5) / h as f32)).collect()
+    };
+    // In shares of the picture from one real one to the next.
+    let (far, near) = ([0.021f32, -0.008], [-0.063f32, 0.017]);
+    let front = |u: f32, v: f32, s: f32| {
+        let (x, y) = (u - near[0] * s, v - near[1] * s);
+        ((x - 0.6).abs() < 0.12 && (y - 0.45).abs() < 0.2).then_some((x, y))
+    };
+    let color = |u: f32, v: f32, s: f32| {
+        let wave = |x: f32| (127.5 + 90.0 * x.sin()).round() as u32;
+        match front(u, v, s) {
+            Some((x, y)) => wave(x * 90.0) | wave(y * 70.0 + 1.0) << 8 | 230 << 16 | 255 << 24,
+            None => {
+                let (x, y) = (u - far[0] * s, v - far[1] * s);
+                wave(x * 60.0) | wave(y * 80.0) << 8 | 20 << 16 | 255 << 24
+            }
+        }
+    };
+    let half = |v: f32| {
+        let b = v.to_bits();
+        b >> 16 & 0x8000 | ((b >> 23 & 255) - 112) << 10 | b >> 13 & 0x3ff
+    };
+    let jitters = [[-0.1f32, 0.4], [0.3, -0.2]];
+    let guide = |s: usize, e: usize| {
+        let [jx, jy] = std::array::from_fn(|i| jitters[s][i] / RENDER[i] as f32);
+        let depth = made_of(RENDER, &|u, v| (NEAR / if front(u + jx, v + jy, s as f32).is_some() { 1.0 } else { 20.0 }).to_bits());
+        let moves = made_of(RENDER, &|u, v| {
+            let m = if front(u + jx, v + jy, s as f32).is_some() { near } else { far };
+            half(-m[0]) | half(-m[1]) << 16
+        });
+        let number = (2 * s + e) as u64 + 10;
+        Some(DepthSnapshot {
+            reset: false,
+            depth: Some(gpu.upload_classes(RENDER, &depth, &vec![0; depth.len()])),
+            motion: Some(gpu.upload(RENDER, DXGI_FORMAT_R16G16_FLOAT, &moves)),
+            motion_stamp: Some(MotionStamp { recording: number, middle: Some(0) }),
+            motion_scale: RENDER.map(|v| v as f32),
+            jitter: jitters[s],
+            vectors_jittered: false,
+            render: RENDER,
+            near: f32::from_bits(NEAR.to_bits() & !1 | e as u32),
+            far: 1000.0,
+            fov_rad: 2.0 * T[1].atan(),
+            depth_inverted: true,
+            game_pitch_rad: None,
+            cam_mtx: None,
+            seq: number,
+        })
+    };
+    let guides = [0, 1].map(|s| [0, 1].map(|e| guide(s, e)));
+    let real = [0.0, 1.0].map(|s| [0, 1].map(|_| gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &made_of(SRC, &|u, v| color(u, v, s)))));
+    let (rt, read) = (D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    let mut between = None;
+    let mut show = |s: usize, serial: u64, t: Option<f32>| {
+        let picture = Picture { serial, real: real[s].each_ref().map(|r| &**r), guides: &guides[s], ahead: false, marked: false };
+        let own = Between::offer(&mut between, &gpu.device, &picture);
+        let done = gpu.run(|list| between.as_mut().unwrap().record(&gpu.device, list, &picture, t));
+        match own {
+            Own::Ready { images: made, .. } => {
+                assert!(done || t.is_none());
+                Some(made)
+            }
+            _ => {
+                assert!(!done);
+                None
+            }
+        }
+    };
+    assert!(show(0, 7, None).is_none(), "nothing before it");
+    // What is behind at a place at the time `t`: whether a real picture has it, with a little room.
+    let known = |u: f32, v: f32, t: f32| {
+        [0.0, 1.0].into_iter().any(|s| {
+            let at = |x: f32, y: f32| (u + far[0] * (s - t) + x, v + far[1] * (s - t) + y);
+            [(0.0, 0.0), (0.004, 0.0), (-0.004, 0.0), (0.0, 0.004), (0.0, -0.004)].into_iter().map(|(x, y)| at(x, y)).all(|(x, y)| {
+                x > 0.0 && x < 1.0 && y > 0.0 && y < 1.0 && front(x, y, s).is_none()
+            })
+        })
+    };
+    // Ahead of the newest nobody has seen all of what is uncovered. The rest is as right.
+    for t in [0.5, 0.25, 1.5] {
+        let made = show(1, 8, Some(t)).unwrap();
+        gpu.run(|list| unsafe { list.ResourceBarrier(&made.each_ref().map(|m| transition(m, read, rt))) });
+        for (e, m) in made.iter().enumerate() {
+            let got = gpu.read(m, SRC);
+            let want = made_of(SRC, &|u, v| color(u, v, t));
+            let off = |a: u32, b: u32| (0..3).map(|i| ((a >> (8 * i) & 255) as i32 - (b >> (8 * i) & 255) as i32).abs()).max().unwrap();
+            let share = |n: usize| 100.0 * n as f64 / got.len() as f64;
+            let can = made_of(SRC, &|u, v| u32::from(front(u, v, t).is_some() || known(u, v, t)));
+            let wrong = share(got.iter().zip(&want).zip(&can).filter(|((a, b), can)| **can == 1 && off(**a, **b) > 12).count());
+            let guessed = share(can.iter().filter(|&&c| c == 0).count());
+            println!("t {t} eye {e}: {wrong:.3} % wrong, {guessed:.3} % can only be guessed");
+            if e == 0 {
+                save_of(&format!("between-{t}"), SRC, got.iter().copied());
+                save_of(&format!("between-{t}-want"), SRC, want.iter().copied());
+            }
+            assert!(wrong < 0.5);
+        }
+        gpu.run(|list| unsafe { list.ResourceBarrier(&made.each_ref().map(|m| transition(m, rt, read))) });
+    }
+    assert!(show(1, 10, Some(0.5)).is_none(), "the one before it was never seen");
+}
+
+/// Pictures made from the title's own motion are shown in turn and without the search, which is
+/// not even loaded here. A pair without motion is shown as it is.
+#[test]
+#[ignore = "requires D3D12"]
+fn pictures_by_the_titles_motion_need_no_search() {
+    use crate::vr::framegen::alternate::Input;
+    use crate::vr::native_pair::{Native, Own};
+    let gpu = Gpu::new();
+    let [real, made] = [0, 1].map(|_| [0, 1].map(|_| gpu.texture([64, 64], DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET)));
+    let turned = |at: f32| crate::vr::XrQuaternionf { x: 0.0, y: (at * 0.01).sin(), z: 0.0, w: (at * 0.01).cos() };
+    let mut fg = Native::new((3, 25));
+    let mut at = |serial: u64, tick: u64, ready: bool, ahead: bool| {
+        let input = Input {
+            serial, fresh: 0, fov: 1.2, baseline: IPD, space: 1, poses: [turned(serial as f32); 2], reset: false, catch_up: false,
+        };
+        let own = if ready { Own::Ready { images: made.clone(), ahead } } else { Own::NotThisPair };
+        let time = (tick as i64 * 10_000_000, 10_000_000, serial * 30);
+        fg.display(&gpu.device, &gpu.queue, None, input, real.each_ref(), &[None, None], time, own)
+    };
+    assert!(at(5, 0, true, false).is_none(), "nothing before it");
+    for (tick, step) in [(3, 1), (4, 2), (4, 2)] {
+        let (out, t) = at(6, tick, true, false).unwrap();
+        assert!((t - step as f32 / 3.0).abs() < 1e-6 && out.images == made);
+        assert!((out.poses[0].y - turned(5.0 + t).y).abs() < 1e-5);
+    }
+    assert!(at(6, 5, true, false).is_none(), "the real one");
+    assert!(at(7, 6, false, false).is_none());
+    assert!(at(8, 9, true, false).is_some());
+    // Ahead: the real one first, and what carries on from it stays until the next is there.
+    assert!(at(9, 12, true, true).is_none());
+    for (tick, step) in [(13, 4), (14, 5), (15, 6), (18, 6)] {
+        let (out, t) = at(9, tick, true, true).unwrap();
+        assert!((t - step as f32 / 3.0).abs() < 1e-6);
+        assert!((out.poses[0].y - turned(8.0 + t).y).abs() < 1e-5);
+    }
+    assert!(at(10, 19, true, true).is_none());
 }

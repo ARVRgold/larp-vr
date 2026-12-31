@@ -54,6 +54,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - *Late Head Warp* moves the finished picture to your newest head position, using its depth.
 - *Late Hands* does the same for your hands, what they hold and the crosshair: at every refresh of the headset they are where your controllers are now. Without it a hand trails behind by several pictures, and looks doubled while it moves. On at first, works with *Late Head Warp*.
 - *View Tilt* leaves out sky you cannot see in the headset.
+- *Pictures In Between* belongs to *Native Output: Hybrid* and is on at first. The pictures between two drawn ones follow the motion the game itself knows of every pixel, instead of a search for what looks alike: nothing smears beside a roof or a pillar while you drive, and the card has more time to draw. *Ahead, Less Delay* shows each drawn picture at once and carries on from there.
 
 **The picture in both eyes**, Native Stereo only
 - **Water has depth:** waves, foam and the ground under water used to be the same flat picture in both eyes (*Water and Marks*).

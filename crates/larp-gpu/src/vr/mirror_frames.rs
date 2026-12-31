@@ -6,12 +6,11 @@
 //! mirror the in-between picture therefore shows the newest real one, moved as the mirror itself
 //! has moved between the two: the reflection changes with the real pictures and holds together, and
 //! rim and glass stay as smooth as before.
+use super::screen_pass::{self, view};
 use super::{DepthSnapshot, stereo, vr_log};
 use crate::host::transition;
-use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::s;
@@ -126,68 +125,11 @@ const VIEWS: u32 = 3;
 
 impl Shared {
     fn new(device: &ID3D12Device, code: &[Vec<u8>; 2]) -> windows::core::Result<Self> {
-        let range = D3D12_DESCRIPTOR_RANGE {
-            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-            NumDescriptors: VIEWS,
-            ..Default::default()
-        };
-        let params = [
-            crate::host::root_param_constants(0, WORDS),
-            D3D12_ROOT_PARAMETER {
-                ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-                Anonymous: D3D12_ROOT_PARAMETER_0 {
-                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &range },
-                },
-                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
-            },
-        ];
-        let sampler = D3D12_STATIC_SAMPLER_DESC {
-            Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-            AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            MaxLOD: f32::MAX,
-            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
-            ..Default::default()
-        };
-        let desc = D3D12_ROOT_SIGNATURE_DESC {
-            NumParameters: params.len() as u32,
-            pParameters: params.as_ptr(),
-            NumStaticSamplers: 1,
-            pStaticSamplers: &sampler,
-            Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
-        };
-        let heap = |kind, count, flags| D3D12_DESCRIPTOR_HEAP_DESC { Type: kind, NumDescriptors: count, Flags: flags, NodeMask: 0 };
-        // SAFETY: descriptions and code live through the calls.
-        unsafe {
-            let mut blob = None;
-            D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)?;
-            let blob = blob.ok_or(windows::Win32::Foundation::E_FAIL)?;
-            let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
-            let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes)?;
-            let [vs, ps] = code.each_ref().map(|c| D3D12_SHADER_BYTECODE { pShaderBytecode: c.as_ptr().cast(), BytecodeLength: c.len() });
-            let mut pso = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
-                pRootSignature: ManuallyDrop::new(Some(root.clone())),
-                VS: vs,
-                PS: ps,
-                SampleMask: u32::MAX,
-                RasterizerState: D3D12_RASTERIZER_DESC { FillMode: D3D12_FILL_MODE_SOLID, CullMode: D3D12_CULL_MODE_NONE, ..Default::default() },
-                PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
-                NumRenderTargets: 1,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                ..Default::default()
-            };
-            pso.RTVFormats[0] = FORMAT;
-            pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
-            let made = device.CreateGraphicsPipelineState(&pso);
-            drop(ManuallyDrop::into_inner(pso.pRootSignature));
-            Ok(Self {
-                root,
-                pso: made?,
-                views: device.CreateDescriptorHeap(&heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, ROUNDS * 2 * VIEWS, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE))?,
-                targets: device.CreateDescriptorHeap(&heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, ROUNDS * 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE))?,
-            })
-        }
+        let root = screen_pass::root(device, WORDS, VIEWS)?;
+        let pso = screen_pass::pipeline(device, &root, code.each_ref().map(|c| &c[..]), &[FORMAT])?;
+        let views = screen_pass::heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, ROUNDS * 2 * VIEWS)?;
+        let targets = screen_pass::heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, ROUNDS * 2)?;
+        Ok(Self { root, pso, views, targets })
     }
 }
 
@@ -309,12 +251,6 @@ pub(super) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, ro
         };
         let place = *round % (ROUNDS * 2);
         *round = round.wrapping_add(1);
-        let view = |format, plane| D3D12_SHADER_RESOURCE_VIEW_DESC {
-            Format: format,
-            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, PlaneSlice: plane, ..Default::default() } },
-        };
         // SAFETY: live objects on one device and an open list. The tables of a picture still under
         // way are not written again (`ROUNDS`).
         unsafe {
@@ -345,12 +281,8 @@ pub(super) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, ro
             list.SetGraphicsRoot32BitConstants(0, WORDS, (&raw const constants).cast(), 0);
             let table = shared.views.GetGPUDescriptorHandleForHeapStart().ptr + u64::from(place * VIEWS * step);
             list.SetGraphicsRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table });
-            list.OMSetRenderTargets(1, Some(&target), false, None);
-            list.RSSetViewports(&[D3D12_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: size[0] as f32, Height: size[1] as f32, MinDepth: 0.0, MaxDepth: 1.0 }]);
-            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             for part in parts {
-                list.RSSetScissorRects(&[part]);
-                list.DrawInstanced(3, 1, 0, 0);
+                screen_pass::fill(list, &[target], size, part);
             }
             list.ResourceBarrier(&turn(pixel, compute, D3D12_RESOURCE_STATE_RENDER_TARGET, compute));
         }

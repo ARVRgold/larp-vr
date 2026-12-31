@@ -145,6 +145,7 @@ fn native_hybrid_gpu() {
                             10_000_000,
                             serial * 10 * rate as u64,
                         ),
+                        super::native_pair::Own::Off,
                     );
                     tick += 1;
                     retire_test_pair(device, &queue, &fence, tick);
