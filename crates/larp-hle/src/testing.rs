@@ -223,7 +223,11 @@ fn let_it_down(base: usize, player: usize) {
     }
 }
 
-const SPOTS: [Spot; 13] = [
+/// Not a place but a height (m): the aircraft the player sits in goes there.
+const UP: V = [0.0, 0.0, 1000.0];
+/// How fast a plane flies there (m/s).
+const CRUISES: f32 = 65.0;
+const SPOTS: [Spot; 14] = [
     ([-2811.4, -258.9, 4.9], "Vice City Airport, Runway"),
     ([-2776.1, -4420.5, 2.1], "Southpoint Airfield"),
     ([-7338.6, 3253.2, 5.7], "Wild Hog Airfield"),
@@ -238,6 +242,7 @@ const SPOTS: [Spot; 13] = [
     ([-4006.9, 4756.0, 25.9], "Thrillbilly Mud Club"),
     ([-6733.3, 2323.3, 19.0], "Gellhorn Raceway"),
     ([-3430.0, 6370.2, 403.6], "Mount Kalaga"),
+    (UP, "1,000 m Up, in Your Aircraft"),
 ];
 
 /// Where the player is taken, since when, and whether they were put there yet.
@@ -246,10 +251,26 @@ static GOING: Mutex<Option<(V, Instant, bool)>> = Mutex::new(None);
 const LOADS_WITHIN: f32 = 25.0;
 const FELL: f32 = 2.0;
 
+/// Takes the aircraft with the player up. Hold Y there to jump out with a parachute.
+fn go_up(base: usize) -> &'static str {
+    let craft = crate::vehicle::vehicle().filter(|_| crate::vehicle::seat() == crate::vehicle::Seat::AircraftPilot);
+    let Some((craft, rows)) = craft.and_then(|c| Some((c, read::<Matrix>(c + 0x40)?))) else { return "Get In an Aircraft First" };
+    let at = world(rows[3]);
+    let ahead = if crate::vehicle::in_helicopter() { [0.0; 3] } else { unit([rows[1][0], rows[1][1], 0.0]).unwrap_or([0.0; 3]) };
+    grab::fling(base, craft, [at[0], at[1], at[2].max(UP[2])], scale(ahead, CRUISES));
+    vr::log_msg(&format!("vr: test tools: the aircraft is taken up from {at:.0?}"));
+    "You Are There"
+}
+
 fn go(base: usize, player: usize) {
     static KNOWN: OnceLock<bool> = OnceLock::new();
     let mut going = GOING.lock().unwrap_or_else(|e| e.into_inner());
     let Some((to, since, there)) = *going else { return };
+    if to == UP {
+        *going = None;
+        say(Travel, if *KNOWN.get_or_init(|| grab::there(base, &[grab::PLACE])) { go_up(base) } else { "Not in This Version" });
+        return;
+    }
     if !there && (crate::vehicle::vehicle().is_some() || !*KNOWN.get_or_init(|| grab::there(base, &[grab::PLACE]))) {
         *going = None;
         say(Travel, if crate::vehicle::vehicle().is_some() { "Get Out First" } else { "Not in This Version" });

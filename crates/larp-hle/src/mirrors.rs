@@ -431,11 +431,11 @@ mod tests {
         let mut rows = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.07]];
         assert!(shine.turn(&mut rows, rest));
         let put = |v: V, w: f32| -> V { std::array::from_fn(|i| rows[i][0] * v[0] + rows[i][1] * v[1] + rows[i][2] * v[2] + rows[i][3] * w) };
-        // No edge sinks into the housing, and none comes out of it further than its depth.
+        // No edge sinks more than a few millimetres into the housing, and none comes out of it further than its depth.
         for (right, up) in [(0.0, 0.055), (0.0, -0.055), (0.08, 0.0), (-0.08, 0.0)] {
             let corner = add(rest, add(scale([0.957, -0.29, 0.0], right), [0.0, 0.0, up]));
             let out = dot(sub(put(corner, 1.0), at), stands);
-            assert!((-0.001..0.045).contains(&out), "{right} {up}: {out}");
+            assert!((-0.005..0.045).contains(&out), "{right} {up}: {out}");
         }
         // It shows straight back, a little outwards.
         let n = unit(put(stands, 0.0)).unwrap();

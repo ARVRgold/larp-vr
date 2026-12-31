@@ -398,7 +398,7 @@ impl Hands {
             }
             self.hold = goes_on.then_some(hold);
         }
-        if (on || strike::on())
+        if (on || strike::on() || strike::swings())
             && let Some(feet) = feet
             && self.looked.is_none_or(|at| now.saturating_duration_since(at) > AGAIN)
         {

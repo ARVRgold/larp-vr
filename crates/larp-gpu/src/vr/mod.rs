@@ -47,6 +47,8 @@ pub use view_tilt::{set_view_tilt, view_tilt, view_tilt_rad, view_tilt_size};
 mod comfort;
 mod crosshair;
 mod wheel_pointer;
+mod rush;
+pub use rush::hand_rush;
 mod marks;
 pub use marks::{MARKS, show_arrow, show_marks};
 pub use wheel_pointer::wheel_pointed;
@@ -60,7 +62,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{plane_lean, set_plane_lean, vehicle_lean, set_vehicle_lean, flight_hint, set_flight_hint, hand_flying, set_hand_flying, scope_upright, set_scope_upright, left_hand_aims, set_left_hand_aims, bike_lean, set_bike_lean, people_stagger, set_people_stagger, crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, load_manual_reload, reload_on, reload_style, set_reload_style, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_swim, set_hand_swim, hand_gestures, set_hand_gestures, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors, mirror_normals, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, phone_touch, set_phone_touch, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, bolt_by_hand, set_bolt_by_hand, reload_arrows, set_reload_arrows, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
+pub use comfort::{hand_chute, set_hand_chute, plane_lean, set_plane_lean, vehicle_lean, set_vehicle_lean, flight_hint, set_flight_hint, hand_flying, set_hand_flying, scope_upright, set_scope_upright, left_hand_aims, set_left_hand_aims, bike_lean, set_bike_lean, people_stagger, set_people_stagger, crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, load_manual_reload, reload_on, reload_style, set_reload_style, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, hand_blades, set_hand_blades, hand_throws, set_hand_throws, knife_grip, set_knife_grip, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_swim, set_hand_swim, hand_gestures, set_hand_gestures, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors, mirror_normals, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, phone_touch, set_phone_touch, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, bolt_by_hand, set_bolt_by_hand, reload_arrows, set_reload_arrows, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
 mod pd;
 mod holster;
 pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
@@ -1568,8 +1570,12 @@ pub fn save_settings() {
          hand_doors = {}\n\
          hand_people = {}\n\
          hand_fists = {}\n\
+         hand_blades = {}\n\
+         hand_throws = {}\n\
+         knife_grip = {}\n\
          hand_climb = {}\n\
          hand_swim = {}\n\
+         hand_chute = {}\n\
          hand_gestures = {}\n\
          wheel_laser = {}\n\
          vehicle_forward = {}\n\
@@ -1707,8 +1713,12 @@ pub fn save_settings() {
         hand_doors(),
         hand_people(),
         hand_fists(),
+        hand_blades(),
+        hand_throws(),
+        knife_grip(),
         hand_climb(),
         hand_swim(),
+        hand_chute(),
         hand_gestures(),
         wheel_laser(),
         vehicle_forward(),
@@ -1905,8 +1915,12 @@ pub fn take_settings(text: &str) {
             "hand_doors" => if let Ok(n) = val.parse::<u32>() { set_hand_doors(n); loaded += 1; },
             "hand_people" => if let Ok(n) = val.parse::<u32>() { set_hand_people(n); loaded += 1; },
             "hand_fists" => if let Ok(n) = val.parse::<u32>() { set_hand_fists(n); loaded += 1; },
+            "hand_blades" => if let Ok(n) = val.parse::<u32>() { set_hand_blades(n); loaded += 1; },
+            "hand_throws" => if let Ok(n) = val.parse::<u32>() { set_hand_throws(n); loaded += 1; },
+            "knife_grip" => if let Ok(n) = val.parse::<u32>() { set_knife_grip(n); loaded += 1; },
             "hand_climb" => if let Ok(n) = val.parse::<u32>() { set_hand_climb(n); loaded += 1; },
             "hand_swim" => if let Ok(n) = val.parse::<u32>() { set_hand_swim(n); loaded += 1; },
+            "hand_chute" => if let Ok(n) = val.parse::<u32>() { set_hand_chute(n); loaded += 1; },
             "hand_gestures" => if let Ok(n) = val.parse::<u32>() { set_hand_gestures(n); loaded += 1; },
             "wheel_laser" => if let Ok(n) = val.parse::<u32>() { set_wheel_laser(n); loaded += 1; },
             "vehicle_forward" => if let Ok(n) = val.parse::<u32>() { set_vehicle_forward(n); loaded += 1; },
@@ -4459,6 +4473,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             last_actions = Some(cs.active);
         }
         *VR_CONTROLLER.lock().unwrap_or_else(|e| e.into_inner()) = cs;
+        rush::note(frame.predicted_display_time, [(cs.left_pos_valid, cs.left_pos), (cs.right_pos_valid, cs.right_pos)].map(|(seen, p)| (cs.active && seen).then_some([p.x, p.y, p.z])));
         if pose_export::enabled() {
             let hands = xr.locate_hands(frame.predicted_display_time);
             let mut flags = 0;
@@ -4496,7 +4511,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let unarmed = attachment_axis().is_none() && hand_fists() == 0;
             let swing_armed = [
                 base_armed && unarmed && cs.left_trigger >= 0.45,
-                base_armed && (unarmed || melee_in_hand()) && cs.right_trigger >= 0.45,
+                base_armed && (unarmed || (melee_in_hand() && hand_blades() == 0)) && cs.right_trigger >= 0.45,
             ];
             let hands = [
                 cs.left_pos_valid.then_some([cs.left_pos.x, cs.left_pos.y, cs.left_pos.z]),

@@ -30,6 +30,8 @@ mod door;
 pub mod people;
 #[path = "limp.rs"]
 mod limp;
+#[path = "hurl.rs"]
+mod hurl;
 #[path = "strike.rs"]
 pub mod strike;
 #[path = "bump.rs"]
@@ -38,6 +40,8 @@ pub mod bump;
 pub mod climb;
 #[path = "swim.rs"]
 pub mod swim;
+#[path = "chute.rs"]
+pub mod chute;
 #[path = "gesture.rs"]
 pub mod gesture;
 #[path = "poke.rs"]
@@ -3349,9 +3353,10 @@ const PISTOL_SEAT: Sit = ([-0.5706, 0.1223, 0.1012, 0.8058], [0.104, 0.031, -0.0
 const PISTOL_GRIP: V = [-0.021, 0.0, -0.008];
 /// The binoculars', the knife's and the pistol's, measured in the title's animation: right from
 /// the first frame.
+const KNIFE: u32 = 0x88c7_3a0d;
 const KNOWN_SEATS: [(u32, Sit); 3] = [
     (0xfd95_dbd2, ([-0.2594, 0.3651, -0.6663, 0.5962], [0.112, 0.001, -0.087])),
-    (0x88c7_3a0d, ([0.7694, -0.0420, -0.1886, 0.6089], [0.074, 0.025, -0.040])),
+    (KNIFE, ([0.7694, -0.0420, -0.1886, 0.6089], [0.074, 0.025, -0.040])),
     (0xf37f_61d7, PISTOL_SEAT),
 ];
 /// Other seats, seen while the thing was held still.
@@ -3377,8 +3382,11 @@ fn tools_seated() -> bool {
 }
 
 fn seat(model: u32, now: Instant) -> Option<Sit> {
-    if let Some(known) = KNOWN_SEATS.iter().find(|s| s.0 == model) {
-        return Some(known.1);
+    if let Some(&(_, (turn, at))) = KNOWN_SEATS.iter().find(|s| s.0 == model) {
+        // Half round in the fist, about the way its edge looks: the blade goes along the model's
+        // own up, and its origin is in the middle of the handle.
+        let round = model == KNIFE && vr::knife_grip() == 1;
+        return Some((if round { qmul(turn, [1.0, 0.0, 0.0, 0.0]) } else { turn }, at));
     }
     let seats = SEATS.lock().unwrap_or_else(|e| e.into_inner());
     let s = seats.iter().find(|s| s.model == model)?;
@@ -4075,7 +4083,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
             }
         }
     }
-    if let Some(new) = grab::placed(entity, player, &wrists, &frame, rows) {
+    if let Some(new) = hurl::shown(entity, rows).or_else(|| grab::placed(entity, player, &wrists, &frame, rows)) {
         // SAFETY: the title's own output matrix, checked for null above.
         unsafe {
             out.write_unaligned(new);
@@ -4352,6 +4360,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 out.write_unaligned(shown);
             }
             if side == 1 && own >= 0 && !part {
+                hurl::drawn(entity, &shown);
                 // Use the same view-space axis as the original model marker.
                 if let (Some(axes), Some(axis)) = (basis(frame.view), unit(xyz(new[0]))) {
                     let gun = gunplay::is_gun(handle);

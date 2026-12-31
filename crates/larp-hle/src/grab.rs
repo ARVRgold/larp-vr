@@ -142,7 +142,10 @@ struct Store {
     fists: strike::Fists,
     climb: climb::Climb,
     swim: swim::Swim,
+    /// When the title was last asked about a parachute.
+    chute: Option<Instant>,
     food: food::Food,
+    throw: hurl::Throw,
     ticked: Option<Instant>,
 }
 impl Store {
@@ -168,7 +171,9 @@ impl Store {
             fists: strike::Fists::NONE,
             climb: climb::Climb::NONE,
             swim: swim::Swim::NONE,
+            chute: None,
             food: food::Food::NONE,
+            throw: hurl::Throw::NONE,
             ticked: None,
         }
     }
@@ -457,7 +462,10 @@ pub(super) fn wake(base: usize, t: Thing, name: u64) -> bool {
 
 /// A thing's model: its name's hash and the corners of its box.
 fn model(t: Thing) -> Option<(u64, V, V)> {
-    let info = read::<usize>(t.at + 0x20).filter(|&p| p >= 65536)?;
+    model_of(t.at)
+}
+pub(super) fn model_of(entity: usize) -> Option<(u64, V, V)> {
+    let info = read::<usize>(entity + 0x20).filter(|&p| p >= 65536)?;
     let b = model_bounds(info)?;
     let (middle, least) = ([b[0], b[1], b[2]], [b[4], b[5], b[6]]);
     Some((read::<u64>(info + 0x60)?, least, sub(scale(middle, 2.0), least)))
@@ -529,7 +537,20 @@ fn speed(swing: &VecDeque<(Instant, V)>) -> V {
 }
 
 /// How a thing let go of flies: as fast as the hand was at its fastest within the last moment.
-fn flight(swing: &VecDeque<(Instant, V)>, now: Instant) -> V {
+/// `rush`: how fast that was by the headset's own samples.
+fn flight(swing: &VecDeque<(Instant, V)>, now: Instant, rush: Option<f32>) -> V {
+    let best = rushed(fastest(swing, now), rush);
+    let s = length(best);
+    if s < SWING { [0.0; 3] } else { scale(best, (s * GAIN).min(MOST) / s) }
+}
+/// That way, but as fast as the headset itself saw the hand. The title's thread sees it seldom.
+pub(super) fn rushed(way: V, rush: Option<f32>) -> V {
+    match (unit(way), rush) {
+        (Some(way), Some(speed)) => scale(way, speed),
+        _ => way,
+    }
+}
+pub(super) fn fastest(swing: &VecDeque<(Instant, V)>, now: Instant) -> V {
     let recent: Vec<_> = swing.iter().filter(|s| now.saturating_duration_since(s.0) < Duration::from_millis(220)).collect();
     let mut best = [0.0; 3];
     for (i, a) in recent.iter().enumerate() {
@@ -540,8 +561,7 @@ fn flight(swing: &VecDeque<(Instant, V)>, now: Instant) -> V {
             best = v;
         }
     }
-    let s = length(best);
-    if s < SWING { [0.0; 3] } else { scale(best, (s * GAIN).min(MOST) / s) }
+    best
 }
 
 /// The angles (pitch, roll, yaw; radians) the title's commands take for a turn, in order 2.
@@ -643,6 +663,18 @@ fn drop_it(base: usize, side: usize, t: Thing) {
     unsafe { run(base, DETACH, Args::default().entity(handle(base, t.at)).yes(true).yes(true), 0) };
 }
 
+/// Whether the title has it hanging on something.
+pub(super) fn hangs(base: usize, entity: usize) -> bool {
+    // SAFETY: takes a live entity and gives a yes or no.
+    unsafe { run(base, ATTACHED, Args::default().entity(handle(base, entity)), 1) as u32 != 0 }
+}
+/// Puts something that is free there, with this velocity.
+pub(super) fn fling(base: usize, entity: usize, at: V, v: V) -> bool {
+    // SAFETY: the command's own arguments and a live object.
+    unsafe { run(base, PLACE, Args::default().entity(handle(base, entity)).vector(at).yes(false).yes(false).yes(false).slot(0), 0) };
+    set_velocity(base, entity, v)
+}
+
 /// Lets go of it where it is seen, with this velocity.
 fn let_go(base: usize, side: usize, t: Thing, v: V) {
     let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner())[side].take().filter(|s| s.0.elapsed() < Duration::from_millis(300));
@@ -671,7 +703,7 @@ fn let_go(base: usize, side: usize, t: Thing, v: V) {
 pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let base = BASE.load(Acquire);
     let (things, doors) = (vr::hand_grab() != 0, vr::hand_doors() != 0);
-    let on = things || doors || vr::hand_people() != 0 || vr::hand_climb() != 0 || vr::hand_swim() != 0 || vr::hand_food() != 0 || strike::on();
+    let on = things || doors || vr::hand_people() != 0 || vr::hand_climb() != 0 || vr::hand_swim() != 0 || vr::hand_chute() != 0 || vr::hand_food() != 0 || vr::hand_throws() != 0 || strike::on() || strike::swings();
     if base == 0 || (!on && !holds(0) && !holds(1)) || !known(base) {
         return;
     }
@@ -701,6 +733,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     for (k, _) in swim::tick(&mut s.swim, base, player, now).into_iter().enumerate().filter(|(_, begun)| *begun) {
         vr::pulse(k, 0.25, 60);
     }
+    chute::tick(&mut s.chute, base, player, now);
     let frame = (*ACTOR.lock().unwrap_or_else(|e| e.into_inner())).filter(|f| on && f.player == player && f.when.elapsed() < FRESH && !vr::in_vehicle());
     let asked = since(&ASKED) < FRESH;
     let free: [bool; 2] = std::array::from_fn(|k| asked && FREE[k].load(Acquire));
@@ -710,6 +743,9 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let palms = std::array::from_fn(|k| frame.and_then(|f| f.targets[k].and_then(|t| Pose::new(f.body, t.wrist, t.rotation))).map(|p| p.palm(k)));
     let palms: [Option<V>; 2] = palms;
     s.food.tick(base, player, palms, frame.map(|f| f.view), now);
+    if s.throw.tick(base, player, frame.zip(palms[1]).map(|(f, p)| (f.when, p)), now) {
+        vr::pulse(1, 0.4, 40);
+    }
     let mut presses = [false; 2];
     for k in 0..2 {
         if poses[k].is_some() {
@@ -736,7 +772,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
             }
             Hand::Held(t) if closed[k] && there => Hand::Held(t),
             Hand::Held(t) => {
-                let v = if there { flight(&s.swing[k], now) } else { [0.0; 3] };
+                let v = if there { flight(&s.swing[k], now, vr::hand_rush(k)) } else { [0.0; 3] };
                 let_go(base, k, t, v);
                 vr::pulse(k, 0.25, 30);
                 Hand::Empty
@@ -792,7 +828,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         palm: poses[k].map(|p| p.palm(k)).or_else(|| s.seen[k].filter(|at| now.saturating_duration_since(*at) < LOST).and(s.swing[k].back()).map(|b| b.1))
             .filter(|_| matches!(s.hand[k], Hand::Empty) && s.near[k].is_none()),
         speed: speed(&s.swing[k]),
-        flung: flight(&s.swing[k], now),
+        flung: flight(&s.swing[k], now, vr::hand_rush(k)),
         closed: closed[k],
         pressed: presses[k],
     });
@@ -800,7 +836,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let felt = s.people.step(base, player, feet, hands, now);
     let hits = if let Some((feet, frame)) = feet.zip(frame) {
         let hand = |k: usize| palms[k].filter(|_| matches!(s.hand[k], Hand::Empty) && !s.people.holds_on(k) && !s.door_hands.holds(k));
-        s.fists.step(base, player, feet, [hand(0), hand(1)], &frame.view, s.people.around(), now)
+        s.fists.step(base, player, feet, [hand(0), hand(1)], strike::edge(&frame), &frame.view, s.people.around(), now)
     } else {
         s.fists.rest(base, player, now);
         [None; 2]
@@ -940,7 +976,7 @@ fn is_pickup(base: usize, id: u32) -> bool {
 fn loose(base: usize, t: Thing) -> bool {
     let Some(id) = read::<u32>(t.at + 0x9c) else { return false };
     // SAFETY: takes the entity and gives a yes or no.
-    let hangs = || unsafe { run(base, ATTACHED, Args::default().entity(handle(base, t.at)), 1) as u32 != 0 };
+    let hangs = || hangs(base, t.at);
     let small = || vr::hand_goods() != 0 && physics(base, t.at) != 0 && model(t).is_some_and(|m| goods(m.1, m.2));
     !is_pickup(base, id) && !hangs() && (!frozen(base, t) || small())
 }
@@ -1038,12 +1074,14 @@ mod tests {
         let t0 = Instant::now();
         let path = |v: f32| (0..30).map(|i| (t0 + Duration::from_millis(i * 11), [0.0, v * i as f32 * 0.011, 1.0])).collect::<VecDeque<_>>();
         let now = t0 + Duration::from_millis(330);
-        assert_eq!(flight(&path(0.3), now), [0.0; 3]);
-        assert!((flight(&path(4.0), now)[1] - 6.0).abs() < 0.1);
-        assert!(length(flight(&path(14.9), now)) <= MOST + 1e-3);
+        assert_eq!(flight(&path(0.3), now, None), [0.0; 3]);
+        // As fast as the headset saw it, and the way the title saw it.
+        assert!((flight(&path(4.0), now, Some(6.0))[1] - 9.0).abs() < 0.1);
+        assert!((flight(&path(4.0), now, None)[1] - 6.0).abs() < 0.1);
+        assert!(length(flight(&path(14.9), now, None)) <= MOST + 1e-3);
         // Lost and found again, or long ago: no throw.
-        assert_eq!(flight(&path(60.0), now), [0.0; 3]);
-        assert_eq!(flight(&path(4.0), now + Duration::from_secs(1)), [0.0; 3]);
+        assert_eq!(flight(&path(60.0), now, None), [0.0; 3]);
+        assert_eq!(flight(&path(4.0), now + Duration::from_secs(1), None), [0.0; 3]);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use larp_gpu::overlay::{self, Band, Panel, Row, Tone, pad};
 use larp_gpu::vr;
 
+use crate::arm_ik::chute::{self, Air, Lines};
 use super::start::{BUTTON_LAYOUT, Big, Item, Line};
 use super::{ControlRow, LEARN_PAGE, State, VrRow, close, row, rule, span, wrap};
 
@@ -170,7 +171,8 @@ fn keys() -> Vec<(&'static str, Vec<Key>)> {
     });
     weapons.extend([
         two_hands(),
-        key("Hold right trigger and swing", "Hit with your hand", pad::RIGHT_TRIGGER, "With empty hands or a knife: hold the trigger and swing your hand."),
+        swings(),
+        throws(),
         key("Y while you aim", "Last weapon", pad::Y | pad::LEFT_TRIGGER, "Changes to the weapon you had before."),
     ]);
     vec![
@@ -290,7 +292,8 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
             key("X", "Reload", pad::X, "Reloads the weapon in your hand.")
         },
         two_hands(),
-        key("Hold right trigger and swing", "Hit with your hand", pad::RIGHT_TRIGGER, "With empty hands or a knife: hold the trigger and swing your hand."),
+        swings(),
+        throws(),
         key("Y while you aim", "Last weapon", pad::Y | pad::LEFT_TRIGGER, "Changes to the weapon you had before."),
     ]);
     if vr::rifle_scope() != 0 {
@@ -368,7 +371,13 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
             key("Right stick left, right", "Turn the nose", pad::RIGHT_STICK, "As the pedals do. In a helicopter that is how you turn on the spot. A plane turns by rolling to a side and pulling back. In third person the stick turns the camera instead: X and B turn the nose there."),
         ]);
     }
-    air.push(key("Hold Y", "Get out", pad::Y, "Half a second. A tap does nothing, so you do not jump out by mistake."));
+    air.push(key("Hold Y", "Get out", pad::Y, "Half a second. A tap does nothing, so you do not jump out by mistake. High up you then have a parachute."));
+    if vr::hand_chute() != 0 {
+        air.extend([
+            key("Falling: grip, pull down", "Open the parachute", BOTH, "Close either grip and pull your hand down, as if you pulled the handle at your chest. A opens it as well."),
+            key("Grips above you, pull down", "Steer the parachute", BOTH, "Each closed hand holds a steering line. Pull the left one down to turn left and the right one to turn right. Pull both to brake just before you land. The left stick forward dives. Hold Y to cut it loose."),
+        ]);
+    }
     if !no_dpad() {
         let (dpad, lit) = dpad();
         air.push(key(dpad, "D-pad", lit, "In an aircraft the D-pad is on the button chosen under D-Pad Modifier."));
@@ -421,6 +430,23 @@ fn scope(how: u32) -> [Key; 2] {
     ]
 }
 
+/// Hits with what is in the right hand.
+fn swings() -> Key {
+    key("Hold right trigger and swing", "Hit with your hand", pad::RIGHT_TRIGGER, if vr::hand_blades() != 0 {
+        "With empty hands: hold the trigger and swing your hand. A knife cuts where it touches, without the trigger."
+    } else {
+        "With empty hands or a knife: hold the trigger and swing your hand."
+    })
+}
+
+fn throws() -> Key {
+    key("Right trigger with a grenade", "Throw", pad::RIGHT_TRIGGER, if vr::hand_throws() != 0 {
+        "A grenade or a bottle: hold the trigger, swing your arm and let go of the trigger. It flies the way you swing. Do not hold a grenade for long."
+    } else {
+        "A grenade or a bottle: hold the trigger and let go. It flies to where you look. Do not hold a grenade for long."
+    })
+}
+
 fn two_hands() -> Key {
     if vr::two_hand_grab() == 0 {
         key("Left trigger at the weapon", "Hold with both hands", pad::LEFT_TRIGGER, "Bring the left hand to the front of the weapon and hold its trigger. That steadies the aim.")
@@ -464,6 +490,12 @@ pub(super) fn lines(s: &State) -> Vec<Line> {
         ]
     };
     let mut lines = vec![Line::Big(vec![Big { item: Item::Practice, name, about }, second]), Line::Big(own)];
+    if s.menu.lesson.practice.is_none() {
+        lines.push(Line::Big(vec![
+            Big { item: Item::Course(Course::Weapons), name: "Practise weapons", about: ["The wheel, aiming, reloading by hand", "and the places on your body."] },
+            Big { item: Item::Course(Course::Flying), name: "Practise flying", about: ["Planes and helicopters, the jump", "and the parachute."] },
+        ]));
+    }
     if vr::one_job_per_hand() {
         lines.push(Line::One(Item::Control(ControlRow::PromptStyle)));
     }
@@ -480,6 +512,7 @@ pub(super) fn lines(s: &State) -> Vec<Line> {
 pub(super) fn view(s: &State, item: Item) -> (&'static str, String, String) {
     match item {
         Item::Key(i) => all_keys().into_iter().nth(i).map_or(("", String::new(), String::new()), |k| (k.on, k.does.to_owned(), k.about.to_owned())),
+        Item::Course(_) => ("", String::new(), "The menu closes and a small board shows both controllers with the button to press. Do what it says, and it goes on by itself. Both grips + B leaves a step out.".into()),
         Item::Practice => ("", s.menu.lesson.practice.as_ref().map_or(String::new(), Practice::place), "The menu closes and a small board shows both controllers with the button to press. Do what it says, and it goes on by itself. Both grips + B leaves a step out.".into()),
         Item::Learn => ("", String::new(), "Opens the page with every button. Start there if you are new to this mod.".into()),
         Item::Tools => ("", String::new(), "Goes down to them: weapons and vehicles at once, ammunition that does not run out, no danger and no police.".into()),
@@ -502,8 +535,9 @@ pub(super) fn press(s: &mut State, item: Item) {
             s.menu.lesson.practice = None;
             s.menu.note = Some("Practice stopped.".to_owned());
         }
-        Item::Practice => {
-            s.menu.lesson.practice = Some(Practice::new());
+        Item::Practice | Item::Course(_) => {
+            let course = if let Item::Course(course) = item { course } else { Course::All };
+            s.menu.lesson.practice = Some(Practice::new(course));
             s.menu.lesson.first = false;
             close(s);
         }
@@ -538,6 +572,10 @@ struct Now {
     gun: bool,
     /// Both fists are up before the face.
     guards: bool,
+    /// In the pilot's seat, how the player comes down, and the parachute's lines.
+    air: bool,
+    falls: Air,
+    lines: Lines,
 }
 
 impl Now {
@@ -556,6 +594,9 @@ impl Now {
             steers: crate::arm_ik::atwheel::holds(),
             gun: crate::arm_ik::weapon_out_in_vehicle(),
             guards: crate::arm_ik::strike::guards(),
+            air: play && crate::vehicle::seat() == crate::vehicle::Seat::AircraftPilot,
+            falls: if play { chute::air() } else { Air::No },
+            lines: chute::pulled(),
         }
     }
 
@@ -611,7 +652,126 @@ fn after(first: (fn(&Now) -> bool, &'static str), mut step: Step) -> Step {
     step
 }
 
-fn steps() -> Vec<Step> {
+/// What can be practised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Course {
+    /// On foot, the phone, weapons and driving.
+    All,
+    Weapons,
+    /// The controls, the jump and the parachute.
+    Flying,
+}
+
+fn steps(course: Course) -> Vec<Step> {
+    match course {
+        Course::All => all_steps(),
+        Course::Weapons => {
+            let (how, away) = holster_step();
+            let mut all = weapon_steps();
+            all.push(after(ARMED, step(how.0, away, how.1, 300, |n| n.foot && !n.armed)));
+            all.push(after(FOOT, step(how.0, "The same again takes it out.", how.1, 300, |n| n.armed)));
+            all
+        }
+        Course::Flying => flying_steps(),
+    }
+}
+
+/// How a weapon is put away.
+fn holster_step() -> ((&'static str, u32), &'static str) {
+    let by_hand = vr::one_job_per_hand();
+    if vr::holsters() == 2 {
+        (("Right grip at your body", pad::RIGHT_GRIP | PLACES), "Pistols at the hips, long guns behind the shoulders, the rest at the chest. Squeeze where it buzzes.")
+    } else if vr::holsters() != 0 {
+        (("Right grip at your hip", pad::RIGHT_GRIP | pad::RIGHT_HIP), "Reach to your right hip. When it buzzes, squeeze: the weapon goes there.")
+    } else if by_hand {
+        (("Right grip", pad::RIGHT_GRIP), "A short squeeze puts the weapon away.")
+    } else {
+        (("Left grip", pad::LEFT_GRIP), "A short squeeze puts the weapon away.")
+    }
+}
+
+fn weapon_steps() -> Vec<Step> {
+    let by_hand = vr::one_job_per_hand();
+    let (wheel, wheel_lit) = if by_hand { ("Hold right grip + right stick", pad::RIGHT_GRIP) } else { ("Hold left grip + right stick", pad::LEFT_GRIP) };
+    let mut all = vec![
+        after(FOOT, if vr::wheel_laser() != 0 {
+            step(if by_hand { "Hold right grip and point" } else { "Hold left grip and point" }, "The weapon wheel: point your right hand at a weapon and let go of the grip. The right stick works too.", wheel_lit, 0,
+                |n| n.wheel && (n.stick() || vr::wheel_pointed().is_some()))
+        } else {
+            step(wheel, "The weapon wheel: push the stick to a weapon and let go of the grip.", wheel_lit | pad::RIGHT_STICK, 0, |n| n.wheel && n.stick())
+        }),
+        after(ARMED, step("Hold left trigger", "Aims: point your right hand at something.", pad::LEFT_TRIGGER, 900, |n| n.armed && n.pad.left_trigger > 0.6)),
+        after(ARMED, step("Right trigger", "Shoots. Point at the ground: people call the police.", pad::RIGHT_TRIGGER, 0, |n| n.armed && n.pad.right_trigger > 0.6)),
+    ];
+    if vr::manual_reload() != 0 {
+        const DROPS: &str = "Drops the magazine of the gun in your hand.";
+        all.extend([
+            after(ARMED, if by_hand {
+                step("B", DROPS, pad::B, 0, |n| n.pad.b && !n.both())
+            } else {
+                step("Right stick click", DROPS, pad::RIGHT_CLICK, 0, |n| n.pad.right_stick_click)
+            }),
+            // Held first, and then let go.
+            if by_hand && vr::manual_reload() == 3 {
+                after((Now::takes, "Left hand under the gun, then hold its grip"),
+                    step("Left grip under the gun", "Takes a new magazine. Lift it and it goes in, then let go of the grip.", pad::LEFT_GRIP, 0, |n| !n.takes()))
+            } else if by_hand {
+                after((Now::takes, "Left hand down to your belt, then hold its grip"),
+                    step("Left grip at your belt", "Takes a new magazine. Bring it to the gun from below, then let go of the grip.", pad::LEFT_GRIP | pad::BELT, 0, |n| !n.takes()))
+            } else {
+                after((Now::takes, "Left hand to your belt, then hold the left trigger"),
+                    step("Left trigger at your belt", "Takes a new magazine. Push it into the gun from below, then let go of the trigger.", pad::LEFT_TRIGGER | pad::BELT, 0, |n| !n.takes()))
+            },
+            if by_hand {
+                after(ARMED, step("Left grip at the slide", "Only when the gun was empty: hold it on top of the gun, pull back and let go.", pad::LEFT_GRIP, 0, Now::takes))
+            } else {
+                after(ARMED, step("Left trigger at the slide", "Only when the gun was empty: hold it on top of the gun, pull back and let go.", pad::LEFT_TRIGGER, 0, Now::takes))
+            },
+        ]);
+    } else {
+        all.push(after(ARMED, step("X", "Reloads.", pad::X, 0, |n| n.armed && n.pad.x && !n.both())));
+    }
+    all
+}
+
+const PILOT: (fn(&Now) -> bool, &str) = (|n| n.air, "Get into an aircraft: menu, Test Tools, Helicopters");
+const JUMPED: (fn(&Now) -> bool, &str) = (|n| n.falls != Air::No, "Jump out of an aircraft first, high up: hold Y");
+const HANGS: (fn(&Now) -> bool, &str) = (|n| n.falls == Air::Hangs, "Open the parachute first");
+
+fn flying_steps() -> Vec<Step> {
+    let mut all = if vr::hand_flying() != 0 && vr::one_job_per_hand() {
+        vec![
+            after(PILOT, step("Hold left grip, move your hand", "The power. Helicopter: up climbs, down sinks. Plane: forward is faster, back is slower.", pad::LEFT_GRIP, 2500, |n| n.air && n.pad.left_grip)),
+            after(PILOT, step("Hold right grip, tilt your hand", "The stick. Where you close the grip is the middle. Forward dives, back climbs.", pad::RIGHT_GRIP, 2500, |n| n.air && n.pad.right_grip)),
+            after(PILOT, step("Right stick left, right", "Turns the nose, as the pedals do.", pad::RIGHT_STICK, 700, |n| n.air && n.pad.right_x.abs() > 0.5)),
+            after(PILOT, step("Both grips", "Both hands on the controls. Fly on like that for a while.", BOTH, 6000, |n| n.air && n.both())),
+        ]
+    } else {
+        vec![
+            after(PILOT, step("Right trigger", "More power. The left one is for less.", pad::RIGHT_TRIGGER | pad::LEFT_TRIGGER, 2500, |n| n.air && n.pad.right_trigger > 0.3)),
+            after(PILOT, step("Left stick", "Forward dives, back climbs, to a side rolls.", pad::LEFT_STICK, 2500, |n| n.air && n.walks())),
+            after(PILOT, step("X or B", "Turn the nose, as the pedals do.", pad::X | pad::B, 500, |n| n.air && (n.pad.x || n.pad.b))),
+        ]
+    };
+    all.push(after(PILOT, step("Hold Y", "High up, hold it for half a second: you jump. Test Tools, Places takes your aircraft 1,000 m up.", pad::Y, 0, |n| n.falls != Air::No)));
+    let by_hand = vr::hand_chute() != 0 && vr::one_job_per_hand();
+    all.extend(if by_hand {
+        vec![
+            after(JUMPED, step("Close a grip, pull down", "Opens the parachute. Soon: you fall 200 m in four seconds.", BOTH, 0, |n| n.falls == Air::Hangs)),
+            after(HANGS, step("Grips above you, pull one down", "Each hand holds a steering line. The left one turns you left, the right one right.", BOTH, 900, |n| n.lines.turns[0].max(n.lines.turns[1]) > 0.3)),
+            after(HANGS, step("Pull both down", "Brakes. Do it just above the ground and you land softly.", BOTH, 500, |n| n.lines.brakes > 0.4)),
+        ]
+    } else {
+        vec![
+            after(JUMPED, step("A", "Opens the parachute. Soon: you fall 200 m in four seconds.", pad::A, 0, |n| n.falls == Air::Hangs)),
+            after(HANGS, step("Left and right trigger", "The steering lines: they turn you left and right.", pad::LEFT_TRIGGER | pad::RIGHT_TRIGGER, 900, |n| n.pad.left_trigger.max(n.pad.right_trigger) > 0.3)),
+        ]
+    });
+    all.push(step("Come down", "Look for sand, grass or a wide road, and brake just before you touch it.", if by_hand { BOTH } else { pad::LEFT_STICK }, 1500, |n| n.foot && n.falls == Air::No));
+    all
+}
+
+fn all_steps() -> Vec<Step> {
     let by_hand = vr::one_job_per_hand();
     let mut all = vec![
         after(FOOT, step("Left stick", "Push it to walk.", pad::LEFT_STICK, 900, |n| n.walks())),
@@ -662,54 +822,8 @@ fn steps() -> Vec<Step> {
         let (how, lit) = dpad();
         all.push(after(FOOT, step(how, "The D-pad. Down shows your task and the small map, right is for your partner.", lit, 0, Now::dpad)));
     }
-    let (wheel, wheel_lit) = if by_hand { ("Hold right grip + right stick", pad::RIGHT_GRIP) } else { ("Hold left grip + right stick", pad::LEFT_GRIP) };
-    all.extend([
-        after(FOOT, if vr::wheel_laser() != 0 {
-            step(if by_hand { "Hold right grip and point" } else { "Hold left grip and point" }, "The weapon wheel: point your right hand at a weapon and let go of the grip. The right stick works too.", wheel_lit, 0,
-                |n| n.wheel && (n.stick() || vr::wheel_pointed().is_some()))
-        } else {
-            step(wheel, "The weapon wheel: push the stick to a weapon and let go of the grip.", wheel_lit | pad::RIGHT_STICK, 0, |n| n.wheel && n.stick())
-        }),
-        after(ARMED, step("Hold left trigger", "Aims: point your right hand at something.", pad::LEFT_TRIGGER, 900, |n| n.armed && n.pad.left_trigger > 0.6)),
-        after(ARMED, step("Right trigger", "Shoots. Point at the ground: people call the police.", pad::RIGHT_TRIGGER, 0, |n| n.armed && n.pad.right_trigger > 0.6)),
-    ]);
-    if vr::manual_reload() != 0 {
-        const DROPS: &str = "Drops the magazine of the gun in your hand.";
-        all.extend([
-            after(ARMED, if by_hand {
-                step("B", DROPS, pad::B, 0, |n| n.pad.b && !n.both())
-            } else {
-                step("Right stick click", DROPS, pad::RIGHT_CLICK, 0, |n| n.pad.right_stick_click)
-            }),
-            // Held first, and then let go.
-            if by_hand && vr::manual_reload() == 3 {
-                after((Now::takes, "Left hand under the gun, then hold its grip"),
-                    step("Left grip under the gun", "Takes a new magazine. Lift it and it goes in, then let go of the grip.", pad::LEFT_GRIP, 0, |n| !n.takes()))
-            } else if by_hand {
-                after((Now::takes, "Left hand down to your belt, then hold its grip"),
-                    step("Left grip at your belt", "Takes a new magazine. Bring it to the gun from below, then let go of the grip.", pad::LEFT_GRIP | pad::BELT, 0, |n| !n.takes()))
-            } else {
-                after((Now::takes, "Left hand to your belt, then hold the left trigger"),
-                    step("Left trigger at your belt", "Takes a new magazine. Push it into the gun from below, then let go of the trigger.", pad::LEFT_TRIGGER | pad::BELT, 0, |n| !n.takes()))
-            },
-            if by_hand {
-                after(ARMED, step("Left grip at the slide", "Only when the gun was empty: hold it on top of the gun, pull back and let go.", pad::LEFT_GRIP, 0, Now::takes))
-            } else {
-                after(ARMED, step("Left trigger at the slide", "Only when the gun was empty: hold it on top of the gun, pull back and let go.", pad::LEFT_TRIGGER, 0, Now::takes))
-            },
-        ]);
-    } else {
-        all.push(after(ARMED, step("X", "Reloads.", pad::X, 0, |n| n.armed && n.pad.x && !n.both())));
-    }
-    let (how, away) = if vr::holsters() == 2 {
-        (("Right grip at your body", pad::RIGHT_GRIP | PLACES), "Pistols at the hips, long guns behind the shoulders, the rest at the chest. Squeeze where it buzzes.")
-    } else if vr::holsters() != 0 {
-        (("Right grip at your hip", pad::RIGHT_GRIP | pad::RIGHT_HIP), "Reach to your right hip. When it buzzes, squeeze: the weapon goes there.")
-    } else if by_hand {
-        (("Right grip", pad::RIGHT_GRIP), "A short squeeze puts the weapon away.")
-    } else {
-        (("Left grip", pad::LEFT_GRIP), "A short squeeze puts the weapon away.")
-    };
+    all.extend(weapon_steps());
+    let (how, away) = holster_step();
     all.push(after(ARMED, step(how.0, away, how.1, 300, |n| n.foot && !n.armed)));
     if by_hand && vr::hand_grab() != 0 {
         all.push(after(EMPTY, step("Either grip at a loose thing", "A cone, a bottle, a box: squeeze where it buzzes. Swing and let go to throw it.", BOTH, 0, |n| n.holds)));
@@ -754,6 +868,7 @@ fn steps() -> Vec<Step> {
 const PRAISE: Duration = Duration::from_millis(1100);
 
 pub(super) struct Practice {
+    course: Course,
     /// The button layout the steps are for.
     layout: u32,
     steps: Vec<Step>,
@@ -769,8 +884,8 @@ pub(super) struct Practice {
 }
 
 impl Practice {
-    fn new() -> Self {
-        Self { layout: vr::button_layout(), steps: steps(), at: 0, ready: false, since: None, done: None, skips: false }
+    fn new(course: Course) -> Self {
+        Self { course, layout: vr::button_layout(), steps: steps(course), at: 0, ready: false, since: None, done: None, skips: false }
     }
 
     fn place(&self) -> String {
@@ -905,7 +1020,7 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
     let mut panel = None;
     if let Some(practice) = &mut lesson.practice {
         if practice.layout != vr::button_layout() {
-            *practice = Practice::new();
+            *practice = Practice::new(practice.course);
         }
         if !practice.poll(n, now) {
             lesson.practice = None;
@@ -1034,14 +1149,14 @@ mod tests {
                 assert!(key.on.len() < usize::from(DOES_AT - 2), "{}", key.on);
                 assert!(wrap(key.about, overlay::menu_text_columns(COLUMNS - 2)).len() <= ABOUT_ROWS, "{}", key.about);
             }
-            for step in steps() {
+            for step in [Course::All, Course::Weapons, Course::Flying].into_iter().flat_map(steps) {
                 assert!(step.lit != 0 && wrap(step.does, 52).len() <= 2, "{}", step.does);
                 assert!(step.first.is_none_or(|first| first.1.len() <= 52));
             }
         });
         vr::set_button_layout(1);
         vr::set_manual_reload(1);
-        let mut practice = Practice::new();
+        let mut practice = Practice::new(Course::All);
         start::tests::draw_panel(&practice.panel(None), "practice");
         practice.at = 5;
         start::tests::draw_panel(&practice.panel(practice.blocked(&Now::default())), "practice-first");
@@ -1049,12 +1164,61 @@ mod tests {
         start::tests::draw_panel(&practice.panel(None), "practice-done");
         for (on, name) in [("at your body", "practice-places"), ("at your belt", "practice-belt")] {
             vr::set_holsters(2);
-            let mut practice = Practice::new();
+            let mut practice = Practice::new(Course::All);
             practice.at = practice.steps.iter().position(|s| s.on.ends_with(on)).unwrap();
             start::tests::draw_panel(&practice.panel(None), name);
         }
 
         start::tests::draw_panel(&armed_at_the_wheel(), "armed");
+        let mut practice = Practice::new(Course::Flying);
+        practice.at = practice.steps.iter().position(|s| s.on.starts_with("Grips above")).unwrap();
+        start::tests::draw_panel(&practice.panel(None), "practice-lines");
+    }
+
+    #[test]
+    fn the_flying_course_ends_on_the_ground() {
+        if !start::tests::in_headset() {
+            return;
+        }
+        for (flying, chute) in [(1, 1), (0, 0)] {
+            vr::set_button_layout(1);
+            vr::set_hand_flying(flying);
+            vr::set_hand_chute(chute);
+            let mut practice = Practice::new(Course::Flying);
+            let t0 = Instant::now();
+            let clock = std::cell::Cell::new(0);
+            let mut n = Now { play: true, air: true, ..Now::default() };
+            let held = |practice: &mut Practice, n: &Now| {
+                let at = practice.at;
+                for _ in 0..80 {
+                    clock.set(clock.get() + 100);
+                    if !practice.poll(n, t0 + Duration::from_millis(clock.get())) {
+                        return false;
+                    }
+                    if practice.at != at {
+                        return true;
+                    }
+                }
+                panic!("stays at {}: {}", at, practice.steps[at].on);
+            };
+            (n.pad.left_grip, n.pad.right_grip, n.pad.x) = (true, true, true);
+            (n.pad.right_x, n.pad.right_trigger, n.pad.left_y) = (1.0, 1.0, 1.0);
+            while practice.steps[practice.at].on != "Hold Y" {
+                assert!(held(&mut practice, &n));
+            }
+            clock.set(clock.get() + 100);
+            assert!(practice.poll(&n, t0 + Duration::from_millis(clock.get())), "read in the seat");
+            (n.air, n.falls) = (false, Air::Falls);
+            assert!(held(&mut practice, &n) && practice.blocked(&n).is_none());
+            (n.falls, n.lines) = (Air::Hangs, Lines { turns: [0.0, 0.8], brakes: 0.5, opens: false });
+            while practice.steps[practice.at].on != "Come down" {
+                assert!(held(&mut practice, &n));
+            }
+            (n.falls, n.foot) = (Air::No, true);
+            assert!(!held(&mut practice, &n), "that was the last");
+        }
+        vr::set_hand_flying(1);
+        vr::set_hand_chute(1);
     }
 
     #[test]
@@ -1064,7 +1228,7 @@ mod tests {
         }
         let t0 = Instant::now();
         let ms = |ms: u64| t0 + Duration::from_millis(ms);
-        let mut practice = Practice::new();
+        let mut practice = Practice::new(Course::All);
         let mut n = Now { play: true, foot: true, ..Now::default() };
         assert!(practice.poll(&n, ms(0)) && practice.done.is_none());
         // Walking for a moment, not a touch of the stick.
@@ -1115,7 +1279,7 @@ mod tests {
                 _ => "Left grip at your belt",
             }]);
             // No button of one layout in what is told about the other.
-            let steps = steps();
+            let steps = steps(Course::All);
             for on in keys.iter().map(|k| k.on).chain(steps.iter().map(|s| s.on)) {
                 assert!(!on.contains(if by_hand { "Hold left grip + right stick" } else { "Left grip + left stick" }), "{on}");
             }
@@ -1137,7 +1301,7 @@ mod tests {
             return;
         }
         vr::set_manual_reload(1);
-        let mut practice = Practice::new();
+        let mut practice = Practice::new(Course::All);
         practice.at = practice.steps.iter().position(|s| s.on.ends_with("at your belt")).unwrap();
         let t0 = Instant::now();
         let mut n = Now { play: true, foot: true, armed: true, ..Now::default() };
@@ -1158,14 +1322,14 @@ mod tests {
         let mut n = Now { play: true, foot: true, ..Now::default() };
         n.pad.active = true;
         vr::set_button_layout(1);
-        s.menu.lesson.practice = Some(Practice::new());
+        s.menu.lesson.practice = Some(Practice::new(Course::All));
         s.menu.lesson.practice.as_mut().unwrap().at = 9;
         follow(&mut s, &n, Instant::now());
         assert_eq!(s.menu.lesson.practice.as_ref().unwrap().at, 9);
         vr::set_button_layout(0);
         follow(&mut s, &n, Instant::now());
         let practice = s.menu.lesson.practice.as_ref().unwrap();
-        assert_eq!((practice.at, practice.steps.len()), (0, steps().len()));
+        assert_eq!((practice.at, practice.steps.len()), (0, steps(Course::All).len()));
     }
 
     /// Each key of the keyboard has the controllers' button beside it.

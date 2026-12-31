@@ -1282,8 +1282,15 @@ pub(super) fn is_pistol(handle: u32) -> bool {
 
 /// A blade or a club: one of the title's weapons, without a barrel or rounds.
 pub(super) fn is_melee(handle: u32) -> bool {
-    let known = GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash);
-    known.is_some_and(|h| spec(h).is_none()) && ammo(handle).is_none() && !is_gun(handle)
+    melee(handle).is_some()
+}
+/// Which of the title's weapons is in the hand, if it is this one.
+pub(super) fn hash_of(handle: u32) -> Option<u32> {
+    GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash)
+}
+/// Which one it is, if it is a blade or a club.
+pub(super) fn melee(handle: u32) -> Option<u32> {
+    hash_of(handle).filter(|&h| spec(h).is_none() && ammo(handle).is_none() && !is_gun(handle))
 }
 
 // ---- Recoil ----

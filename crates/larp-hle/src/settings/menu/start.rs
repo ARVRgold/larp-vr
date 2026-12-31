@@ -21,6 +21,8 @@ pub(super) enum Item {
     Tools,
     /// Starts or stops the practice.
     Practice,
+    /// The same with a part of it.
+    Course(super::learn::Course),
     /// The practice's next step.
     Skip,
     /// What a button does, by its place in [`learn::KEYS`].
@@ -79,7 +81,7 @@ fn group(row: VrRow) -> usize {
         | HybridFill | HybridReflect | SharedMotion | WaterDepth => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | LeftHandAims | VirtualStock | ManualReload
         | RevolverReload | WeaponRecoil | RifleScope | ScopeUpright | ScopeZoom | ScopeDamping | WeaponDamping | ShotgunPump | RifleBolt | ReloadArrows | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
-        | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | GunThreat | PeopleStagger | HandClimb | HandSwim | HandGestures | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
+        | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | HandBlades | HandThrows | KnifeGrip | GunThreat | PeopleStagger | HandClimb | HandSwim | HandChute | HandGestures | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
         ButtonLayout | HandSteering | HandFlying | PhoneHand | DpadMod | PhoneControls | PhoneSize | PhoneTouch | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives | BikeLean | PlaneLean | VehicleLean => 3,
         HudScale | HudFollow | AimHud3d | MenuScreen | MenuInWorld | CutsceneView | EdgeFade => 4,
@@ -166,7 +168,7 @@ fn home(s: &State, item: Item) -> Option<(usize, usize)> {
             .into_iter()
             .find_map(|p| Some((p, on_page(s, p).iter().position(|&x| x == o)?))),
         Item::Control(c) => Some((CONTROLS_PAGE, control_rows(s).iter().position(|&x| x == c)?)),
-        Item::Learn | Item::Tools | Item::Practice | Item::Skip | Item::Key(_) => None,
+        Item::Learn | Item::Tools | Item::Practice | Item::Course(_) | Item::Skip | Item::Key(_) => None,
     }
 }
 
@@ -284,7 +286,7 @@ fn press(s: &mut State, item: Item, act: u32) {
                 (s.menu.cursor[page], s.menu.top[page]) = (cursor, line.saturating_sub(1).min(last_top(&lines, space(page))));
             }
         }
-        Item::Practice | Item::Skip | Item::Key(_) => learn::press(s, item),
+        Item::Practice | Item::Course(_) | Item::Skip | Item::Key(_) => learn::press(s, item),
         Item::Vr(_) | Item::Opt(_) | Item::Control(_) => {
             let Some((page, row)) = home(s, item) else { return };
             let from = s.menu.page;
@@ -436,7 +438,7 @@ fn view(s: &State, item: Item, selected: bool) -> View {
                 },
             }
         }
-        Item::Learn | Item::Tools | Item::Practice | Item::Skip | Item::Key(_) => {
+        Item::Learn | Item::Tools | Item::Practice | Item::Course(_) | Item::Skip | Item::Key(_) => {
             let (label, value, about) = learn::view(s, item);
             View { label, value, value_at: learn::DOES_AT, when: ("", Tone::Dim), about, effect: (String::new(), Tone::Dim) }
         }
@@ -446,7 +448,7 @@ fn view(s: &State, item: Item, selected: bool) -> View {
 fn icon(item: Item) -> Icon {
     match item {
         Item::Learn => Icon::Controllers,
-        Item::Practice => Icon::Play,
+        Item::Practice | Item::Course(_) => Icon::Play,
         Item::Vr(VrRow::Recenter) | Item::Tools => Icon::Target,
         Item::Vr(VrRow::Resolution) => Icon::Screen,
         Item::Vr(VrRow::StereoMode) => Icon::Glasses,

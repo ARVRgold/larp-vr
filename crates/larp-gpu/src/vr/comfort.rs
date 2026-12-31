@@ -129,6 +129,12 @@ option!(HAND_PEOPLE, hand_people, set_hand_people, 2, 1);
 // Fists hit who they meet, as hard as they are fast, and catch blows before the face. Off, a swing
 // is the title's button for its own punch.
 option!(HAND_FISTS, hand_fists, set_hand_fists, 1, 1);
+// So do blades and clubs in the right hand, where they meet somebody. Off, as above.
+option!(HAND_BLADES, hand_blades, set_hand_blades, 1, 1);
+// What is thrown flies the way the hand swings. Off, to where the player looks.
+option!(HAND_THROWS, hand_throws, set_hand_throws, 1, 1);
+// A knife points 0: down out of the fist, as the title's own animation has it, 1: up and ahead.
+option!(KNIFE_GRIP, knife_grip, set_knife_grip, 1, 1);
 // A gun pointed at somebody is aimed at them, without the left trigger. As above.
 option!(GUN_THREAT, gun_threat, set_gun_threat, 1, 1);
 // Who meets the player faster than at a stroll staggers.
@@ -155,6 +161,8 @@ option!(VEHICLE_LEAN, vehicle_lean, set_vehicle_lean, 3, 3);
 option!(HAND_CLIMB, hand_climb, set_hand_climb, 1, 1);
 // In the water the hands' strokes swim, in either button layout.
 option!(HAND_SWIM, hand_swim, set_hand_swim, 1, 1);
+// A hand that pulls opens the parachute, and both hands steer it by its lines.
+option!(HAND_CHUTE, hand_chute, set_hand_chute, 1, 1);
 // A wave greets people and a raised middle finger taunts them, in either button layout.
 option!(HAND_GESTURES, hand_gestures, set_hand_gestures, 1, 1);
 option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);

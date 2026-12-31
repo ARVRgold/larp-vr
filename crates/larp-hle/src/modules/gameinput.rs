@@ -3118,6 +3118,9 @@ mod host {
         ], now);
         let scope = crate::arm_ik::scope::claim(closed[0] && place == Place::Foot && !phone && !crate::arm_ik::gunplay::left_hand_busy(), trig_dz(vr.left_trigger), vr.left_y);
         let closed = [closed[0] && !scope.grip, closed[1]];
+        // Falling, and under a parachute, the grips are for that alone.
+        let lines = crate::arm_ik::chute::hands(closed, now).filter(|_| place == Place::Foot);
+        let closed = closed.map(|closed| closed && lines.is_none());
         // An aircraft has nothing else for the grips: they are the hands' own controls.
         let (flies, closed) = crate::arm_ik::atwheel::flies(closed, place == Place::Air && larp_gpu::vr::hand_flying() != 0, now);
         let craft = match place {
@@ -3144,11 +3147,13 @@ mod host {
         let mut keys: [bool; 4] = std::array::from_fn(|k| pressed[k] && !taken[k]);
         static LEAVES: Mutex<Option<Instant>> = Mutex::new(None);
         let mut leaves = LEAVES.lock().unwrap_or_else(|e| e.into_inner());
-        if place == Place::Air && keys[3] && leaves.is_none() {
+        // Y also cuts the parachute loose.
+        let high = place == Place::Air || crate::arm_ik::chute::air() == crate::arm_ik::chute::Air::Hangs;
+        if high && keys[3] && leaves.is_none() {
             larp_gpu::vr::pulse(0, 0.5, 60);
         }
-        let leaves = super::flight::leaves(&mut leaves, place == Place::Air && keys[3], now);
-        keys[3] &= place != Place::Air || leaves;
+        let leaves = super::flight::leaves(&mut leaves, high && keys[3], now);
+        keys[3] &= !high || leaves;
         drop(taken);
         // A thing carried past a place on the body stays in the hand. On a ladder both hold on to it.
         let holds = crate::arm_ik::grab::holds(1) || crate::arm_ik::people::holds(1);
@@ -3220,10 +3225,10 @@ mod host {
         });
 
         let fist_mode = larp_gpu::vr::unarmed_fist_mode();
-        let swings = ((fist_mode && !crate::arm_ik::strike::on()) || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
+        let swings = ((fist_mode && !crate::arm_ik::strike::on()) || (larp_gpu::vr::melee_in_hand() && larp_gpu::vr::hand_blades() == 0)) && larp_gpu::vr::swing_melee_active();
         use larp_gpu::vr::{Presses, pressed as by_hand};
         for (on, button) in [
-            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y), (by_hand(Presses::Blocks), A), (place == Place::Wheel && by_hand(Presses::Horn), LEFT_STICK),
+            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y), (by_hand(Presses::Blocks) || lines.is_some_and(|l| l.opens), A), (place == Place::Wheel && by_hand(Presses::Horn), LEFT_STICK),
             (vr.dpad_up, UP), (vr.dpad_down, DOWN), (vr.dpad_left, LEFT), (vr.dpad_right, RIGHT),
             (vr.view, VIEW), (vr.menu || (both && vr.a && !fly_both), MENU),
             (air_pad && vr.left_y > 0.45, UP), (air_pad && vr.left_y < -0.45, DOWN),
@@ -3256,6 +3261,9 @@ mod host {
             let (s, c) = larp_gpu::vr::move_yaw_offset().sin_cos();
             (left_x, left_y) = (-push * s, push * c);
         }
+        if let Some(lines) = lines.filter(|l| l.brakes > 0.0 && left_x == 0.0 && left_y == 0.0) {
+            left_y = -lines.brakes;
+        }
         if let Some(steer) = larp_gpu::vr::hand_steer()
             && place == Place::Wheel
         {
@@ -3286,6 +3294,8 @@ mod host {
             *fists = super::fists::FistGate::new();
             triggers
         };
+        let turns = lines.map_or([0.0; 2], |l| l.turns);
+        let [left_trigger, right_trigger] = [left_trigger.max(turns[0]), right_trigger.max(turns[1])];
         PadState {
             buttons,
             left_trigger: if swings { 0.0 } else { left_trigger },
@@ -3383,7 +3393,7 @@ mod host {
             buttons |= B;
         }
         let fist_mode = larp_gpu::vr::unarmed_fist_mode();
-        let swing_punch = ((fist_mode && !crate::arm_ik::strike::on()) || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
+        let swing_punch = ((fist_mode && !crate::arm_ik::strike::on()) || (larp_gpu::vr::melee_in_hand() && larp_gpu::vr::hand_blades() == 0)) && larp_gpu::vr::swing_melee_active();
         // Releasing the modifier before X must not send an extra X action.
         let consumed = super::menu_x_consumed(vr.x, thumbrest_mod || both_grips,
             MENU_X.load(std::sync::atomic::Ordering::Relaxed));
