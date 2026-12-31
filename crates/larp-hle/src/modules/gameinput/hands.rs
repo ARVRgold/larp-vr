@@ -96,6 +96,8 @@ pub(super) struct Held {
     pub loose: bool,
     /// At the wheel a weapon is known to be out: the triggers are its.
     pub gun: bool,
+    /// The vehicle has a gun of its own and no use for others: the right grip and the trigger fire it.
+    pub own_gun: bool,
     /// How often it has been fired, if that can be told.
     pub shots: Option<u32>,
     /// The left stick is gas and brake, too.
@@ -496,7 +498,7 @@ impl Hands {
         let [brake, pull] = i.triggers;
         let guns = self.whose[1] == Whose::Gun;
         if !grip {
-            if self.shots.take().is_some_and(|s| s.first.is_none() && s.lb.is_none() && now.saturating_duration_since(s.since) < EMPTY + DRAW) {
+            if self.shots.take().is_some_and(|s| !i.own_gun && s.first.is_none() && s.lb.is_none() && now.saturating_duration_since(s.since) < EMPTY + DRAW) {
                 self.lb.0 = Some(now + DRAW);
             }
             return if guns { 0.0 } else { pull };
@@ -533,6 +535,9 @@ impl Hands {
     /// weapon wheel, until the trigger is pulled. With no weapon out that draws one first.
     fn right_grip(&mut self, i: &Held, now: Instant) -> (bool, bool, bool) {
         let Some(shots) = &mut self.shots else { return (false, false, false) };
+        if i.own_gun {
+            return (false, shots.pulled, false);
+        }
         let Some((at, armed)) = shots.first else {
             if pushed(i.right_stick) || i.wheel || now.saturating_duration_since(shots.since) >= if i.armed { AIMED } else { EMPTY } {
                 shots.lb.get_or_insert(now);
@@ -650,7 +655,7 @@ mod tests {
     const REST: Held = Held {
         place: Place::Foot, map: false, phone: false, wheel: false, magazine: false, grips: [false; 2], stick: [0.0; 2],
         left_click: false, right_click: false, phone_right: false, free: true, right_stick: [0.0; 2], keys: [false; 4], armed: true, draws: false, steers: true, busy: false, pickup: false, triggers: [0.0; 2],
-        loose: false, gun: false, shots: None, stick_drives: false,
+        loose: false, gun: false, own_gun: false, shots: None, stick_drives: false,
     };
     /// At the wheel with the hands off it, and the left stick to drive.
     const DRIVING: Held = Held { place: Place::Wheel, steers: false, loose: true, armed: false, stick_drives: true, ..REST };
@@ -686,6 +691,16 @@ mod tests {
         // An aircraft turns with them, stick and all.
         let air = Held { place: Place::Air, stick: [0.0, 1.0], grips: [true, false], ..REST };
         assert_eq!(run(&[(0, air)]).iter().map(|g| (g.buttons, g.stick_taken)).collect::<Vec<_>>(), [(LEFT_SHOULDER, [false; 2])]);
+    }
+
+    #[test]
+    fn the_right_grip_and_the_trigger_fire_a_tanks_gun() {
+        let tank = |grip, pull| Held { own_gun: true, grips: [false, grip], triggers: [0.0, pull], ..DRIVING };
+        let out = run(&[(0, tank(false, 1.0)), (50, tank(true, 1.0)), (900, tank(true, 0.0)), (950, tank(true, 1.0)), (1000, tank(true, 0.0)), (1300, tank(false, 0.0))]);
+        // It neither draws anything nor opens the weapon wheel, and the tank keeps its gas.
+        assert_eq!(out.iter().map(|g| g.buttons).collect::<Vec<_>>(), [0, 0, 0, RIGHT_SHOULDER, 0, 0]);
+        assert_eq!(out.iter().map(|g| g.right_trigger).collect::<Vec<_>>(), [1.0, 1.0, 1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(buttons(&[(0, tank(true, 0.0)), (100, tank(false, 0.0)), (200, tank(false, 0.0))]), [0; 3]);
     }
 
     #[test]

@@ -1621,7 +1621,12 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         bool large = how > 3.0;
         float size = large ? 1.8 : 1.2;
         float eye_conv = eye_half * (abs(how) - (large ? 4.0 : 0.0));
-        float2 dp = abs(float2(t.x, -t.y) - float2(reticle_tx + (e == 0 ? eye_conv : -eye_conv), reticle_ty)) / size;
+        // It is placed for the head: the picture itself may have been drawn looking further down, and
+        // with F_LATE `wr` has the axes of the older head it was drawn for, where the crosshair would
+        // slide along with each turn.
+        float3 look = late ? ray : wr_ui;
+        float2 at = look.xy / max(-look.z, 1e-6);
+        float2 dp = abs(at - float2(reticle_tx + (e == 0 ? eye_conv : -eye_conv), reticle_ty)) / size;
         if (max(dp.x, dp.y) < 0.024)
         {
             float px = (left_t + right_t) / ((float)eye_w * size);

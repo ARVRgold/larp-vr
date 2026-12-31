@@ -313,6 +313,7 @@ enum VrRow {
     PistolSize,
     PhoneControls,
     PhoneSize,
+    PhoneTouch,
     Holsters,
     HandGrab,
     HandGoods,
@@ -325,6 +326,8 @@ enum VrRow {
     /// Something to test with.
     Test(Tool),
     HandClimb,
+    HandSwim,
+    HandGestures,
     HandFood,
     CarMirrors,
     LaserMenu,
@@ -333,6 +336,8 @@ enum VrRow {
     VehicleHands,
     StickDrives,
     BikeLean,
+    PlaneLean,
+    VehicleLean,
     WeaponForward,
     WeaponUp,
     WeaponRight,
@@ -415,6 +420,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::PistolSize,
     VrRow::PhoneControls,
     VrRow::PhoneSize,
+    VrRow::PhoneTouch,
     VrRow::Holsters,
     VrRow::HandGrab,
     VrRow::HandGoods,
@@ -425,6 +431,8 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::GunThreat,
     VrRow::PeopleStagger,
     VrRow::HandClimb,
+    VrRow::HandSwim,
+    VrRow::HandGestures,
     VrRow::HandFood,
     VrRow::CarMirrors,
     VrRow::LaserMenu,
@@ -433,6 +441,8 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::VehicleHands,
     VrRow::StickDrives,
     VrRow::BikeLean,
+    VrRow::PlaneLean,
+    VrRow::VehicleLean,
     VrRow::VirtualStock,
     VrRow::Recenter,
     VrRow::AfwNear,
@@ -492,6 +502,7 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::Test(Tool::Boat),
     VrRow::Test(Tool::Plane),
     VrRow::Test(Tool::Helicopter),
+    VrRow::Test(Tool::Travel),
     VrRow::Test(Tool::Unhurt),
     VrRow::Test(Tool::Police),
 ];
@@ -864,7 +875,9 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::AimEye => vec!["Off (Both Eyes)".into(), "Right Eye".into(), "Left Eye".into()],
         VrRow::Holsters => vec!["Off".into(), "Last Weapon".into(), "Each Its Own".into()],
         VrRow::VehicleHands => vec!["On the Wheel".into(), "Yours".into()],
-        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::WheelLaser | VrRow::VehicleForward | VrRow::StickDrives | VrRow::BikeLean | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandClimb | VrRow::HandFood => vec!["Off".into(), "On".into()],
+        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::WheelLaser | VrRow::VehicleForward | VrRow::StickDrives | VrRow::BikeLean | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandClimb | VrRow::HandSwim | VrRow::HandGestures | VrRow::PhoneTouch | VrRow::HandFood => vec!["Off".into(), "On".into()],
+        VrRow::PlaneLean => vec!["Off".into(), "Half".into(), "Full".into()],
+        VrRow::VehicleLean => vec!["Off".into(), "Half".into(), "Full".into(), "As in the Launcher".into()],
         VrRow::HandPeople => vec!["Off".into(), "Hold in the Hand".into(), "Carry on the Shoulder".into()],
         VrRow::HandFists | VrRow::GunThreat | VrRow::PeopleStagger => vec!["Off".into(), "On".into()],
         VrRow::ButtonLayout => vec!["Classic".into(), "One Job Per Hand".into()],
@@ -899,7 +912,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::WeaponReset => vec!["Reset This Weapon".into()],
         VrRow::Test(tool) if tool.stays() => vec!["Off".into(), "On".into()],
         // First how the last one went; one of the guns is asked for, and never the value it has.
-        VrRow::Test(tool) => std::iter::once(testing::said(tool).unwrap_or(tool.about().2)).chain(tool.guns().iter().map(|gun| gun.1)).map(String::from).collect(),
+        VrRow::Test(tool) => std::iter::once(testing::said(tool).unwrap_or(tool.about().2)).chain(tool.list()).map(String::from).collect(),
         VrRow::WeaponSave => vec![if larp_gpu::vr::weapon_calib_unsaved() { "Save (unsaved changes)" } else { "Saved" }.into()],
         VrRow::WeaponForward | VrRow::WeaponUp | VrRow::WeaponRight | VrRow::WeaponPitch | VrRow::WeaponYaw | VrRow::WeaponRoll
         | VrRow::SupportForward | VrRow::SupportUp | VrRow::SupportRight | VrRow::SupportPitch | VrRow::SupportYaw | VrRow::SupportRoll => {
@@ -1054,6 +1067,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::PhoneHand => vr::phone_hand() as usize,
         VrRow::PhoneControls => vr::phone_controls() as usize,
         VrRow::PhoneSize => vr::phone_larger() as usize,
+        VrRow::PhoneTouch => vr::phone_touch() as usize,
         VrRow::Holsters => vr::holsters() as usize,
         VrRow::HandGrab => vr::hand_grab() as usize,
         VrRow::HandGoods => vr::hand_goods() as usize,
@@ -1064,6 +1078,8 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::GunThreat => vr::gun_threat() as usize,
         VrRow::PeopleStagger => vr::people_stagger() as usize,
         VrRow::HandClimb => vr::hand_climb() as usize,
+        VrRow::HandSwim => vr::hand_swim() as usize,
+        VrRow::HandGestures => vr::hand_gestures() as usize,
         VrRow::HandFood => vr::hand_food() as usize,
         VrRow::CarMirrors => vr::car_mirrors() as usize,
         VrRow::LaserMenu => vr::laser_menu() as usize,
@@ -1072,6 +1088,8 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::VehicleHands => vr::vehicle_hands() as usize,
         VrRow::StickDrives => vr::stick_drives() as usize,
         VrRow::BikeLean => vr::bike_lean() as usize,
+        VrRow::PlaneLean => vr::plane_lean() as usize,
+        VrRow::VehicleLean => vr::vehicle_lean() as usize,
         VrRow::ShotgunPump => vr::shotgun_pump() as usize,
         VrRow::RifleBolt => vr::bolt_by_hand() as usize,
         VrRow::ReloadArrows => vr::reload_arrows() as usize,
@@ -1463,6 +1481,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::PhoneHand => vr::set_phone_hand(idx as u32),
         VrRow::PhoneControls => vr::set_phone_controls(idx as u32),
         VrRow::PhoneSize => vr::set_phone_larger(idx as u32),
+        VrRow::PhoneTouch => vr::set_phone_touch(idx as u32),
         VrRow::Holsters => vr::set_holsters(idx as u32),
         VrRow::HandGrab => vr::set_hand_grab(idx as u32),
         VrRow::HandGoods => vr::set_hand_goods(idx as u32),
@@ -1473,13 +1492,15 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::GunThreat => vr::set_gun_threat(idx as u32),
         VrRow::PeopleStagger => vr::set_people_stagger(idx as u32),
         VrRow::Test(tool) if tool.stays() => testing::set(tool, idx != 0),
-        VrRow::Test(tool) if !tool.guns().is_empty() => {
+        VrRow::Test(tool) if !tool.stays() => {
             if let Some(which) = idx.checked_sub(1) {
-                testing::ask_gun(tool, which);
+                testing::ask(tool, which);
             }
         }
-        VrRow::Test(tool) => testing::ask(tool),
+        VrRow::Test(_) => {}
         VrRow::HandClimb => vr::set_hand_climb(idx as u32),
+        VrRow::HandSwim => vr::set_hand_swim(idx as u32),
+        VrRow::HandGestures => vr::set_hand_gestures(idx as u32),
         VrRow::HandFood => vr::set_hand_food(idx as u32),
         VrRow::CarMirrors => vr::set_car_mirrors(idx as u32),
         VrRow::LaserMenu => vr::set_laser_menu(idx as u32),
@@ -1488,6 +1509,8 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::VehicleHands => vr::set_vehicle_hands(idx as u32),
         VrRow::StickDrives => vr::set_stick_drives(idx as u32),
         VrRow::BikeLean => vr::set_bike_lean(idx as u32),
+        VrRow::PlaneLean => vr::set_plane_lean(idx as u32),
+        VrRow::VehicleLean => vr::set_vehicle_lean(idx as u32),
         VrRow::ShotgunPump => vr::set_shotgun_pump(idx as u32),
         VrRow::RifleBolt => vr::set_bolt_by_hand(idx as u32),
         VrRow::ReloadArrows => vr::set_reload_arrows(idx as u32),
@@ -1596,11 +1619,12 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::WeaponFingers => ("Weapon Hand Poses", "Fingers close around each weapon, its foregrip, magazine and slide."),
         VrRow::HandFingers => ("Fingers Follow Yours", "Your fingers in the game do what yours do on the controllers. Lift the index finger off the trigger to point, lift the thumb for a thumbs up, squeeze the grip to close the hand. With a gun, the index finger lies along it until you touch the trigger."),
         VrRow::PistolSpin => ("Spin Pistols", "Flick your wrist up or down with a pistol in your hand and it comes loose and spins on your finger. Keep it going with your wrist. Squeeze the grip or the trigger to catch it."),
-        VrRow::BarrelShots => ("Shots From Barrel", "Bullets leave the muzzle along the barrel, so you can aim with the weapon's own sights. Off: on foot the game aims from its camera; in a vehicle they always follow the barrel."),
+        VrRow::BarrelShots => ("Shots From Barrel", "On: bullets go where the weapon's own sights point, and the red crosshair is there, too. Off: on foot they start at your eyes, as on a flat screen, so they land about a foot above the sights."),
         VrRow::AimDot => ("Crosshair", "Where the weapon points, in red, as far away as what you aim at. Turn it off to aim with the sights alone."),
         VrRow::PhoneControls if by_hand => ("Phone Controls", "Only for the Classic buttons. With One Job Per Hand choose the hand under Phone."),
         VrRow::PhoneControls => ("Phone Controls", "Right Stick: the phone's D-Pad while you hold it. B Opens: on foot with empty hands, tap B for the phone, twice for the map, hold it for B."),
         VrRow::PhoneSize => ("Phone Size", "How large the phone in your hand is drawn. A larger one also sits further from the hand."),
+        VrRow::PhoneTouch => ("Touch the Phone", "Work the phone with a finger of your other, empty hand: stroke the screen to move, tap it to open, tap the phone's own button below the screen to go back. The finger points by itself near the phone."),
         VrRow::CarMirrors => ("Car Mirrors", "Turned to You: the mirrors follow your head and show both eyes the road behind you, however you sit. As Built: the title aims the one in the middle when you get in, and each eye sees its own part."),
         VrRow::HandGrab => ("Pick Up Things", "With One Job Per Hand. Reach for a loose thing with an empty hand: the controller buzzes. Close the grip to take it, let go to put it down, let go in a swing to throw it. What is fixed to the world stays."),
         VrRow::HandDoors => ("Doors by Hand", "With One Job Per Hand. Take a door with an empty hand and close the grip: it follows your hand. Or push it open. A locked door stays shut; where the game offers to break it open, hit it hard. Off: doors open as you walk into them, which they always do."),
@@ -1610,6 +1634,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::GunThreat => ("Pointing Threatens", "Point a gun at someone and they notice: the game takes aim for as long as it is on them. Off: hold the left trigger to aim."),
         VrRow::PeopleStagger => ("People Stagger", "Run into someone, or they into you, and they stumble: the faster, the harder. At a walk you only stop. Off: people stand like posts."),
         VrRow::HandClimb => ("Ladders by Hand", "With One Job Per Hand. Walk up to a ladder to get on it. Then close a grip and pull your hand down to climb, hand over hand. Push it up to go down. The left stick works as well."),
+        VrRow::HandGestures => ("Gestures", "With empty hands, look at someone and wave with an open hand: you greet them, or calm them down. Raise a hand with its back to them and pull its trigger: you give them the finger."),
+        VrRow::HandSwim => ("Swim With Your Arms", "In the water, pull your hands back towards you to swim where you look. Keep pulling to go faster. The left stick works as well."),
         VrRow::HandGoods => ("Goods on Shelves", "On: small things the game keeps fixed in place, like the goods in a shop, can be picked up too. What stands on them comes loose with them. Off: only things that already lie loose. Needs Pick Up Things."),
         VrRow::HandMarks => ("Mark What You Can Take", "With empty hands, a small white hand shows on things next to you that you can pick up. It turns pink when you can reach it: close the grip there. Needs Pick Up Things."),
         VrRow::HandFood => ("Eat with Your Hand", "With food or a drink in your hand, bring it to your mouth: each time you take a bite or a sip."),
@@ -1619,6 +1645,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::VehicleHands => ("Hands in Vehicles", "Yours: your hands go where you hold them. Close a grip at the steering wheel to take hold of it and steer. Anywhere else the left grip is the phone and the D-pad, the right one your weapon. On the Wheel: they stay on it until you take out the phone or a weapon."),
         VrRow::StickDrives => ("Drive With the Left Stick", "Push the left stick forward to drive and pull it back to brake and to reverse, as well as with the triggers. That leaves the triggers to your weapon."),
         VrRow::BikeLean => ("Lean to Steer", "On a motorcycle, lean your head and body to the side and it turns there, on top of the stick and your hands. Straight ahead is how you sat when you got on."),
+        VrRow::PlaneLean => ("View Leans With Planes", "In a plane the view banks and pitches with it, as if you sat in it. Off: the horizon stays level."),
+        VrRow::VehicleLean => ("View Leans With Others", "The same in cars, on motorcycles, in boats and helicopters. Off: the horizon stays level, which is easier on the stomach. Leaning to steer a motorcycle is a setting of its own."),
         VrRow::LaserMenu => ("Menu Laser Pointer", "Point at this menu with the right controller: the trigger chooses, the right stick scrolls."),
         VrRow::WeaponSeat => ("Gun Grip", "As the Game Holds It: the web of your thumb lies on the back of the grip and the barrel is in line with your forearm. Earlier versions tilted the barrel down by 10 degrees. Shots go where the barrel points."),
         VrRow::HeldSize => ("Held Item Size", "How large weapons, binoculars and other things in your hands are drawn."),
@@ -2324,7 +2352,7 @@ fn act_on_vr(s: &mut State, page: usize, act: u32) {
         leave_weapon_menu(s);
         turn_page(s, 1);
     } else if act & CONFIRM != 0 {
-        if matches!(row, VrRow::WeaponCalibration | VrRow::WeaponReset | VrRow::WeaponSave) || matches!(row, VrRow::Test(tool) if tool.vehicle().is_some()) {
+        if matches!(row, VrRow::WeaponCalibration | VrRow::WeaponReset | VrRow::WeaponSave) {
             vr_apply(s, row, 0);
         } else if matches!(row, VrRow::Recenter) {
             larp_gpu::vr::recenter();

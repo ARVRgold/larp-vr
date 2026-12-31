@@ -30,7 +30,26 @@ option!(LEFT_HAND_AIMS, left_hand_aims, set_left_hand_aims, 100, 50);
 // Weapon magazines, slides and finger poses by hand.
 // 1 a magazine near its well is drawn to it and goes home by itself, 2 only the hand moves it, 3 as 1
 // but the new one waits under the weapon and goes in when it is lifted.
-option!(MANUAL_RELOAD, manual_reload, set_manual_reload, 3);
+// The launcher only knows it on or off and writes that back at every start, so which of the three it
+// is has a key of its own.
+option!(RELOAD_ON, reload_on, set_reload_on, 1);
+option!(RELOAD_STYLE, reload_style, set_reload_style, 3, 1);
+pub fn manual_reload() -> u32 {
+    if reload_on() != 0 { reload_style().max(1) } else { 0 }
+}
+pub fn set_manual_reload(n: u32) {
+    set_reload_on(n);
+    if n != 0 {
+        set_reload_style(n);
+    }
+}
+/// From the settings file, where 1 only says that it is on and builds before this wrote 2 and 3.
+pub fn load_manual_reload(n: u32) {
+    set_reload_on(n);
+    if n > 1 {
+        set_reload_style(n);
+    }
+}
 option!(WEAPON_FINGERS, weapon_fingers, set_weapon_fingers, 1, 1);
 // The drawn fingers go where the player's are on the controllers: the index with its trigger, the
 // thumb with the buttons it touches, the others with the grip.
@@ -53,9 +72,9 @@ option!(WEAPON_SYNC, weapon_sync, set_weapon_sync, 1, 1);
 option!(WEAPON_RECOIL, weapon_recoil, set_weapon_recoil, 3);
 // The red crosshair where the weapon points: 0 a dot alone, 1 four marks round it, 2 larger.
 option!(CROSSHAIR, crosshair, set_crosshair, 2, 1);
-// Whether it is shown, and shots that start at the muzzle along the barrel.
+// Whether it is shown, and shots that start at the muzzle along the barrel, where the sights point.
 option!(AIM_DOT, aim_dot, set_aim_dot, 1, 1);
-option!(BARREL_SHOTS, barrel_shots, set_barrel_shots, 1);
+option!(BARREL_SHOTS, barrel_shots, set_barrel_shots, 1, 1);
 // The player's body around the hands: 0 the old arms, 1 new arms, 2 new arms and body.
 option!(BODY_IK, body_ik, set_body_ik, 2);
 // The player's body turns after the head: 0 not at all, 1 once the head is 45 degrees off,
@@ -128,8 +147,16 @@ option!(VEHICLE_HANDS, vehicle_hands, set_vehicle_hands, 1, 1);
 option!(STICK_DRIVES, stick_drives, set_stick_drives, 1, 1);
 // The head to the side steers a motorcycle. As above.
 option!(BIKE_LEAN, bike_lean, set_bike_lean, 1, 1);
+// How much of its pitch and roll the view takes from a plane, and from every other vehicle: 0 none, 1 half,
+// 2 all of it, 3 what the launcher says.
+option!(PLANE_LEAN, plane_lean, set_plane_lean, 2, 2);
+option!(VEHICLE_LEAN, vehicle_lean, set_vehicle_lean, 3, 3);
 // Ladders are climbed with the hands, and food is eaten at the mouth. As above.
 option!(HAND_CLIMB, hand_climb, set_hand_climb, 1, 1);
+// In the water the hands' strokes swim, in either button layout.
+option!(HAND_SWIM, hand_swim, set_hand_swim, 1, 1);
+// A wave greets people and a raised middle finger taunts them, in either button layout.
+option!(HAND_GESTURES, hand_gestures, set_hand_gestures, 1, 1);
 option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);
 // The right controller points at the settings menu's rows and its trigger chooses them.
 option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
@@ -242,6 +269,8 @@ pub fn phone_in_left_hand() -> bool {
 }
 // How much larger the phone is drawn, and further from the wrist: 10% each.
 option!(PHONE_LARGER, phone_larger, set_phone_larger, 5);
+// A finger of the other hand strokes and taps the phone.
+option!(PHONE_TOUCH, phone_touch, set_phone_touch, 1, 1);
 pub fn phone_size() -> f32 {
     1.0 + 0.1 * phone_larger() as f32
 }
@@ -788,6 +817,22 @@ impl Trace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The launcher writes 1 for whatever is on.
+    #[test]
+    fn the_launcher_does_not_change_how_one_reloads() {
+        set_manual_reload(3);
+        assert_eq!((reload_on(), reload_style()), (1, 3));
+        load_manual_reload(1);
+        assert_eq!(manual_reload(), 3);
+        load_manual_reload(0);
+        assert_eq!((manual_reload(), reload_style()), (0, 3));
+        load_manual_reload(2);
+        assert_eq!(manual_reload(), 2);
+        set_manual_reload(1);
+        assert_eq!(manual_reload(), 1);
+        set_manual_reload(0);
+        assert_eq!((manual_reload(), reload_style()), (0, 1));
+    }
     #[test]
     fn a_stall_names_its_stages_and_a_normal_pass_says_nothing() {
         let mut s = Stages::new();

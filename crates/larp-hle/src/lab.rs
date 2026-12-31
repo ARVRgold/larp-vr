@@ -3,7 +3,7 @@
 //! build with the feature `lab`.
 //!
 //! `cmd HASH RVA RESULTS ARGS...` a script command, `fn RVA ARGS...` a function of up to six numbers,
-//! `give HASH AMMO` a weapon, `hold HASH` takes one that is carried in the hand.
+//! `opt KEY=VALUE...` settings as in the settings file, `give HASH AMMO` a weapon, `hold HASH` takes one that is carried in the hand.
 //! Arguments: `ped` and `veh` the player and their vehicle as commands know them, `ped*` and `veh*`
 //! where they are, `ped#` and `veh#` their numbers, `@NAME` the hash of a name, `1.5f`, `0x10`, `-3`,
 //! `v1,2,3` a vector, `out` 256 bytes for an answer, which is written as well.
@@ -32,6 +32,16 @@ fn line(base: usize, player: usize, line: &str) -> Option<String> {
     let kind = words.next()?;
     if kind == "hold" {
         return Some(arsenal::hold(base, read::<u32>(player + 0x9c)?, u32::try_from(number(words.next()?)?).ok()?).to_string());
+    }
+    if kind == "opt" {
+        vr::take_settings(&words.collect::<Vec<_>>().join("\n"));
+        return Some("taken".to_owned());
+    }
+    // A test tool by its place in the list, and which of its things.
+    if kind == "ask" {
+        let (tool, which) = (usize::try_from(number(words.next()?)?).ok()?, usize::try_from(number(words.next()?)?).ok()?);
+        testing::ask(*testing::Tool::ALL.get(tool)?, which);
+        return Some("asked".to_owned());
     }
     if kind == "give" {
         let (hash, ammo) = (u32::try_from(number(words.next()?)?).ok()?, i32::try_from(number(words.next()?)?).ok()?);

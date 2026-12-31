@@ -35,6 +35,17 @@ pub fn camera_from(hd: &HeadDriveState) {
     *CAMERA.lock().unwrap_or_else(|e| e.into_inner()) = hd.aim.eye(hd.local_epoch).or_else(marks::eyes).map(|at| (at, level));
 }
 
+/// The head's turn in the room that the title's camera was last placed by, without its tilt to the side.
+pub fn camera_level() -> Option<[f32; 4]> {
+    let (_, q) = (*CAMERA.lock().unwrap_or_else(|e| e.into_inner()))?;
+    Some([q.x, q.y, q.z, q.w])
+}
+
+/// A direction in the axes (right, ahead, up) of a camera that `level` was kept of, in the room.
+pub(super) fn in_room_of([x, y, z, w]: [f32; 4], way: V) -> Option<V> {
+    Some(turned(XrQuaternionf { x, y, z, w }, way)).filter(|v| v.iter().all(|x| x.is_finite()))
+}
+
 /// From the camera's right, ahead and up.
 fn turned(level: XrQuaternionf, v: V) -> V {
     q_rotate(level, [v[0], v[2], -v[1]])

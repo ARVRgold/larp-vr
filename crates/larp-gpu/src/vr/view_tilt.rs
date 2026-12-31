@@ -73,7 +73,7 @@ fn middle(fovs: [[f32; 4]; 2]) -> f32 {
 /// How far to pitch the next picture's camera down (radians). Zero wherever the picture is a
 /// window or a screen instead of the view.
 pub fn view_tilt_rad() -> f32 {
-    if !running() || !super::native_stereo() || super::display_mode() != 0 || super::in_cutscene() {
+    if !running() || !super::native_stereo() || super::display_mode() != 0 || (super::in_cutscene() && !super::life_size_cutscene()) {
         return 0.0;
     }
     super::xr_eye_fovs().map_or(0.0, middle)

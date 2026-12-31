@@ -79,9 +79,9 @@ fn group(row: VrRow) -> usize {
         | HybridFill | HybridReflect | SharedMotion | WaterDepth => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | LeftHandAims | VirtualStock | ManualReload
         | RevolverReload | WeaponRecoil | RifleScope | ScopeUpright | ScopeZoom | ScopeDamping | WeaponDamping | ShotgunPump | RifleBolt | ReloadArrows | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
-        | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | GunThreat | PeopleStagger | HandClimb | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
+        | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | GunThreat | PeopleStagger | HandClimb | HandSwim | HandGestures | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
-        ButtonLayout | HandSteering | HandFlying | PhoneHand | DpadMod | PhoneControls | PhoneSize | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives | BikeLean => 3,
+        ButtonLayout | HandSteering | HandFlying | PhoneHand | DpadMod | PhoneControls | PhoneSize | PhoneTouch | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives | BikeLean | PlaneLean | VehicleLean => 3,
         HudScale | HudFollow | AimHud3d | MenuScreen | MenuInWorld | CutsceneView | EdgeFade => 4,
         ConsoleProfile | AdaptiveLod | AdaptiveCrowd | RayTracing | RtPerEye | RtHistoryFix | RtReflHistory | HairSync | FoveatedDlss
         | CheekyPeriphDlaa | DlssNr | DlssNrStyle | Vrs | CarMirrors => 5,
@@ -456,7 +456,7 @@ fn icon(item: Item) -> Icon {
         Item::Vr(VrRow::DpadMod) => Icon::Cross,
         Item::Vr(VrRow::ButtonLayout | VrRow::HandSteering) => Icon::Controllers,
         Item::Vr(VrRow::PerfOverlay) => Icon::Speed,
-        Item::Vr(VrRow::PhoneHand | VrRow::PhoneControls | VrRow::PhoneSize) => Icon::Phone,
+        Item::Vr(VrRow::PhoneHand | VrRow::PhoneControls | VrRow::PhoneSize | VrRow::PhoneTouch) => Icon::Phone,
         Item::Opt(_) => Icon::Speed,
         _ => Icon::Button,
     }

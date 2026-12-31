@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32};
 const ATTACH: (u64, usize) = (0x54F8_6920_9464_42C7, 0x03C0_5B90);
 const DETACH: (u64, usize) = (0x4071_352C_9B32_1629, 0x03C0_71E0);
 const ATTACHED: (u64, usize) = (0x40A6_3F48_1195_29C5, 0x03C0_DC90);
-const PLACE: (u64, usize) = (0x53E2_5C7A_DC65_CCAE, 0x03C1_36D0);
+pub(super) const PLACE: (u64, usize) = (0x53E2_5C7A_DC65_CCAE, 0x03C1_36D0);
 const TURN: (u64, usize) = (0x0121_BBE1_6337_CEB2, 0x03C1_4D00);
 const WAKE: (u64, usize) = (0x0F1D_F8CF_8EFC_EE52, 0x044F_BB70);
 const FROZEN: (u64, usize) = (0xA848_BFF0_F7C2_B682, 0x03C0_DE10);
@@ -141,6 +141,7 @@ struct Store {
     people: people::Hands,
     fists: strike::Fists,
     climb: climb::Climb,
+    swim: swim::Swim,
     food: food::Food,
     ticked: Option<Instant>,
 }
@@ -166,6 +167,7 @@ impl Store {
             people: people::Hands::NONE,
             fists: strike::Fists::NONE,
             climb: climb::Climb::NONE,
+            swim: swim::Swim::NONE,
             food: food::Food::NONE,
             ticked: None,
         }
@@ -440,15 +442,17 @@ fn read_words(at: usize, out: &mut [u32]) -> bool {
 }
 
 /// Lets something that rests in the air fall, if it is this model.
-pub(super) fn wake(base: usize, t: Thing, name: u64) {
+pub(super) fn wake(base: usize, t: Thing, name: u64) -> bool {
     /// In its body: 2 while it rests.
     const STATE: usize = 0x156;
     let is = |at: usize, name: u64| read::<usize>(at).filter(|&p| p >= 65536).and_then(|p| read::<u64>(p + 0x60)) == Some(name);
     let rests = |at: usize| read::<usize>(at + 0x38).filter(|&p| p >= 65536).and_then(|p| read::<u8>(p + STATE)) == Some(2);
-    if is(t.at + 0x20, name) && rests(t.at) {
+    let named = is(t.at + 0x20, name);
+    if named && rests(t.at) {
         // SAFETY: something of the title that was just seen to be there, on the title's own thread.
         unsafe { run(base, WAKE, Args::default().entity(handle(base, t.at)), 0) };
     }
+    named
 }
 
 /// A thing's model: its name's hash and the corners of its box.
@@ -667,7 +671,7 @@ fn let_go(base: usize, side: usize, t: Thing, v: V) {
 pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let base = BASE.load(Acquire);
     let (things, doors) = (vr::hand_grab() != 0, vr::hand_doors() != 0);
-    let on = things || doors || vr::hand_people() != 0 || vr::hand_climb() != 0 || vr::hand_food() != 0 || strike::on();
+    let on = things || doors || vr::hand_people() != 0 || vr::hand_climb() != 0 || vr::hand_swim() != 0 || vr::hand_food() != 0 || strike::on();
     if base == 0 || (!on && !holds(0) && !holds(1)) || !known(base) {
         return;
     }
@@ -693,6 +697,9 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     }
     for (k, _) in climb::tick(&mut s.climb, base, player, now).into_iter().enumerate().filter(|(_, held)| *held) {
         vr::pulse(k, 0.5, 40);
+    }
+    for (k, _) in swim::tick(&mut s.swim, base, player, now).into_iter().enumerate().filter(|(_, begun)| *begun) {
+        vr::pulse(k, 0.25, 60);
     }
     let frame = (*ACTOR.lock().unwrap_or_else(|e| e.into_inner())).filter(|f| on && f.player == player && f.when.elapsed() < FRESH && !vr::in_vehicle());
     let asked = since(&ASKED) < FRESH;

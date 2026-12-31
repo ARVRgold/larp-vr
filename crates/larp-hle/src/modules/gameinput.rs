@@ -3110,10 +3110,11 @@ mod host {
         let strict = matches!(place, Place::Wheel | Place::Air);
         // Seen only in first person.
         let armed = if place == Place::Foot { larp_gpu::vr::current_weapon() != 0 } else { !crate::firstperson::on() || crate::arm_ik::weapon_out_in_vehicle() };
+        let own_gun = place == Place::Wheel && crate::vehicle::own_gun();
         let phone_side = usize::from(!larp_gpu::vr::phone_in_left_hand());
         let loose = place == Place::Wheel && crate::arm_ik::atwheel::on();
         let (at_wheel, closed) = crate::arm_ik::atwheel::claim([vr.left_grip, vr.right_grip], loose, [
-            !(phone && phone_side == 0), !armed && !(phone && phone_side == 1) && !larp_gpu::vr::radial_wheel_open(),
+            !(phone && phone_side == 0), !armed && !own_gun && !(phone && phone_side == 1) && !larp_gpu::vr::radial_wheel_open(),
         ], now);
         let scope = crate::arm_ik::scope::claim(closed[0] && place == Place::Foot && !phone && !crate::arm_ik::gunplay::left_hand_busy(), trig_dz(vr.left_trigger), vr.left_y);
         let closed = [closed[0] && !scope.grip, closed[1]];
@@ -3140,7 +3141,14 @@ mod host {
         for (k, (taken, down)) in taken.iter_mut().zip(pressed).enumerate() {
             *taken = down && (*taken || (both && !(fly_both && matches!(k, 1 | 2))));
         }
-        let keys: [bool; 4] = std::array::from_fn(|k| pressed[k] && !taken[k]);
+        let mut keys: [bool; 4] = std::array::from_fn(|k| pressed[k] && !taken[k]);
+        static LEAVES: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut leaves = LEAVES.lock().unwrap_or_else(|e| e.into_inner());
+        if place == Place::Air && keys[3] && leaves.is_none() {
+            larp_gpu::vr::pulse(0, 0.5, 60);
+        }
+        let leaves = super::flight::leaves(&mut leaves, place == Place::Air && keys[3], now);
+        keys[3] &= place != Place::Air || leaves;
         drop(taken);
         // A thing carried past a place on the body stays in the hand. On a ladder both hold on to it.
         let holds = crate::arm_ik::grab::holds(1) || crate::arm_ik::people::holds(1);
@@ -3161,6 +3169,7 @@ mod host {
             steers: larp_gpu::vr::hand_steering() != 0 && !loose,
             loose,
             gun: armed && loose,
+            own_gun,
             shots: loose.then(crate::arm_ik::gunplay::shots),
             stick_drives: larp_gpu::vr::stick_drives() != 0,
             magazine: larp_gpu::vr::current_weapon() != 0 && larp_gpu::vr::manual_reload() != 0 && place == Place::Foot,
@@ -3216,7 +3225,7 @@ mod host {
         for (on, button) in [
             (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y), (by_hand(Presses::Blocks), A), (place == Place::Wheel && by_hand(Presses::Horn), LEFT_STICK),
             (vr.dpad_up, UP), (vr.dpad_down, DOWN), (vr.dpad_left, LEFT), (vr.dpad_right, RIGHT),
-            (vr.view, VIEW), (vr.menu || (both && vr.a), MENU),
+            (vr.view, VIEW), (vr.menu || (both && vr.a && !fly_both), MENU),
             (air_pad && vr.left_y > 0.45, UP), (air_pad && vr.left_y < -0.45, DOWN),
             (air_pad && vr.left_x < -0.45, LEFT), (air_pad && vr.left_x > 0.45, RIGHT),
         ] {
@@ -3231,7 +3240,7 @@ mod host {
             }
         }
         let picks = crate::native_actions::right_stick_context(crate::vehicle::seat) == crate::native_actions::StickContext::Minigame;
-        let (right_x, right_y) = if right_taken { (0.0, 0.0) } else { after_the_lock(&LOCK, picks, stick_dz(vr.right_x, vr.right_y)) };
+        let (mut right_x, right_y) = if right_taken { (0.0, 0.0) } else { after_the_lock(&LOCK, picks, stick_dz(vr.right_x, vr.right_y)) };
         if !larp_gpu::vr::in_vehicle() && (left_x != 0.0 || left_y != 0.0) && !phone {
             let yaw_off = larp_gpu::vr::move_yaw_offset();
             if yaw_off.abs() > 1e-4 {
@@ -3241,6 +3250,11 @@ mod host {
         }
         if let Some(push) = climbs.filter(|_| left_y == 0.0) {
             left_y = push;
+        }
+        // The strokes go where the head looks, as the stick does.
+        if let Some(push) = crate::arm_ik::swim::pushes().filter(|_| place == Place::Foot && !phone && left_x == 0.0 && left_y == 0.0) {
+            let (s, c) = larp_gpu::vr::move_yaw_offset().sin_cos();
+            (left_x, left_y) = (-push * s, push * c);
         }
         if let Some(steer) = larp_gpu::vr::hand_steer()
             && place == Place::Wheel
@@ -3253,8 +3267,15 @@ mod host {
         let pointed = menumouse::vr_pointer(larp_gpu::vr::map_pointer_uv(), trig_dz(vr.right_trigger), right_y);
         buttons |= pointed.buttons;
         let mut triggers = [brake, gas];
+        // On the weapon wheel it chooses, also for the laser, and the hand points instead of steering.
+        let chooses = larp_gpu::vr::radial_wheel_open();
+        if place == Place::Air && larp_gpu::vr::hand_flying() != 0 && crate::firstperson::on() && !chooses {
+            buttons |= super::flight::nose(std::mem::take(&mut right_x));
+        }
         if place == Place::Air {
-            let flown = super::flight::pad(larp_gpu::vr::hand_flight(), [left_x, left_y], triggers);
+            let mut hands = larp_gpu::vr::hand_flight();
+            hands.stick = hands.stick.map(|tilt| if chooses { [0.0; 2] } else { tilt });
+            let flown = super::flight::pad(hands, [left_x, left_y], triggers);
             buttons |= flown.buttons;
             ([left_x, left_y], triggers) = (flown.stick, flown.triggers);
         }
@@ -3278,8 +3299,47 @@ mod host {
 
     /// Converts OpenXR VR controller sticks, triggers, grips, and buttons into a `PadState`.
     pub(super) fn vr_controller_pad(mut vr: larp_gpu::vr::VrControllerState) -> Option<PadState> {
+        use crate::arm_ik::{gesture, poke};
+        for (side, trigger) in [&mut vr.left_trigger, &mut vr.right_trigger].into_iter().enumerate() {
+            if gesture::takes_trigger(side) {
+                *trigger = 0.0;
+            }
+        }
+        // The fist behind a finger at the phone.
+        for (side, (grip, squeeze)) in [&mut vr.left_grip, &mut vr.right_grip].into_iter().zip(&mut vr.squeeze).enumerate() {
+            if poke::points(side) {
+                (*grip, *squeeze) = (false, 0.0);
+            }
+        }
+        let mut pad = pad_of(vr)?;
+        let keys = gesture::keys();
+        for (key, button) in [(gesture::HELLO, A), (gesture::TAUNT, X)] {
+            if keys & key != 0 {
+                pad.buttons |= button;
+            }
+        }
+        if keys & gesture::TRIGGER != 0 {
+            pad.left_trigger = 1.0;
+        }
+        if crate::arm_ik::phone_out() {
+            let keys = poke::keys();
+            for (key, button) in [(poke::UP, UP), (poke::DOWN, DOWN), (poke::LEFT, LEFT), (poke::RIGHT, RIGHT), (poke::SELECT, A), (poke::BACK, B)] {
+                if keys & key != 0 {
+                    pad.buttons |= button;
+                }
+            }
+        }
+        gesture::sent(pad.left_trigger);
+        Some(pad)
+    }
+
+    fn pad_of(mut vr: larp_gpu::vr::VrControllerState) -> Option<PadState> {
         if crate::settings::trigger_spent(vr.right_trigger) {
             vr.right_trigger = 0.0;
+        }
+        // The menu scrolls with it, wherever it hangs.
+        if super::f10_open() {
+            (vr.right_x, vr.right_y) = (0.0, 0.0);
         }
         static MENU_X: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !vr.active {

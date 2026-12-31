@@ -69,7 +69,7 @@ pub(super) fn step(targets: &mut [Option<Target>; 2], gun: Option<u32>, holds: b
     static KEPT: Mutex<Option<Smooth>> = Mutex::new(None);
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     let much = if scope::open() { SCOPED * vr::scope_damping() as f32 } else { vr::weapon_damping() as f32 } * 0.01;
-    let room = vr::grips_level().and_then(|level| to_room(body, cam, level));
+    let room = vr::camera_level().and_then(|level| to_room(body, cam, level));
     let Some(((handle, right), room)) = gun.zip(targets[1]).zip(room) else {
         *kept = None;
         return;

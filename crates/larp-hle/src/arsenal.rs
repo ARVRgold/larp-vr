@@ -106,7 +106,44 @@ fn decide(place: usize, held: u32, other: bool, slots: &[u32; PLACES]) -> Act {
     }
 }
 
+/// For the phone the title puts the weapon away. The left hand has the phone here, so the right one
+/// takes the weapon back.
+struct Beside {
+    /// The weapon that was last in the hand, and when.
+    had: Option<(u32, Instant)>,
+    /// The phone is out: the weapon to take back, since when it is waited for, and how often it was
+    /// asked for.
+    out: Option<(Option<u32>, Instant, u32)>,
+}
+
+impl Beside {
+    /// The phone is there this long after the weapon went, at most.
+    const FOR_IT: Duration = Duration::from_millis(1500);
+    /// Before that the title has not finished with the phone, or with the last request.
+    const WAITS: Duration = Duration::from_millis(400);
+
+    /// The weapon to draw now.
+    fn step(&mut self, phone: bool, held: u32, now: Instant) -> Option<u32> {
+        if held != 0 {
+            self.had = Some((held, now));
+        }
+        if !phone || held != 0 {
+            // One that is put away with the phone out stays away.
+            self.out = phone.then_some((None, now, 0));
+            return None;
+        }
+        let had = self.had.filter(|(_, at)| now.saturating_duration_since(*at) < Self::FOR_IT).map(|(weapon, _)| weapon);
+        let (weapon, since, asked) = self.out.get_or_insert((had, now, 0));
+        if *asked >= 3 || now.saturating_duration_since(*since) < Self::WAITS {
+            return None;
+        }
+        (*since, *asked) = (now, *asked + 1);
+        *weapon
+    }
+}
+
 struct Store {
+    beside: Beside,
     slots: [u32; PLACES],
     /// The last weapon in the hand.
     had: u32,
@@ -116,7 +153,7 @@ struct Store {
     last: Option<Instant>,
     said: String,
 }
-static STORE: Mutex<Store> = Mutex::new(Store { slots: [0; PLACES], had: 0, looked: None, check: None, last: None, said: String::new() });
+static STORE: Mutex<Store> = Mutex::new(Store { beside: Beside { had: None, out: None }, slots: [0; PLACES], had: 0, looked: None, check: None, last: None, said: String::new() });
 /// The place the grip closed at, plus one.
 static ASKED: AtomicU32 = AtomicU32::new(0);
 static TICKED: AtomicU64 = AtomicU64::new(0);
@@ -318,6 +355,11 @@ pub fn tick() {
             }
         }
     }
+    let phone = phone_out() && vr::phone_in_left_hand() && vr::one_job_per_hand();
+    if let Some(want) = s.beside.step(phone, if foreign { 0 } else { held }, now) {
+        let given = own(base, inventory, want).is_some_and(|item| equip(base, id, manager, item));
+        vr::log_msg(&format!("vr: holsters: {want:08x} back in the hand beside the phone, given={given}"));
+    }
     let Some(place) = asked.filter(|_| s.last.is_none_or(|at| now.saturating_duration_since(at) > AGAIN)) else { return };
     s.last = Some(now);
     match act(place) {
@@ -353,6 +395,22 @@ mod tests {
         assert_eq!(assign(&carried, &[(2, 0), (9, 1)], all), [2, 1, 3, 4, 5]);
         // A second knife has no place: the weapon wheel has it.
         assert_eq!(assign(&[(5, Other), (7, Other)], &[], [0; PLACES]), [0, 0, 0, 0, 5]);
+    }
+
+    #[test]
+    fn the_weapon_that_went_for_the_phone_comes_back() {
+        let run = |steps: &[(u64, bool, u32)]| {
+            let (t0, mut beside) = (Instant::now(), Beside { had: None, out: None });
+            steps.iter().map(|&(ms, phone, held)| beside.step(phone, held, t0 + Duration::from_millis(ms))).collect::<Vec<_>>()
+        };
+        assert_eq!(run(&[(0, false, 7), (250, false, 0), (900, true, 0), (1150, true, 0), (1400, true, 0), (1650, true, 7), (1900, true, 7)]),
+            [None, None, None, None, Some(7), None, None]);
+        // Put away with the phone out, or long before it came: it stays away.
+        assert_eq!(run(&[(0, true, 7), (250, true, 0), (900, true, 0), (1500, true, 0)]), [None; 4]);
+        assert_eq!(run(&[(0, false, 7), (250, false, 0), (1600, true, 0), (2100, true, 0), (2600, true, 0)]), [None; 5]);
+        // Where the title gives none, it is not asked for ever.
+        let given = run(&[&[(0, false, 7)][..], &(1..40).map(|k| (k * 250, true, 0)).collect::<Vec<_>>()].concat());
+        assert_eq!(given.iter().flatten().count(), 3);
     }
 
     #[test]

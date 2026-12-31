@@ -1,9 +1,11 @@
 //! The title's pad of an aircraft that the hands fly (`larp_gpu::vr::hand_flight`). What a hand does
 //! not do stays where the pad has it: without a grip that is everything, and X and B always turn the
-//! nose. With both hands on the controls the left one has the power, so the triggers are free: the
-//! right one fires, as on a real stick, and the left one aims.
-use super::{LEFT_SHOULDER, RIGHT_SHOULDER};
+//! nose. In first person the right stick does, too: the head looks round by itself, and a view turned
+//! by the stick would only leave the seat. With both hands on the controls the left one has the power,
+//! so the triggers are free: the right one fires, as on a real stick, and the left one aims.
+use super::{B, LEFT_SHOULDER, RIGHT_SHOULDER, X};
 use larp_gpu::vr::HandFlight;
+use std::time::{Duration, Instant};
 
 /// A trigger pulled this far fires or aims, or takes the power from the throttle.
 const PULLED: f32 = 0.3;
@@ -34,6 +36,41 @@ pub(super) fn pad(hands: HandFlight, thumb: [f32; 2], triggers: [f32; 2]) -> Flo
         *less = less.max(-power);
     }
     out
+}
+
+/// The right stick pushed this far to a side turns the nose there: the title has buttons for it.
+const PEDAL: f32 = 0.4;
+
+pub(super) fn nose(thumb: f32) -> u32 {
+    match thumb {
+        x if x < -PEDAL => X,
+        x if x > PEDAL => B,
+        _ => 0,
+    }
+}
+
+/// Y has to be held this long to get out: a tap in the air would be a long way down.
+const LEAVES: Duration = Duration::from_millis(600);
+
+/// `since`: when Y went down.
+pub(super) fn leaves(since: &mut Option<Instant>, down: bool, now: Instant) -> bool {
+    if !down {
+        *since = None;
+        return false;
+    }
+    now.saturating_duration_since(*since.get_or_insert(now)) >= LEAVES
+}
+
+#[test]
+fn only_a_long_press_leaves_an_aircraft() {
+    let (t, mut since) = (Instant::now(), None);
+    let mut at = |ms, down| leaves(&mut since, down, t + Duration::from_millis(ms));
+    assert_eq!([at(0, true), at(500, true), at(550, false), at(560, true), at(1100, true), at(1200, true)], [false, false, false, false, false, true]);
+}
+
+#[test]
+fn the_right_stick_turns_the_nose_to_its_side() {
+    assert_eq!([-1.0, -0.3, 0.0, 0.3, 1.0, f32::NAN].map(nose), [X, 0, 0, 0, B, 0]);
 }
 
 #[test]

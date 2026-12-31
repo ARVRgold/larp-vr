@@ -132,7 +132,7 @@ fn heavy(s: &State, item: Item) -> bool {
 
 /// Whether its choices are things to be had, one of which is asked for.
 fn asks(item: Item) -> bool {
-    matches!(item, Item::Vr(VrRow::Test(tool)) if !tool.guns().is_empty())
+    matches!(item, Item::Vr(VrRow::Test(tool)) if !tool.stays())
 }
 
 /// Whether the running game keeps the value it started with.

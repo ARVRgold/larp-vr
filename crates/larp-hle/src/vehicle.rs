@@ -402,10 +402,25 @@ pub(crate) fn on_two_wheels() -> bool {
     ON_TWO_WHEELS.load(Ordering::Relaxed)
 }
 
+/// What [`seat`] last found the player in is a plane.
+static PLANE: AtomicBool = AtomicBool::new(false);
+pub(crate) fn in_plane() -> bool {
+    PLANE.load(Ordering::Relaxed)
+}
+
 /// What [`seat`] last found the player in is a helicopter: other aircraft have wings, or gas.
 static HELICOPTER: AtomicBool = AtomicBool::new(false);
 pub(crate) fn in_helicopter() -> bool {
     HELICOPTER.load(Ordering::Relaxed)
+}
+
+/// Models of the vehicles whose driver has a gun that belongs to them, which RB fires: the Rhino tank.
+/// The title's armed aircraft shot in no trial.
+const WITH_GUNS: [u64; 1] = [0x833F_7939_ECB6_A4E3];
+/// The driver has one in what [`seat`] last found the player in.
+static OWN_GUN: AtomicBool = AtomicBool::new(false);
+pub(crate) fn own_gun() -> bool {
+    OWN_GUN.load(Ordering::Relaxed)
 }
 
 /// The vehicle [`seat`] last found the player in; 0 for none.
@@ -418,6 +433,7 @@ pub(crate) fn vehicle() -> Option<usize> {
 pub fn seat() -> Seat {
     static LAST: AtomicU8 = AtomicU8::new(0);
     static LAST_WHEELCHAIR: AtomicBool = AtomicBool::new(false);
+    let mut own_gun = false;
     let base = BASE.load(Ordering::Acquire);
     let (seat, veh_type, wheelchair) = if base == 0 || !in_play(base) {
         (Seat::None, None, false)
@@ -435,6 +451,7 @@ pub fn seat() -> Seat {
                     None => (Seat::None, None, false),
                     Some(veh) if is_driver_of(base, veh, player) => {
                         let vt = vehicle_model_type(veh);
+                        own_gun = vt.is_some() && vehicle_model_name(veh).is_some_and(|name| WITH_GUNS.contains(&name));
                         // Wheelchairs keep the player in seat 0 while using on-foot
                         // LT/RT aim & shoot controls (matching `0x144efb330`); report
                         // `Passenger` so driving remaps stay off and auto-center holds.
@@ -451,6 +468,8 @@ pub fn seat() -> Seat {
     };
     ON_TWO_WHEELS.store(matches!(veh_type, Some(7 | 8)), Ordering::Relaxed);
     HELICOPTER.store(veh_type == Some(5), Ordering::Relaxed);
+    PLANE.store(veh_type == Some(1), Ordering::Relaxed);
+    OWN_GUN.store(own_gun, Ordering::Relaxed);
     let code = seat as u8;
     if LAST.swap(code, Ordering::Relaxed) != code {
         tracing::debug!(?seat, ?veh_type, wheelchair, "vehicle controls: seat changed");
@@ -889,6 +908,15 @@ unsafe fn is_wheelchair_veh(base: usize, veh: u64) -> bool {
     unsafe {
         let veh_handle = ((veh + 0x9c) as *const u32).read_unaligned();
         veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR)
+    }
+}
+
+/// Only for a vehicle with a [`vehicle_model_type`].
+unsafe fn vehicle_model_name(veh: u64) -> Option<u64> {
+    // SAFETY: the model info that `vehicle_model_type` has just checked.
+    unsafe {
+        let model_info = (((veh & !0x0f) + 0x20) as *const u64).read_unaligned();
+        ptr_ok(model_info).then(|| ((model_info + 0x60) as *const u64).read_unaligned())
     }
 }
 

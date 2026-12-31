@@ -36,6 +36,12 @@ pub mod strike;
 pub mod bump;
 #[path = "climb.rs"]
 pub mod climb;
+#[path = "swim.rs"]
+pub mod swim;
+#[path = "gesture.rs"]
+pub mod gesture;
+#[path = "poke.rs"]
+pub mod poke;
 #[path = "food.rs"]
 mod food;
 #[path = "fingers.rs"]
@@ -95,6 +101,8 @@ struct Frame {
     /// How much larger than its skeleton the title draws the player ([`body_size`]).
     size: f32,
     view: Matrix,
+    /// The head's turn in the room that goes with `view`.
+    level: Option<Q>,
     targets: [Option<Target>; 2],
     posture: body::Posture,
     facing: Facing,
@@ -241,7 +249,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         if let Some((axes, view)) = basis(body).zip(basis(cam)) {
             let v = add(add(scale(axes[0], muzzle[0]), scale(axes[1], muzzle[1])), scale(axes[2], muzzle[2]));
             let axis = if gunplay::is_gun(c.handle) { view.map(|a| dot(a, v)) } else { AHEAD };
-            vr::set_visual_attachment(Some(axis));
+            vr::set_visual_attachment(Some(axis), vr::camera_level());
             static KEPT: AtomicUsize = AtomicUsize::new(0);
             let n = KEPT.fetch_add(1, Relaxed);
             if n < 20 || n % 200 == 0 {
@@ -266,6 +274,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         body,
         size: body_size(player),
         view: cam,
+        level: vr::camera_level(),
         targets,
         posture,
         when: Instant::now(),
@@ -284,6 +293,12 @@ fn beyond(at: V) -> f32 {
     const ROOM: [[f32; 2]; 3] = [[-0.25, 0.25], [-0.20, 0.60], [-0.50, 0.95]];
     length(std::array::from_fn(|i| at[i] - at[i].clamp(ROOM[i][0], ROOM[i][1])))
 }
+/// The title has the look and the arms for something of its own. Not while it only has somebody in
+/// focus.
+pub(crate) fn title_looks() -> bool {
+    crate::mouselook::look_locked() && !gesture::focuses()
+}
+
 pub fn camera(cam: Matrix, moved: V) {
     let base = BASE.load(Acquire);
     if base == 0 {
@@ -297,7 +312,7 @@ pub fn camera(cam: Matrix, moved: V) {
         && crate::firstperson::on()
         && !arms_are_the_titles()
         && !crate::vehicle::is_cinematic_camera_active()
-        && !crate::mouselook::look_locked()
+        && !title_looks()
     {
         capture(base, cam, moved)
     } else {
@@ -334,7 +349,7 @@ fn publish(frame: Option<Frame>) {
     let mut current = ACTOR.lock().unwrap_or_else(|e| e.into_inner());
     if player != PLAYER.load(Relaxed) || instance != INSTANCE.load(Relaxed) {
         *WRISTS.lock().unwrap_or_else(|e| e.into_inner()) = [None, None];
-        vr::set_visual_attachment(None);
+        vr::set_visual_attachment(None, None);
         *BINDINGS.lock().unwrap_or_else(|e| e.into_inner()) = [None, None];
         *SOCKETS.lock().unwrap_or_else(|e| e.into_inner()) = [None, None];
         SKELETON.store(0, Release);
@@ -1908,7 +1923,7 @@ pub unsafe fn before(s: usize, out: usize) -> Option<Restore> {
         || arms_are_the_titles()
         || !vr::head_tracking_live()
         || crate::vehicle::is_cinematic_camera_active()
-        || crate::mouselook::look_locked()
+        || title_looks()
     {
         return None;
     }
@@ -2744,6 +2759,7 @@ mod tests {
         let s = skeleton.as_ptr() as usize;
         let saved = buffer.clone();
         let frame = Frame {
+            level: None,
             when: Instant::now(),
             player: 1,
             instance: 2,
@@ -2795,6 +2811,7 @@ mod tests {
             let actor = ped.as_ptr() as usize;
             let base = std::ptr::addr_of!(actor) as usize - PLAYER_SLOT;
             let frame = Frame {
+                level: None,
                 when: Instant::now(),
                 player: actor,
                 instance: ped[5],
@@ -2886,6 +2903,7 @@ mod tests {
             assert_eq!(draw(), prop);
             crate::firstperson::set(true);
             *ACTOR.lock().unwrap() = Some(Frame {
+                level: None,
                 targets: [frame.targets[0], None],
                 ..frame
             });
@@ -2898,6 +2916,7 @@ mod tests {
             assert!(unsafe { before(s, out) }.is_none());
             vr::set_in_vehicle(false);
             *ACTOR.lock().unwrap() = Some(Frame {
+                level: None,
                 when: Instant::now() - Duration::from_secs(1),
                 ..frame
             });
@@ -2909,6 +2928,7 @@ mod tests {
             let next = second.as_ptr() as usize;
             BASE.store(std::ptr::addr_of!(next) as usize - PLAYER_SLOT, Release);
             publish(Some(Frame {
+                level: None,
                 player: next,
                 instance: second[5],
                 when: Instant::now(),
@@ -2934,6 +2954,7 @@ mod tests {
             assert!(unsafe { before(s, out) }.is_none());
             BASE.store(base, Release);
             publish(Some(Frame {
+                level: None,
                 when: Instant::now(),
                 ..frame
             }));
@@ -3678,8 +3699,10 @@ fn note_in_hand(entity: usize, lookup: extern "system" fn(u32) -> usize) {
             return None;
         }
         let path = bone_path(bone);
-        static LAST: AtomicUsize = AtomicUsize::new(usize::MAX);
-        if LAST.swap(bone, Relaxed) != bone {
+        // Those on the body are seen in turn with the one in the hand: each place is told once.
+        static TOLD: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+        let bit = 1u64 << (bone % 64);
+        if TOLD[bone / 64 % 16].fetch_or(bit, Relaxed) & bit == 0 {
             vr::log_msg(&format!("vr: weapon in a vehicle handle={handle:08x} bone={bone} on={path}"));
         }
         in_a_hand(&path).then_some(&WEAPON_SEEN)
@@ -3899,7 +3922,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
         || !crate::firstperson::on()
         || !vr::head_tracking_live()
         || crate::vehicle::is_cinematic_camera_active()
-        || crate::mouselook::look_locked()
+        || title_looks()
     {
         return;
     }
@@ -4237,6 +4260,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 new[3][..3].copy_from_slice(&sub(palm, sector));
             }
             let phone = own < 0 && attached_to(record, player) && is_phone(entity);
+            let mut in_hand = side;
             if phone {
                 larger = vr::phone_size();
                 PHONE_SEEN.store(now_ms(), Relaxed);
@@ -4247,6 +4271,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                     if let Some(left) = other.map(|l| &l.motion) {
                         new = in_the_other_hand(new, (world(body[3]), axes), wrist, left);
                         (wrist, socket) = (left, mirrored(socket));
+                        in_hand = 0;
                         PHONE_LEFT.store(now_ms(), Relaxed);
                     }
                     let at = add(wrist.to, qrot(wrist.rotation, socket));
@@ -4272,6 +4297,15 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                     row[..3].copy_from_slice(&axis);
                 }
             }
+            if phone {
+                let free = 1 - in_hand;
+                let tip = wrists[free].as_ref().filter(|w| live(w) && frame.targets[free].is_some()).and_then(|w| {
+                    let (axes, at) = (basis(body)?, gunplay::pointing_at(free)?);
+                    let at = add(w.motion.to, qrot(w.motion.rotation, at));
+                    Some((0..3).fold(world(body[3]), |p, k| add(p, scale(axes[k], at[k]))))
+                });
+                poke::over(entity, &new, larger, &frame.view, free, tip);
+            }
             let spun = (side == 1 && own >= 0 && !part).then(|| spin::turned(handle)).flatten();
             let shown = spun.map_or(new, |(angle, open)| spin::turn(new, gunplay::finger_at(handle), angle, open));
             unsafe {
@@ -4281,7 +4315,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 // Use the same view-space axis as the original model marker.
                 if let (Some(axes), Some(axis)) = (basis(frame.view), unit(xyz(new[0]))) {
                     let gun = gunplay::is_gun(handle);
-                    vr::set_visual_attachment(Some(if gun { axes.map(|a| dot(a, axis)) } else { AHEAD }));
+                    vr::set_visual_attachment(Some(if gun { axes.map(|a| dot(a, axis)) } else { AHEAD }), frame.level);
                 }
             }
             if PROP_COUNT.fetch_add(1, Relaxed) % 600 == 0 {

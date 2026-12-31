@@ -4,12 +4,17 @@
 //! a vehicle came by a cheat.
 //!
 //! The title's functions are from viper-community/viper (GPL-3.0-or-later), as are the hashes of the
-//! vehicles.
+//! vehicles. The places are from GTADB.ORG's landmarks (CC BY 4.0, https://map.gtadb.org), their
+//! height was measured.
 use super::*;
 use std::sync::atomic::AtomicU32;
 
 /// A gun by its name's hash, and what it is called.
 pub type Gun = (u32, &'static str);
+/// The same of a vehicle.
+type Ride = (u64, &'static str);
+/// A place on the ground (m), and what it is called.
+type Spot = ([f32; 3], &'static str);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -27,6 +32,7 @@ pub enum Tool {
     Boat,
     Plane,
     Helicopter,
+    Travel,
     Ammo,
     Unhurt,
     Police,
@@ -34,7 +40,7 @@ pub enum Tool {
 use Tool::*;
 
 impl Tool {
-    pub const ALL: [Self; 16] = [Pistol, Revolver, Smg, Rifle, Shotgun, Sniper, MachineGun, Launcher, Car, Motorcycle, Boat, Plane, Helicopter, Ammo, Unhurt, Police];
+    pub const ALL: [Self; 17] = [Pistol, Revolver, Smg, Rifle, Shotgun, Sniper, MachineGun, Launcher, Car, Motorcycle, Boat, Plane, Helicopter, Travel, Ammo, Unhurt, Police];
 
     fn bit(self) -> u32 {
         1 << self as u32
@@ -48,7 +54,7 @@ impl Tool {
     /// Its name, what it does, and what its button says.
     pub fn about(self) -> (&'static str, &'static str, &'static str) {
         const KEEPS: &str = "Go through the list, then confirm the one you want. It goes to a free place on your body and stays in your save game. With no place free you drop the gun of that kind that is in your hand.";
-        const COMES: &str = "It appears next to you, so stand where there is room. The game notes that a cheat was used.";
+        const COMES: &str = "Go through the list, then confirm the one you want. It appears about ten metres ahead of you, so face open ground. The game notes that a cheat was used.";
         match self {
             Pistol => ("Pistols", KEEPS, "Choose One"),
             Revolver => ("Revolvers", KEEPS, "Choose One"),
@@ -58,11 +64,12 @@ impl Tool {
             Sniper => ("Sniper Rifles", KEEPS, "Choose One"),
             MachineGun => ("Machine Guns", KEEPS, "Choose One"),
             Launcher => ("Launchers", KEEPS, "Choose One"),
-            Car => ("Sports Car", COMES, "Bring It Here"),
-            Motorcycle => ("Motorcycle", COMES, "Bring It Here"),
-            Boat => ("Boat", "It appears next to you, so stand in the water. The game notes that a cheat was used.", "Bring It Here"),
-            Plane => ("Plane", "It appears next to you and is wide, so stand on open ground like a beach, away from trees and poles. The game notes that a cheat was used.", "Bring It Here"),
-            Helicopter => ("Helicopter", COMES, "Bring It Here"),
+            Car => ("Cars", "Go through the list, then confirm the one you want. It appears about ten metres ahead of you, so face open ground. In the tank hold the right grip and pull the right trigger to shoot. The game notes that a cheat was used.", "Choose One"),
+            Motorcycle => ("Motorcycles", COMES, "Choose One"),
+            Boat => ("Boats", "Go through the list, then confirm the one you want. It appears about ten metres ahead of you, so face the water. The game notes that a cheat was used.", "Choose One"),
+            Plane => ("Planes", "Go through the list, then confirm the one you want. It appears about ten metres ahead of you and is wide: face a runway, a wide road or a beach. Places below takes you to one. The LAZER starts unarmed: hold both grips and the left trigger, and choose a gun on the wheel.", "Choose One"),
+            Helicopter => ("Helicopters", "Go through the list, then confirm the one you want. It appears about ten metres ahead of you, so face open ground, away from trees, poles and wires. The game notes that a cheat was used.", "Choose One"),
+            Travel => ("Places", "Go through the list, then confirm the one you want. You are there at once, on foot. Runways and airfields have room for planes. The shooting range is the game's own: its shop sells the pass. Not during a mission.", "Choose One"),
             Ammo => ("Endless Ammunition", "What you carry for your weapons does not run out. You still reload. Until you end the game.", ""),
             Unhurt => ("Never Hurt", "Nothing hurts you. Until you end the game.", ""),
             Police => ("No Police", "The police does not look for you, whatever you do. Until you end the game.", ""),
@@ -106,15 +113,27 @@ impl Tool {
         }
     }
 
-    pub fn vehicle(self) -> Option<u64> {
-        Some(match self {
-            Car => 0x4892_BE1F_9E76_DE37,
-            Motorcycle => 0xBBE5_73F0_B7DA_49A8,
-            Boat => 0x1894_B0C6_83E7_E218,
-            Plane => 0xF9C6_1F0E_9075_2BED,
-            Helicopter => 0x7261_F9EA_A39B_720E,
-            _ => return None,
-        })
+    fn rides(self) -> &'static [Ride] {
+        match self {
+            Car => &[(0x4892_BE1F_9E76_DE37, "Bravado Banshee"), (0x5416_13F9_417C_82BA, "Pegassi Infernus"), (0xAC66_DA55_BED1_EB5F, "Gallivanter Baller"), (0x42DC_813E_B4C3_3611, "Canis Kamacho"), (0x9F17_4535_F077_6A5B, "Fire Engine"), (0x3E44_C05A_19E2_EBBD, "APC"), (0x833F_7939_ECB6_A4E3, "Rhino Tank, Shoots")],
+            Motorcycle => &[(0xBBE5_73F0_B7DA_49A8, "Dinka Double-T"), (0x10D3_23D5_55AC_74DB, "Maibatsu Sanchez"), (0xA31E_FFE4_28B7_274C, "Western Nightblade"), (0x70D5_4E4D_4361_6BCB, "BMX")],
+            Boat => &[(0x1894_B0C6_83E7_E218, "Shitzu Squalo"), (0x22E9_AE3C_D4DC_5EFF, "Jet Ski"), (0x1088_0FEC_5B24_5C35, "Airboat"), (0xBACE_FD45_7E06_5833, "Marquis Sailing Boat")],
+            Plane => &[(0xF9C6_1F0E_9075_2BED, "Lapwing Mallard"), (0x67A1_CBFE_0ADD_FD54, "Lapwing Mammatus"), (0xAFBE_2516_20DA_F34D, "Dodo, Lands on Water"), (0xA445_99A2_25B9_44EE, "Bottcher Duster"), (0xA12D_0ADF_B58E_0BC1, "Shamal Jet"), (0x6C00_88BE_0B14_40A1, "P-996 LAZER, Shoots")],
+            Helicopter => &[(0x7261_F9EA_A39B_720E, "Maverick"), (0x82DB_2B6C_2C21_A79A, "Swift"), (0x964E_35F7_7D2E_6F77, "Buzzard"), (0xA71A_14DE_62AB_C578, "Sea Sparrow"), (0x8BE7_2B31_90F3_264E, "Valkyrie"), (0x2716_9B29_EB40_B641, "Cargobob")],
+            _ => &[],
+        }
+    }
+
+    fn spots(self) -> &'static [Spot] {
+        match self {
+            Travel => &SPOTS,
+            _ => &[],
+        }
+    }
+
+    /// The names of what one can be chosen from.
+    pub fn list(self) -> impl Iterator<Item = &'static str> {
+        self.guns().iter().map(|g| g.1).chain(self.rides().iter().map(|r| r.1)).chain(self.spots().iter().map(|s| s.1))
     }
 }
 
@@ -138,23 +157,22 @@ const DROP: (u64, usize) = (0x1ACC_EB7B_C3D6_19F5, 0x04A8_BBB0);
 /// How long the title gets to take a dropped gun out of the inventory.
 const MAKES_ROOM: Duration = Duration::from_millis(1500);
 
-static ASKED: AtomicU32 = AtomicU32::new(0);
 /// The gun that was chosen last, since when, and whether another was dropped for it.
 static WANTED: Mutex<Option<(Tool, u32, Instant, bool)>> = Mutex::new(None);
 static ON: AtomicU32 = AtomicU32::new(0);
 static SAID: Mutex<Option<(Tool, &'static str)>> = Mutex::new(None);
 
-/// Done after the title's next tick.
-pub fn ask(tool: Tool) {
-    say(tool, "Coming");
-    ASKED.fetch_or(tool.bit(), std::sync::atomic::Ordering::AcqRel);
-}
-
-/// The same for one of its guns.
-pub fn ask_gun(tool: Tool, which: usize) {
+/// One of its guns or vehicles, after the title's next tick.
+pub fn ask(tool: Tool, which: usize) {
     if let Some(&(hash, _)) = tool.guns().get(which) {
         say(tool, "Coming");
         *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((tool, hash, Instant::now(), false));
+    } else if let Some(&(model, _)) = tool.rides().get(which) {
+        say(tool, "Coming");
+        *CALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some((tool, model));
+    } else if let Some(&(to, _)) = tool.spots().get(which) {
+        say(tool, "Going");
+        *GOING.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, Instant::now(), false));
     }
 }
 
@@ -170,25 +188,90 @@ pub fn is_on(tool: Tool) -> bool {
     ON.load(Acquire) & tool.bit() != 0
 }
 
-/// The vehicle that was asked for last, and when.
-static CAME: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
-/// How long and how near to the player it is looked for (s, m).
-const COMES_WITHIN: f32 = 8.0;
+/// The vehicle to bring.
+static CALLED: Mutex<Option<(Tool, u64)>> = Mutex::new(None);
+/// The vehicle that was asked for last, when, and once it is there how long that took (s).
+static CAME: Mutex<Option<(Tool, u64, Instant, Option<f32>)>> = Mutex::new(None);
+/// How long and how near to the player it is looked for (s, m): the title may have to read it from
+/// the disk first. Once there it may still hang in the air for so long (s).
+const COMES_WITHIN: f32 = 20.0;
+const SETTLES: f32 = 6.0;
 const COMES_NEAR: f32 = 40.0;
 const VEHICLES: usize = 0x0ABB_E8C8;
 
 /// The title puts it in the air and leaves it there until something touches it.
 fn let_it_down(base: usize, player: usize) {
     let mut came = CAME.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((model, at)) = *came else { return };
-    if at.elapsed().as_secs_f32() > COMES_WITHIN {
+    let Some((tool, model, at, there)) = *came else { return };
+    let since = at.elapsed().as_secs_f32();
+    if since > there.map_or(COMES_WITHIN, |t| t + SETTLES) {
+        if there.is_none() {
+            vr::log_msg(&format!("vr: test tools: {tool:?} did not come"));
+            say(tool, "Did Not Come");
+        }
         *came = None;
         return;
     }
     let (Some(pool), Some(here)) = (grab::Pool::at(base + VEHICLES), read::<[f32; 4]>(player + 0x70).map(world)) else { return };
     let mut near = Vec::new();
     pool.near(0..pool.slots, &[here], COMES_NEAR, &mut near);
-    near.into_iter().for_each(|t| grab::wake(base, t, model));
+    let here = near.into_iter().fold(false, |here, t| grab::wake(base, t, model) || here);
+    if here && there.is_none() {
+        vr::log_msg(&format!("vr: test tools: {tool:?} came after {since:.1} s"));
+        say(tool, "It Is Here");
+        *came = Some((tool, model, at, Some(since)));
+    }
+}
+
+const SPOTS: [Spot; 13] = [
+    ([-2811.4, -258.9, 4.9], "Vice City Airport, Runway"),
+    ([-2776.1, -4420.5, 2.1], "Southpoint Airfield"),
+    ([-7338.6, 3253.2, 5.7], "Wild Hog Airfield"),
+    ([-6947.0, -6396.0, 3.2], "Mile Zero Air Station, Military"),
+    ([1958.1, 314.5, 3.9], "Ocean Beach"),
+    ([1359.7, -108.4, 3.4], "Vice Beach Marina"),
+    ([-2567.0, -5888.8, 3.0], "Key Lento Marina"),
+    ([-513.5, -45.7, 2.6], "Vice City Downtown"),
+    // The title's own: its shop sells what one needs to shoot there.
+    ([-2317.6, 1231.7, 6.2], "Griffin Shooting Range"),
+    ([-3299.3, 1461.6, 5.2], "Swampy Sal's"),
+    ([-4006.9, 4756.0, 25.9], "Thrillbilly Mud Club"),
+    ([-6733.3, 2323.3, 19.0], "Gellhorn Raceway"),
+    ([-3430.0, 6370.2, 403.6], "Mount Kalaga"),
+];
+
+/// Where the player is taken, since when, and whether they were put there yet.
+static GOING: Mutex<Option<(V, Instant, bool)>> = Mutex::new(None);
+/// How long the ground there may take to load (s). Who falls this far below it (m) is put back.
+const LOADS_WITHIN: f32 = 25.0;
+const FELL: f32 = 2.0;
+
+fn go(base: usize, player: usize) {
+    static KNOWN: OnceLock<bool> = OnceLock::new();
+    let mut going = GOING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((to, since, there)) = *going else { return };
+    if !there && (crate::vehicle::vehicle().is_some() || !*KNOWN.get_or_init(|| grab::there(base, &[grab::PLACE]))) {
+        *going = None;
+        say(Travel, if crate::vehicle::vehicle().is_some() { "Get Out First" } else { "Not in This Version" });
+        return;
+    }
+    let Some(here) = read::<[f32; 4]>(player + 0x70).map(world) else { return };
+    // Somewhere else by now: walked off, or the title took them away.
+    let left = there && (here[0] - to[0]).hypot(here[1] - to[1]) > 30.0;
+    if left || since.elapsed().as_secs_f32() > LOADS_WITHIN {
+        *going = None;
+        return;
+    }
+    if !there || here[2] < to[2] - FELL {
+        let above = [to[0], to[1], to[2] + 0.3];
+        // SAFETY: on the title's own thread with a live player, and the command was checked.
+        unsafe { grab::run(base, grab::PLACE, grab::Args::default().entity(grab::handle(base, player)).vector(above).yes(false).yes(false).yes(false).slot(0), 0) };
+        if !there {
+            vr::log_msg(&format!("vr: test tools: taken from {here:.0?} to {to:.0?}"));
+            say(Travel, "You Are There");
+            *going = Some((to, Instant::now(), true));
+        }
+    }
 }
 
 /// How the last one went.
@@ -312,21 +395,21 @@ pub fn tick() {
     // For test runs without the menu.
     static FROM_START: OnceLock<()> = OnceLock::new();
     FROM_START.get_or_init(|| set(Unhurt, is_on(Unhurt) || std::env::var_os("LARP_NO_DAMAGE").is_some_and(|v| v == "1")));
-    let (asked, on, was) = (ASKED.load(Acquire), ON.load(Acquire), WAS.load(Acquire));
-    let waits = CAME.lock().unwrap_or_else(|e| e.into_inner()).is_some() || WANTED.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-    if base == 0 || ((asked | on | was) == 0 && !waits) {
+    let (on, was) = (ON.load(Acquire), WAS.load(Acquire));
+    let waits = CALLED.lock().unwrap_or_else(|e| e.into_inner()).is_some() || CAME.lock().unwrap_or_else(|e| e.into_inner()).is_some() || WANTED.lock().unwrap_or_else(|e| e.into_inner()).is_some() || GOING.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    if base == 0 || ((on | was) == 0 && !waits) {
         return;
     }
     let Some(player) = read::<usize>(base + PLAYER_SLOT).filter(|&p| p >= 65536 && crate::vehicle::in_world()) else { return };
     let Some(id) = read::<u32>(player + 0x9c) else { return };
-    for tool in Tool::ALL.into_iter().filter(|t| asked & t.bit() != 0) {
-        ASKED.fetch_and(!tool.bit(), std::sync::atomic::Ordering::AcqRel);
-        let how = if let Some(model) = tool.vehicle().filter(|_| known(base, BRING)) {
+    let called = CALLED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((tool, model)) = called {
+        let how = if known(base, BRING) {
             // SAFETY: on the title's own thread, where its cheats run, and the function was checked.
             let bring: extern "system" fn(u64) = unsafe { std::mem::transmute(base + BRING.1) };
             bring(model);
-            *CAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((model, Instant::now()));
-            "It Is Here"
+            *CAME.lock().unwrap_or_else(|e| e.into_inner()) = Some((tool, model, Instant::now(), None));
+            "Coming"
         } else {
             "Not in This Version"
         };
@@ -335,6 +418,7 @@ pub fn tick() {
     }
     give_wanted(base, player, id);
     let_it_down(base, player);
+    go(base, player);
     // The title sets some of these again.
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if on == was && last.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
@@ -374,7 +458,7 @@ mod tests {
     #[test]
     fn every_tool_does_one_thing() {
         for t in Tool::ALL {
-            assert_eq!([t.stays(), !t.guns().is_empty(), t.vehicle().is_some()].iter().filter(|x| **x).count(), 1, "{t:?}");
+            assert_eq!([t.stays(), !t.guns().is_empty(), !t.rides().is_empty(), !t.spots().is_empty()].iter().filter(|x| **x).count(), 1, "{t:?}");
             assert_eq!(t.about().2.is_empty(), t.stays(), "{t:?}");
         }
     }

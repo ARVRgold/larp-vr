@@ -80,7 +80,7 @@ pub(super) fn button(key: &str) -> Option<String> {
         "LS" => "B",
         "RS" => "Right stick click",
         "Focus" => "Both sticks clicked",
-        "Menu" => "Both grips + A",
+        "Menu" => "Menu button, left hand",
         "View" if by_hand || phone_on_b() => "B twice",
         "DpadUp" if phone_on_b() => "B",
         "DpadUp" => return to("up"),
@@ -177,7 +177,7 @@ fn keys() -> Vec<(&'static str, Vec<Key>)> {
         ("Menus and view", vec![
             key("Both grips + X", "This menu", BOTH | pad::X, "Opens and closes this menu anywhere in the game."),
             key("Both grips + Y", "Recenter the view", BOTH | pad::Y, "Sit or stand the way you play and look ahead. Hold both grips and press Y: the view then faces that way."),
-            key("Both grips + A", "Pause menu", BOTH | pad::A | pad::MENU, "The game's own menu, with the map, saving and settings. The menu button on the left controller does the same, unless SteamVR takes it."),
+            key("Menu button, left hand", "Pause menu", pad::MENU, "The game's own menu, with the map, saving and settings. If SteamVR takes this button for itself, both grips + A do the same."),
         ]),
         ("On foot", foot),
         ("Phone, map and D-pad", phone),
@@ -228,8 +228,15 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         }));
         foot.insert(9, key("Either grip on a person", "Grab them", BOTH, "With empty hands, reach out until you touch someone. When the controller buzzes, squeeze that grip to hold them. Open your hand to let go. This starts a fight."));
     }
+    if vr::hand_gestures() != 0 {
+        foot.insert(9, key("Wave", "Greet people", pad::FACE, "With empty hands, look at someone, hold an open hand up and wave. It also calms down someone you have made angry."));
+        foot.insert(10, key("Back of a hand, trigger", "The finger", pad::LEFT_TRIGGER | pad::RIGHT_TRIGGER, "With empty hands, look at someone, raise one hand with the back of it to them and pull its trigger. Leave the grip open. They will not like it."));
+    }
     if vr::hand_climb() != 0 {
         foot.insert(9, key("Either grip on a ladder", "Climb", BOTH, "Walk up to a ladder to get on it. Then close a grip and pull your hand down, hand over hand. Push it up to go down. The left stick climbs as well."));
+    }
+    if vr::hand_swim() != 0 {
+        foot.insert(9, key("Pull your hands back in water", "Swim", BOTH, "Reach ahead and pull both hands back towards you, or one after the other: you swim where you look. Keep pulling to go faster. The left stick swims as well."));
     }
     if vr::hand_food() != 0 {
         foot.insert(9, key("Hand to your mouth", "Eat, drink", pad::FACE, "With food or a drink in your hand: each time you bring it to your mouth you take a bite or a sip."));
@@ -253,6 +260,9 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
             key("Hold right grip", "Phone: weapon wheel", pad::RIGHT_GRIP, "While the phone is out: hold the right grip to choose a weapon. The phone goes away for that, and comes back if you choose none."),
         ]
     };
+    if vr::phone_touch() != 0 {
+        phone.push(key("A finger on the phone", "Phone: stroke, tap", pad::FACE, "While the phone is out, with the other hand empty: stroke the screen to move what is marked, tap it to open that, and tap the phone's own button below the screen to go back."));
+    }
     phone.extend([
         if vr::manual_reload() != 0 || phone_on_b() {
             key("B twice", "Map", pad::B, "Tap B twice quickly, on foot with empty hands or at the wheel. B closes the map.")
@@ -353,10 +363,12 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         air.splice(0..0, [
             key("Hold right grip, tilt your hand", "The stick", pad::RIGHT_GRIP, "Squeeze it wherever your hand is comfortable: that is the middle. Tilt your hand forward to dive, back to climb, to a side to roll there. Let go and the stick is straight again."),
             key("Hold left grip, move your hand", "The power", pad::LEFT_GRIP, "In a helicopter up climbs, down sinks, and letting go hovers. In a plane forward is faster and back is slower or brakes, and the throttle stays where you leave it."),
-            key("Both grips, right trigger", "Shoot", pad::RIGHT_TRIGGER | BOTH, "With both hands on the controls the right trigger fires and the left one aims, if the aircraft has weapons. With one hand on them the triggers are the power, as without."),
-            key("Both grips + A", "Pause menu", BOTH | pad::A, "Also the way to this menu while both hands fly, because X turns the nose there: both grips + A first, then both grips + X."),
+            key("Both grips, right trigger", "Shoot", pad::RIGHT_TRIGGER | BOTH, "With both hands on the controls the right trigger fires. An armed plane starts with no gun chosen. With one hand on the controls the triggers are the power, as without."),
+            key("Both grips, left trigger", "Choose a gun", pad::LEFT_TRIGGER | BOTH, "Hold it: the weapon wheel opens, with the guns of an armed plane on it. Point at one, or push the right stick to it, and let go of the trigger."),
+            key("Right stick left, right", "Turn the nose", pad::RIGHT_STICK, "As the pedals do. In a helicopter that is how you turn on the spot. A plane turns by rolling to a side and pulling back. In third person the stick turns the camera instead: X and B turn the nose there."),
         ]);
     }
+    air.push(key("Hold Y", "Get out", pad::Y, "Half a second. A tap does nothing, so you do not jump out by mistake."));
     if !no_dpad() {
         let (dpad, lit) = dpad();
         air.push(key(dpad, "D-pad", lit, "In an aircraft the D-pad is on the button chosen under D-Pad Modifier."));
@@ -365,7 +377,7 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         ("Menus and view", vec![
             key("Both grips + X", "This menu", BOTH | pad::X, "Opens and closes this menu anywhere in the game. In a vehicle squeeze both grips at the same moment."),
             key("Both grips + Y", "Recenter the view", BOTH | pad::Y, "Sit or stand the way you play and look ahead. Hold both grips and press Y: the view then faces that way."),
-            key("Both grips + A", "Pause menu", BOTH | pad::A | pad::MENU, "The game's own menu, with the map, saving and settings. The menu button on the left controller does the same, unless SteamVR takes it."),
+            key("Menu button, left hand", "Pause menu", pad::MENU, "The game's own menu, with the map, saving and settings. If SteamVR takes this button for itself, both grips + A do the same."),
             key("Left grip, right grip", "Game menus: change tab", BOTH, "In the game's own menus: left for the tab before, right for the next one. The game shows them as LG and RG, or LB and RB."),
         ]),
         ("On foot", foot),
@@ -605,6 +617,7 @@ fn steps() -> Vec<Step> {
         after(FOOT, step("Left stick", "Push it to walk.", pad::LEFT_STICK, 900, |n| n.walks())),
         after(FOOT, step("Right stick", "Push it left or right to turn.", pad::RIGHT_STICK, 500, |n| n.pad.right_x.abs() > 0.5)),
         after(FOOT, step("Left stick click", "Press it in while you walk, to run.", pad::LEFT_CLICK, 0, |n| n.pad.left_stick_click && n.walks())),
+        after(FOOT, step("Both sticks clicked", "The focus mode of the game: press both sticks in together.", pad::LEFT_CLICK | pad::RIGHT_CLICK, 0, |n| n.pad.left_stick_click && n.pad.right_stick_click)),
         after(FOOT, step("A", "Jumps, or climbs over what is in front of you.", pad::A, 0, |n| n.pad.a && !n.both())),
         after(FOOT, if by_hand {
             step("Right stick click", "Crouches. Again: stands up. Held in for half a second next to a wall it takes cover.", pad::RIGHT_CLICK, 0, |n| n.pad.right_stick_click)
@@ -643,7 +656,7 @@ fn steps() -> Vec<Step> {
     } else if phone_on_b() {
         all.push(after(EMPTY, step("B twice, quickly", "Opens the map. B closes it again.", pad::B, 0, |n| n.map)));
     } else {
-        all.push(step("Both grips + A", "Opens the game's menu. The map is there too.", BOTH | pad::A, 0, |n| n.both() && n.pad.a));
+        all.push(step("Menu button, left hand", "Opens the game's menu. The map is there too.", pad::MENU, 0, |n| n.pad.menu || (n.both() && n.pad.a)));
     }
     if !by_hand && !no_dpad() {
         let (how, lit) = dpad();
@@ -971,9 +984,9 @@ fn at_the_controls(helicopter: bool) -> Panel {
     } else {
         ("Flying a plane", "Left grip: hand forward is faster, back slower.")
     };
-    let lines = ["Right grip: tilt your hand, that is the stick.", power, "X turns the nose left, B turns it right.", "Both grips: the right trigger shoots."];
+    let lines = ["Right grip: tilt your hand, that is the stick.", power, "Right stick left or right: turns the nose.", "Both grips: right trigger shoots, left chooses the gun."];
     let lines = lines.into_iter().map(|line| span(1, line, Tone::Text)).collect();
-    board(vec![span(1, title, Tone::Heading)], BOTH | pad::X | pad::B, lines, "Without a grip: left stick steers, triggers are the power.")
+    board(vec![span(1, title, Tone::Heading)], BOTH | pad::RIGHT_STICK, lines, "Without a grip: left stick steers, triggers are the power.")
 }
 
 fn armed_at_the_wheel() -> Panel {

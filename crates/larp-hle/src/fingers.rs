@@ -11,6 +11,10 @@ const PULLED: f32 = 0.03;
 /// A hand at rest, open, and one closed to a fist.
 const OPEN: Fingers = [[14.0, 34.0, 4.0, 4.0], [3.0, 6.0, 8.0, 5.0], [0.0, 14.0, 20.0, 12.0], [-3.0, 18.0, 24.0, 14.0], [-6.0, 20.0, 26.0, 16.0]];
 const SHUT: Fingers = [[46.0, -4.0, 28.0, 20.0], [1.0, 72.0, 88.0, 44.0], [0.0, 76.0, 90.0, 46.0], [-1.0, 78.0, 90.0, 46.0], [-2.0, 78.0, 88.0, 46.0]];
+/// A fist with the middle finger up.
+pub(super) const MIDDLE: Fingers = [SHUT[0], SHUT[1], [0.0, 4.0, 6.0, 4.0], SHUT[3], SHUT[4]];
+/// A fist with the index finger out.
+pub(super) const POINT: Fingers = [SHUT[0], [0.0, 3.0, 5.0, 3.0], SHUT[2], SHUT[3], SHUT[4]];
 /// The thumb away from the controller while the others are closed: up.
 const THUMB_UP: [f32; 4] = [10.0, 66.0, 0.0, 0.0];
 /// The hand is closed before the grip counts as pressed, at a half: a light squeeze is a gesture and

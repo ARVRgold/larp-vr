@@ -92,8 +92,15 @@ static LAST_GLOBAL_SHIFT: Mutex<Option<([f32; 3], [f32; 3])>> = Mutex::new(None)
 static LAST_MELEE_SWING: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 /// `LARP_VR_VEH_TILT=0..1`: fraction of vehicle pitch inherited by the VR cockpit camera
-/// (0.0 = locked level horizon, 0.35 = gentle slope feel, 1.0 = full cabin pitch, default).
+/// (0.0 = locked level horizon, 0.35 = gentle slope feel, 1.0 = full cabin pitch, default). The
+/// settings `plane_lean` and `vehicle_lean` go before it.
 fn veh_tilt() -> f32 {
+    match if crate::vehicle::in_plane() { larp_gpu::vr::plane_lean() } else { larp_gpu::vr::vehicle_lean() } {
+        0 => return 0.0,
+        1 => return 0.5,
+        2 => return 1.0,
+        _ => {}
+    }
     static TILT: OnceLock<f32> = OnceLock::new();
     *TILT.get_or_init(|| {
         std::env::var("LARP_VR_VEH_TILT")
@@ -756,7 +763,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 // Another camera of the title turns the view along with it, and where one begins
                 // or ends the player looks where the title does.
                 let away = shot == Shot::Away;
-                let look_locked = crate::mouselook::look_locked() || away;
+                let look_locked = crate::arm_ik::title_looks() || away;
                 let target_yaw = {
                     static WAS_AWAY: AtomicBool = AtomicBool::new(false);
                     if WAS_AWAY.swap(away, Ordering::Relaxed) != away {
