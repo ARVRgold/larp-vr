@@ -34,6 +34,21 @@ const RAISED: Duration = Duration::from_millis(2000);
 /// The left stick is gas and brake from here, and all of it there: not already when it steers.
 const STICK_FROM: f32 = 0.25;
 const STICK_FULL: f32 = 0.9;
+/// This far off its side (degrees) the stick drives a little, and from the second on fully: a sharp
+/// turn needs gas, too.
+const STICK_OFF_SIDE: [f32; 2] = [10.0, 40.0];
+const STICK_LITTLE: f32 = 0.25;
+
+/// What the left stick gives at the wheel besides steering: gas, or below zero the brake.
+fn stick_gas([x, y]: [f32; 2]) -> f32 {
+    let far = ((x.hypot(y) - STICK_FROM) / (STICK_FULL - STICK_FROM)).clamp(0.0, 1.0);
+    let off_side = y.abs().atan2(x.abs()).to_degrees() - STICK_OFF_SIDE[0];
+    if off_side < 0.0 {
+        return 0.0;
+    }
+    let part = (off_side / (STICK_OFF_SIDE[1] - STICK_OFF_SIDE[0])).min(1.0);
+    far * (STICK_LITTLE + (1.0 - STICK_LITTLE) * part) * y.signum()
+}
 const DRAW: Duration = Duration::from_millis(150);
 /// How long the right grip waits there for the trigger before it is LB: with a weapon out it aims.
 const EMPTY: Duration = Duration::from_millis(200);
@@ -338,13 +353,12 @@ impl Hands {
             (self.pulled, self.fire, self.raised) = (false, None, None);
         }
         if i.place == Place::Wheel && i.stick_drives && !out.stick_taken[1] {
-            let y = i.stick[1];
-            let part = ((y.abs() - STICK_FROM) / (STICK_FULL - STICK_FROM)).clamp(0.0, 1.0);
+            let gas = stick_gas(i.stick);
             // A trigger that drives already knows better.
-            if y > 0.0 && self.whose[0] != Whose::Car {
-                out.right_trigger = out.right_trigger.max(part);
-            } else if y < 0.0 && self.whose[1] != Whose::Car {
-                out.left_trigger = out.left_trigger.max(part);
+            if gas > 0.0 && self.whose[0] != Whose::Car {
+                out.right_trigger = out.right_trigger.max(gas);
+            } else if gas < 0.0 && self.whose[1] != Whose::Car {
+                out.left_trigger = out.left_trigger.max(-gas);
             }
         }
         if self.lb.step(lb, now) {
@@ -909,8 +923,15 @@ mod tests {
             [(0, false, 0.0, 1.0), (0, false, 1.0, 0.0), (0, false, 0.0, 0.0), (0, false, 0.3, 0.0), (0, false, 0.0, 0.7)]);
         // Never both at once: the trigger is meant.
         assert_eq!(seen(&[(0, at(1.0, [0.6, 0.0], false)), (100, at(0.0, [0.0; 2], false)), (200, at(-1.0, [0.0, 0.6], false))]), [(0, false, 0.6, 0.0), (0, false, 0.0, 0.0), (0, false, 0.0, 0.6)]);
-        // The steering hand's sideways push gives no gas.
-        assert_eq!(seen(&[(0, Held { stick: [0.97, 0.22], ..at(0.0, [0.0; 2], false) })])[0].3, 0.0);
+        // Pushed to the side it only steers. A little forward or back of it, it drives as well.
+        let gas = |deg: f32| {
+            let (sin, cos) = deg.to_radians().sin_cos();
+            let given = seen(&[(0, Held { stick: [sin, cos], ..at(0.0, [0.0; 2], false) })])[0];
+            given.3 - given.2
+        };
+        assert_eq!([82.0, 90.0, 98.0, -90.0].map(gas), [0.0; 4]);
+        assert!([79.0, -79.0].iter().all(|d| (0.25..0.3).contains(&gas(*d))) && [101.0, -101.0].iter().all(|d| (-0.3..-0.25).contains(&gas(*d))));
+        assert!([0.0, 45.0, -50.0].iter().all(|d| gas(*d) > 0.99) && [180.0, 135.0].iter().all(|d| gas(*d) < -0.99));
         assert_eq!(seen(&[(0, Held { stick_drives: false, ..at(1.0, [0.0; 2], false) })])[0].3, 0.0);
         // With the weapon out: gas from the stick, shots from the trigger, and the other one brakes.
         assert_eq!(seen(&[(0, at(1.0, [0.0; 2], true)), (100, at(1.0, [0.0, 1.0], true)), (900, at(1.0, [0.0, 1.0], true)), (1000, at(1.0, [0.0; 2], true)), (3100, at(1.0, [0.0; 2], true)), (3200, at(1.0, [1.0, 0.0], true))]),
