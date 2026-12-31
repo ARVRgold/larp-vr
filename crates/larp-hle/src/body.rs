@@ -141,6 +141,10 @@ impl Map {
     pub(super) fn is_body(&self, bone: usize) -> bool {
         self.parts.get(bone).is_some_and(|p| !matches!(p, Part::Loose | Part::Cuff(_)))
     }
+    /// Torso and legs (pelvis, spine, neck, legs), used for carrying unnamed outfit bones when squatting.
+    pub(super) fn is_torso(&self, bone: usize) -> bool {
+        matches!(self.parts.get(bone), Some(Part::Pelvis | Part::Spine(_) | Part::Neck | Part::Thigh(_) | Part::Calf(_) | Part::Foot(_)))
+    }
     /// The rest pose stands upright, looks ahead and has the size of a person.
     fn sane(&self) -> bool {
         let at = |b: usize| self.rest[b].1;

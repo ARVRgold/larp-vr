@@ -1185,15 +1185,16 @@ mod tests {
     #[test]
     fn target_vr_fov_preserves_zoomed_optics_and_overrides_non_scope_iron_sights() {
         // Gameplay (not a zoomed optic): overrides normal play AND non-scope iron sights (23.5 deg) to 95 deg.
-        assert_eq!(target_vr_fov(55.0, 95.0, false, false), Some(95.0));
-        assert_eq!(target_vr_fov(23.5, 95.0, false, false), Some(95.0));
-        assert_eq!(target_vr_fov(55.0, 0.0, false, false), None);
+        assert_eq!(target_vr_fov(55.0, 95.0, false, true, false), Some(95.0));
+        assert_eq!(target_vr_fov(23.5, 95.0, false, true, false), Some(95.0));
+        assert_eq!(target_vr_fov(55.0, 0.0, false, true, false), None);
         // Gameplay (true zoomed optic: binoculars / sniper scope): keeps native optical FOV untouched.
-        assert_eq!(target_vr_fov(25.0, 95.0, false, true), None);
-        assert_eq!(target_vr_fov(14.5, 95.0, false, true), None);
-        // Cutscenes keep upstream >= 30 deg behaviour.
-        assert_eq!(target_vr_fov(50.0, 95.0, true, false), Some(95.0));
-        assert_eq!(target_vr_fov(25.0, 95.0, true, false), None);
+        assert_eq!(target_vr_fov(25.0, 95.0, false, true, true), None);
+        assert_eq!(target_vr_fov(14.5, 95.0, false, true, true), None);
+        // Cutscenes in Full VR override all valid lenses (>= 5 deg); Screen mode returns None.
+        assert_eq!(target_vr_fov(50.0, 95.0, true, true, false), Some(95.0));
+        assert_eq!(target_vr_fov(25.0, 95.0, true, true, false), Some(95.0));
+        assert_eq!(target_vr_fov(50.0, 95.0, true, false, false), None);
     }
 
     #[test]
