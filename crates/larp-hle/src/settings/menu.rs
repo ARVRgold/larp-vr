@@ -273,6 +273,7 @@ enum VrRow {
     PerfOverlay,
     Fov,
     MenuScreen,
+    MenuInWorld,
     CutsceneView,
     MotionControls,
     AimEye,
@@ -436,6 +437,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::WorldScale,
     VrRow::HudScale,
     VrRow::MenuScreen,
+    VrRow::MenuInWorld,
     VrRow::CutsceneView,
     VrRow::ContentFilter,
     VrRow::NoNudity,
@@ -833,6 +835,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
             .collect(),
         VrRow::TimeOfDay => vec!["Auto".into(), "Morning (7:00)".into(), "Afternoon (14:00)".into(), "Evening (18:30)".into(), "Night (22:30)".into()],
         VrRow::PerfOverlay => vec!["Off".into(), "Small (One Line)".into(), "Medium (All Details)".into()],
+        VrRow::MenuInWorld => vec!["Flat Screen".into(), "In the World".into()],
         VrRow::MenuScreen => VR_MENU_SCREEN_STEPS
             .iter()
             .map(|&d| match d {
@@ -1005,6 +1008,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::TimeOfDay => (vr::time_of_day_mode() as usize).min(4),
         VrRow::PerfOverlay => larp_gpu::overlay::perf::size() as usize,
         VrRow::Fov => nearest_u32(VR_VFOV_CLAMP_STEPS, vr::vfov_clamp_deg()),
+        VrRow::MenuInWorld => vr::menu_in_world() as usize,
         VrRow::MenuScreen => VR_MENU_SCREEN_STEPS.iter().position(|&d| d == vr::menu_screen_deg()).unwrap_or(5),
         VrRow::MotionControls => usize::from(vr::motion_controls()),
         VrRow::VehicleHeadAim => usize::from(vr::vehicle_hud::enabled()),
@@ -1404,6 +1408,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
                 _ => Size::Off,
             });
         }
+        VrRow::MenuInWorld => vr::set_menu_in_world(idx as u32),
         VrRow::MenuScreen => vr::set_menu_screen_deg(VR_MENU_SCREEN_STEPS[idx.min(VR_MENU_SCREEN_STEPS.len() - 1)]),
         VrRow::Fov => {
             vr::set_hfov_clamp_deg(0);
@@ -1644,6 +1649,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::TimeOfDay => ("Time of Day", "Sets the game's clock to morning, afternoon, evening or night at once."),
         VrRow::PerfOverlay => ("Frame Rate Counter (F9)", "Shows the frame rate inside the headset. Small is one line, Medium shows everything. F9 on the keyboard does the same."),
         VrRow::MenuScreen => ("Menu & Cutscene Screen", "How large the floating screen for the game's own menus and cutscenes is. Smaller is easier to take in at once. Follow Game FOV is the old behaviour."),
+        VrRow::MenuInWorld => ("This Menu", "In the World: it hangs before you in the live game, and stays there when you look around. Look away for a moment and it comes after you. Flat Screen: the world goes away while it is open."),
         VrRow::Fov => ("FOV", "How wide the view is. Raise it if you see black edges, lower it for a sharper picture. 95 degrees fills most headsets."),
         VrRow::AimHud3d => ("3D Aim HUD", "AFW and OSR only. While you aim on foot or with Vehicle Head Aim, the crosshair sits as far away as the target, so that you do not see it double."),
         VrRow::VehicleHeadAim => ("Vehicle Head Aim", "For a gamepad. While the vehicle's crosshair with three bars shows, you aim with your head. Put the weapon away to look around freely."),

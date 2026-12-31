@@ -72,7 +72,7 @@ pub fn tick() {
     aim.looked = Some(now);
     let mut names = aim.names.take().unwrap_or_default();
     let mut there = || {
-        let (from, way) = gunplay::barrel_line().filter(|_| vr::gun_threat() != 0 && !vr::in_cutscene())?;
+        let (from, way) = gunplay::barrel_line().filter(|_| vr::gun_threat() != 0 && !vr::in_cutscene() && !vr::menu_open())?;
         let player = read::<usize>(base + PLAYER_SLOT).filter(|&p| p >= 65536)?;
         let me = world(read::<[f32; 4]>(player + 0x70)?);
         let least = if vr::in_vehicle() { ABOARD } else { 0.0 };

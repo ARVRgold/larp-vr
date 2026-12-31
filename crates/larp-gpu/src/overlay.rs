@@ -383,10 +383,16 @@ pub(crate) fn shown() -> bool {
 }
 
 /// Whether the interactive center settings menu (`F10`, `Place::Middle`) is open.
-/// In VR, only `menu_shown()` switches to the floating menu screen; the performance overlay
+/// In VR, only `menu_flat()` switches to the floating menu screen; the performance overlay
 /// (`Place::Corner`) and pipeline progress (`Place::Top`) stay in full head-tracked 3D VR!
 pub fn menu_shown() -> bool {
     SLOTS[Place::Middle as usize].shown.load(Ordering::Acquire)
+}
+
+/// Whether the menu has the headset's picture for itself, on a flat screen, instead of hanging in
+/// the live world.
+pub(crate) fn menu_flat() -> bool {
+    menu_shown() && !crate::vr::menu_hangs()
 }
 
 /// Whether a non-menu HUD overlay (Performance Overlay or Pipeline Progress) is shown.
@@ -1406,14 +1412,17 @@ mod copy {
     }
 
     impl HeadSheet {
-        /// `size`: the title's picture, in which the panels keep the places they had.
-        pub(crate) fn step(&mut self, size: (u32, u32), format: DXGI_FORMAT) -> SheetNow {
-            const PLACES: [Place; 2] = [Place::Corner, Place::View];
-            let numbers = PLACES.map(|place| {
+        /// `size`: the title's picture, in which the panels keep the places they had. `menu`: the
+        /// settings menu instead.
+        pub(crate) fn step(&mut self, size: (u32, u32), format: DXGI_FORMAT, menu: bool) -> SheetNow {
+            let places: &[Place] = if menu { &[Place::Middle] } else { &[Place::Corner, Place::View] };
+            let mut numbers = [0; 2];
+            for (number, &place) in numbers.iter_mut().zip(places) {
                 let slot = &SLOTS[place as usize];
-                let shown = slot.shown.load(std::sync::atomic::Ordering::Acquire);
-                if shown { slot.panel.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |p| p.0) } else { 0 }
-            });
+                if slot.shown.load(std::sync::atomic::Ordering::Acquire) {
+                    *number = slot.panel.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |p| p.0);
+                }
+            }
             if numbers == [0; 2] {
                 self.key = None;
                 return SheetNow::Empty;
@@ -1424,7 +1433,7 @@ mod copy {
             }
             let same_size = self.key.is_some_and(|k| k.1 == size);
             self.key = Some(key);
-            for (i, place) in PLACES.into_iter().enumerate() {
+            for (i, &place) in places.iter().enumerate() {
                 if numbers[i] == 0 {
                     self.kept[i] = None;
                     continue;
@@ -1434,8 +1443,8 @@ mod copy {
                     self.kept[i] = Some(new);
                 }
             }
-            let placed: Vec<([u32; 2], &Picture)> = PLACES.into_iter().zip(&self.kept)
-                .filter_map(|(place, kept)| {
+            let placed: Vec<([u32; 2], &Picture)> = places.iter().zip(&self.kept)
+                .filter_map(|(&place, kept)| {
                     let (_, p, inset) = kept.as_ref()?;
                     let inset = if p.rgba.is_some() { (14 * size.1).div_ceil(941) } else { *inset };
                     let at = vr_place(place, (p.width, p.height), size, inset);

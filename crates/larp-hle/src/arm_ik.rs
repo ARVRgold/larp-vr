@@ -217,7 +217,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         Hold { support: sub(c.hold.support, back), ..c.hold }
     }), stance);
     damping::step(&mut targets, carried.filter(|c| gunplay::is_gun(c.handle)).map(|c| c.handle), supported, body, cam);
-    let cs = vr::controller_state();
+    let cs = vr::playing_state();
     let pistol = carried.filter(|c| gunplay::is_pistol(c.handle));
     let catches = cs.squeeze[1] > 0.4 || cs.right_trigger > 0.15;
     let loose = pistol.zip(targets[1]).filter(|_| !busy && !supported && !vr::in_vehicle() && !vr::radial_wheel_open());
@@ -320,7 +320,7 @@ pub fn camera(cam: Matrix, moved: V) {
             crate::vehicle::is_cinematic_camera_active(), crate::mouselook::look_locked(), vr::grip_samples().is_some(),
         ));
     }
-    grab::marks(&cam, frame.is_some() && !vr::in_vehicle());
+    grab::marks(&cam, frame.is_some() && !vr::in_vehicle() && !vr::menu_open());
     publish(frame);
 }
 
@@ -693,7 +693,7 @@ fn apply_two_hand_with(
 fn apply_two_hand(targets: &mut [Option<Target>; 2], hold: Option<Hold>, stance: Option<Stance>) -> bool {
     let level = vr::virtual_stock();
     let stock = stance.filter(|_| level > 0).map(|s| (level, s, Instant::now()));
-    let take = Take { trigger: vr::controller_state().left_trigger, automatic: vr::two_hand_grab() == 1 };
+    let take = Take { trigger: vr::playing_state().left_trigger, automatic: vr::two_hand_grab() == 1 };
     let mut state = TWO_HAND.lock().unwrap_or_else(|e| e.into_inner());
     apply_two_hand_with(&mut state, targets, hold, take, stock)
 }

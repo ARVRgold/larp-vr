@@ -58,11 +58,12 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, bolt_by_hand, set_bolt_by_hand, reload_arrows, set_reload_arrows, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
+pub use comfort::{crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, bolt_by_hand, set_bolt_by_hand, reload_arrows, set_reload_arrows, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
 mod pd;
 mod holster;
 pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
 mod menu_pointer;
+mod menu_sheet;
 pub use menu_pointer::menu_pointed;
 mod ofxr_osr;
 pub mod framegen;
@@ -1356,6 +1357,26 @@ pub fn controller_state() -> VrControllerState {
     *VR_CONTROLLER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The controllers for what the hands do in the world: with the settings menu open nothing is
+/// pressed, only the hands move.
+pub fn playing_state() -> VrControllerState {
+    let cs = controller_state();
+    if !menu_open() {
+        return cs;
+    }
+    VrControllerState {
+        active: cs.active,
+        grips: cs.grips,
+        left_pos: cs.left_pos,
+        left_pos_valid: cs.left_pos_valid,
+        right_pos: cs.right_pos,
+        right_pos_valid: cs.right_pos_valid,
+        right_aim_quat: cs.right_aim_quat,
+        right_aim_valid: cs.right_aim_valid,
+        ..VrControllerState::default()
+    }
+}
+
 static FRAMES_SUBMITTED: AtomicU64 = AtomicU64::new(0);
 
 fn parse_bool_env(name: &str, default: bool) -> bool {
@@ -1608,6 +1629,7 @@ pub fn save_settings() {
          shotgun_pump = {}\n\
          bolt_by_hand = {}\n\
          reload_arrows = {}\n\
+         menu_in_world = {}\n\
          rifle_scope = {}\n\
          scope_zoom = {}\n\
          scope_damping = {}\n\
@@ -1732,6 +1754,7 @@ pub fn save_settings() {
         shotgun_pump(),
         bolt_by_hand(),
         reload_arrows(),
+        menu_in_world(),
         rifle_scope(),
         scope_zoom(),
         scope_damping(),
@@ -1915,6 +1938,7 @@ fn load_saved_settings() {
             "shotgun_pump" => if let Ok(n) = val.parse::<u32>() { set_shotgun_pump(n); loaded += 1; },
             "bolt_by_hand" => if let Ok(n) = val.parse::<u32>() { set_bolt_by_hand(n); loaded += 1; },
             "reload_arrows" => if let Ok(n) = val.parse::<u32>() { set_reload_arrows(n); loaded += 1; },
+            "menu_in_world" => if let Ok(n) = val.parse::<u32>() { set_menu_in_world(n); loaded += 1; },
             "rifle_scope" => if let Ok(n) = val.parse::<u32>() { set_rifle_scope(n); loaded += 1; },
             "scope_zoom" => if let Ok(n) = val.parse::<u32>() { set_scope_zoom(n); loaded += 1; },
             "scope_damping" => if let Ok(n) = val.parse::<u32>() { set_scope_damping(n); loaded += 1; },
@@ -2065,14 +2089,14 @@ pub(crate) fn eye_gaze_uv() -> ([f32; 2], bool) {
 /// rest, which saves GPU bandwidth & DWM overhead while playing in VR (still refreshes at ~2 Hz so the
 /// desktop window stays responsive, and never skips while the F10 menu is open).
 pub(crate) fn should_skip_desktop_present(eye: Option<usize>) -> bool {
-    if !active() || crate::overlay::menu_shown() {
+    if !active() || crate::overlay::menu_flat() {
         return false;
     }
     let eye = eye.unwrap_or_else(|| PICTURE_EYE.load(Ordering::Relaxed));
     if stereo_true() && !screen_view() && eye == 1 - MONITOR_EYE {
         return true;
     }
-    if !THROTTLE_DESKTOP_MIRROR.load(Ordering::Relaxed) {
+    if !THROTTLE_DESKTOP_MIRROR.load(Ordering::Relaxed) || crate::overlay::menu_shown() {
         return false;
     }
     let now = elapsed_ms();
@@ -2333,7 +2357,7 @@ fn hud_viewport_scale_for(head_on: bool, base: f32, scene_aspect: f32) -> Option
 /// Returns `None` outside live head-tracked gameplay (pause menus, map, title screen, cutscenes)
 /// and whenever the 3D OpenXR HUD quad layer is active (so the quad gets full 100% 4K sharpness).
 pub(crate) fn hud_viewport_scale() -> Option<f32> {
-    if !active() || crate::overlay::menu_shown() || DISPLAY_MODE.load(Ordering::Relaxed) != 0 {
+    if !active() || crate::overlay::menu_flat() || DISPLAY_MODE.load(Ordering::Relaxed) != 0 {
         return None;
     }
     if HUD_QUAD_ACTIVE.load(Ordering::Acquire) {
@@ -2846,8 +2870,28 @@ fn fake_head_enabled() -> bool {
     *FAKE.get_or_init(|| parse_bool_env("LARP_VR_FAKE_HEAD", false))
 }
 
+/// The menu cannot be drawn in the world: it has its flat screen again.
+static MENU_FAILED: AtomicBool = AtomicBool::new(false);
+/// Whether the settings menu hangs in the live world while it is open. It does wherever the world is
+/// shown around the player; over the title's own flat screens it is one, too.
+pub(crate) fn menu_hangs() -> bool {
+    menu_in_world() != 0
+        && active()
+        && DISPLAY_MODE.load(Ordering::Relaxed) == 0
+        && !MENU_FAILED.load(Ordering::Relaxed)
+        && !vivr::selected()
+        && camera_hook_recently_live()
+        && !menu_screen_open()
+        && !photo_mode_open()
+        && !flat_cutscene()
+}
+/// Whether the settings menu is open: the hands and buttons are for it alone.
+pub fn menu_open() -> bool {
+    crate::overlay::menu_shown()
+}
+
 pub fn head_tracking_live() -> bool {
-    (HEAD_LIVE.load(Ordering::Relaxed) || fake_head_enabled()) && DISPLAY_MODE.load(Ordering::Relaxed) == 0 && !crate::overlay::menu_shown()
+    (HEAD_LIVE.load(Ordering::Relaxed) || fake_head_enabled()) && DISPLAY_MODE.load(Ordering::Relaxed) == 0 && !crate::overlay::menu_flat()
 }
 
 /// True only during live head-tracked VR gameplay (false on Pause Menu, Map, Photo Studio,
@@ -2856,13 +2900,13 @@ pub fn head_tracking_live() -> bool {
 pub fn head_on_live() -> bool {
     (HEAD_ON.load(Ordering::Acquire) || fake_head_enabled())
         && DISPLAY_MODE.load(Ordering::Relaxed) == 0
-        && !crate::overlay::menu_shown()
+        && !crate::overlay::menu_flat()
         && !menu_screen_open()
         && !photo_mode_open()
 }
 pub fn stereo_on_live() -> bool {
     (STEREO_ON.load(Ordering::Acquire) || fake_head_enabled())
-        && !crate::overlay::menu_shown()
+        && !crate::overlay::menu_flat()
         && !menu_screen_open()
         && !photo_mode_open()
 }
@@ -3780,7 +3824,7 @@ fn submit_frame_inner(
     // Only skip Pass-1 (Right eye) UI copy during live 3D stereo gameplay (`camera_hook_recently_live()`);
     // in the title's pause/settings menus, `vr_worker_thread` displays `mailbox.latest` directly so
     // every frame MUST keep its UI plane or menus will flash at 30-60 Hz!
-    let skip_right_synced_ui = stereo_synced() && explicit_eye == Some(1) && camera_hook_recently_live() && !crate::overlay::menu_shown();
+    let skip_right_synced_ui = stereo_synced() && explicit_eye == Some(1) && camera_hook_recently_live() && !crate::overlay::menu_flat();
     let mut reused_ui: Option<ID3D12Resource> = None;
     let ui_copy = if skip_right_synced_ui {
         None
@@ -4025,7 +4069,7 @@ fn submit_frame_inner(
         // Never feed them back into either eye's optical history.
         native_stamp: metadata.and_then(|m|dual::stamp(m.0)),
         alternate_input: (native && metadata.is_some() && explicit_eye.is_none() && fg_age_ms == 0 && fg_frac >= 0.999
-            && !screen_view() && !crate::overlay::menu_shown()).then_some(alternate_input::Pass {
+            && !screen_view() && !crate::overlay::menu_flat()).then_some(alternate_input::Pass {
                 serial: ring.present_serial,
                 swap,
                 reset: metadata.is_some_and(|m| m.2),
@@ -4303,6 +4347,10 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut sheet = crate::overlay::HeadSheet::default();
     let mut sheet_pixels = kerosene_overlay::KeroseneOverlayState::default();
     let (mut sheet_ready, mut sheet_failed) = (false, false);
+    // The settings menu in the room, and which part of its picture is on the quad.
+    let mut hung: Option<menu_sheet::Hung> = None;
+    let (mut menu_part, mut was_hanging): (Option<[u32; 4]>, bool) = (None, false);
+    let mut menu_asked = 0;
 
     loop {
         if xr.exit_requested {
@@ -4328,7 +4376,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         let can_prepare = !osr && !requested_osr && fg_request.is_none() && optical.is_none()
             && ahead_enabled && prep_commands.is_some() && last_projection == AFW_FG_STEREO
             && pd_fg_selected() && midpoint_time.is_none() && continuity.pinned()
-            && crate::dlssfg::afw::running() && !crate::overlay::menu_shown()
+            && crate::dlssfg::afw::running() && !crate::overlay::menu_flat()
             && head_tracking_enabled() && camera_hook_recently_live();
         let mut prepared = None;
         let mut prep_started = false;
@@ -4574,7 +4622,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             filt_pos = None;
             raw_head_pos
         };
-        let overlay_open = crate::overlay::menu_shown();
+        let menu_open = crate::overlay::menu_shown();
+        let overlay_open = menu_open && !menu_hangs();
+        let hanging = menu_open && !overlay_open;
         let modes = FrameModes { display: DISPLAY_MODE.load(Ordering::Relaxed), stereo: stereo_mode() };
         let mut pose_snapped = false;
         if level {
@@ -5813,7 +5863,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 .map(|[r, f, u]| (f > 0.2).then(|| (r / f, u / f)));
             // Draw only the title camera sample in the same scene coordinates
             // as the image. Preserve the measured position during camera movement.
-            let show = head_on && !overlay_open && (!in_veh_now || barrel_in_vehicle.is_some()) && motion_controls() && !radial_wheel_open();
+            let show = head_on && !menu_open && (!in_veh_now || barrel_in_vehicle.is_some()) && motion_controls() && !radial_wheel_open();
             let unarmed_fists = larp_arms() && !third_person_active() && attachment_axis().is_none();
             let sampled = match barrel_in_vehicle {
                 Some(at) => at.is_some(),
@@ -6086,7 +6136,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let b = frame.views[1].pose.position;
                 0.5 * ((b.x - a.x).powi(2) + (b.y - a.y).powi(2) + (b.z - a.z).powi(2)).sqrt()
             };
-            if head_on && !overlay_open && cs.active && hand_markers() {
+            if head_on && !menu_open && cs.active && hand_markers() {
                 let a = frame.views[0].pose.position;
                 let b = frame.views[1].pose.position;
                 let mid = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5];
@@ -6128,14 +6178,33 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     menu_pointer::hit(hand, cs.right_aim_quat, head_q, active_ref, [tw, th])
                 })
                 .flatten();
-            menu_pointer::publish(pointed.map(|p| (p.uv, (src_w, src_h))));
-            if let Some(menu_pointer::Hit { hand, spot, .. }) = pointed {
+            // The same where it hangs in the room. Its spot is on the menu's own layer: that is over
+            // the picture, and hides the end of the beam.
+            let between = {
+                let [a, b] = [0, 1].map(|i| frame.views[i].pose.position);
+                [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5]
+            };
+            let menu_half = menu_sheet::half(menu_screen_deg());
+            if !hanging {
+                hung = None;
+            } else if frame.orientation_valid {
+                hung = Some(menu_sheet::Hung::follow(hung, between, head_q, RECENTER_GEN.load(Ordering::Relaxed), now_ms));
+            }
+            let in_room = hung.filter(|_| laser_menu() != 0 && cs.active && cs.right_aim_valid && cs.right_pos_valid)
+                .and_then(|h| h.pointed([cs.right_pos.x, cs.right_pos.y, cs.right_pos.z], cs.right_aim_quat, menu_half));
+            menu_pointer::publish(pointed.map(|p| (p.uv, (src_w, src_h))).or(in_room.map(|(uv, _)| (uv, menu_sheet::WHOLE))));
+            let pointed = pointed.map(|p| (p.hand, p.spot)).or_else(|| {
+                let head = if late_guides.is_some() { head_q } else { atw_render_q };
+                in_room.map(|(_, spot)| [[cs.right_pos.x, cs.right_pos.y, cs.right_pos.z], spot].map(|at| wheel_pointer::in_head(at, between, head)))
+                    .map(|[hand, spot]| (hand, spot))
+            });
+            if let Some((hand, spot)) = pointed {
                 hand_r = [pack_f16x2(hand[0], hand[1]), pack_f16x2(hand[2], spot[0]), pack_f16x2(spot[1], spot[2])];
                 hand_l = [pack_f16x2(spot[0], spot[1]), pack_f16x2(spot[2], 0.0)];
                 flags |= F_HANDS;
             }
             // And the one on the weapon wheel.
-            let points = head_on && !overlay_open && wheel_laser() != 0 && radial_wheel_open()
+            let points = head_on && !menu_open && wheel_laser() != 0 && radial_wheel_open()
                 && cs.active && cs.right_aim_valid && cs.right_pos_valid && frame.orientation_valid;
             let hand = [cs.right_pos.x, cs.right_pos.y, cs.right_pos.z];
             if let Some(spot) = wheel_pointer.step(hand, cs.right_aim_quat, wheel_quad.filter(|_| points)) {
@@ -6148,7 +6217,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 flags |= F_HANDS;
             }
             // Marks on what the hands can take, while nothing else is drawn with these.
-            if head_on && !overlay_open && flags & (F_HANDS | F_RETICLE) == 0 && frame.orientation_valid {
+            if head_on && !menu_open && flags & (F_HANDS | F_RETICLE) == 0 && frame.orientation_valid {
                 let [a, b] = [0, 1].map(|i| frame.views[i].pose.position);
                 let eyes = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5];
                 if let Some(marks) = marks::packed(eyes, if late_guides.is_some() { head_q } else { atw_render_q }) {
@@ -6259,12 +6328,35 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 xr.set_quad_visible(false, 1.0);
             }
             let mut sheet_upload = None;
-            if kerosene.visible() || !head_on || overlay_open || sheet_failed || head_panels() == 0 {
+            let opened = hanging && !was_hanging;
+            if hanging != was_hanging {
+                (sheet, sheet_ready, menu_part, was_hanging) = (crate::overlay::HeadSheet::default(), false, None, hanging);
+                menu_asked = now_ms;
+            }
+            if hanging {
+                if let Some(drawn) = menu_sheet::ask(opened).filter(|_| !kerosene.visible()) {
+                    let [_, _, w, h] = drawn.at;
+                    let high = h + menu_sheet::SPOT;
+                    sheet_pixels.hold(w, high, drawn.pixels);
+                    match xr.acquire_quad_image(w, high) {
+                        Ok(image) => (sheet_upload, menu_part) = (Some(image), Some(drawn.at)),
+                        Err(e) => {
+                            MENU_FAILED.store(true, Ordering::Relaxed);
+                            vr_log(&format!("vr: the menu gets its flat screen: {e}"));
+                        }
+                    }
+                }
+                if menu_part.is_none() && now_ms.saturating_sub(menu_asked) > 3000 {
+                    // Open and not to be seen it would be a trap.
+                    MENU_FAILED.store(true, Ordering::Relaxed);
+                    vr_log("vr: the menu gets its flat screen: it was not painted");
+                }
+            } else if kerosene.visible() || !head_on || overlay_open || sheet_failed || head_panels() == 0 {
                 // Another picture may have been on the quad since.
                 (sheet, sheet_ready) = (crate::overlay::HeadSheet::default(), false);
             } else {
                 use crate::overlay::SheetNow;
-                match sheet.step((src_w, src_h), format) {
+                match sheet.step((src_w, src_h), format, false) {
                     SheetNow::Empty => sheet_ready = false,
                     SheetNow::Same => {}
                     SheetNow::New(pixels) => {
@@ -6280,7 +6372,11 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     }
                 }
             }
-            if sheet_ready || sheet_upload.is_some() {
+            if let (true, Some(part), Some(hung)) = (sheet_ready || sheet_upload.is_some(), menu_part, &hung) {
+                let (pose, size) = hung.panel(part, menu_half);
+                let spot = in_room.map(|(uv, _)| hung.spot(uv, menu_half));
+                xr.hang_in_room(pose, size, [part[2], part[3]], spot.map(|(pose, size)| (pose, size, menu_sheet::SPOT)));
+            } else if !hanging && (sheet_ready || sheet_upload.is_some()) {
                 // As large as in the title's picture, and as far off its middle.
                 const FAR: f32 = 1.6;
                 let [x, y, w, h] = sheet.at.map(|v| v as f32);
@@ -6288,7 +6384,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let middle = [(x + w * 0.5 - src_w as f32 * 0.5) * a, (src_h as f32 * 0.5 - y - h * 0.5) * b, -FAR];
                 xr.hang_quad(true, middle, [w * a, h * b]);
             }
-            crate::overlay::sheet_shows(sheet_ready);
+            crate::overlay::sheet_shows(sheet_ready || hanging);
 
             stages.mark("menu_capture");
             let xr_eye_l = &xr.eyes[0].images[frame.image_indices[0] as usize];
@@ -6648,7 +6744,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 sheet_ready = rec.is_ok();
                 if !sheet_ready {
                     xr.set_quad_visible(false, 1.0);
-                    sheet = crate::overlay::HeadSheet::default();
+                    // Painted once more for the next one.
+                    (sheet, was_hanging) = (crate::overlay::HeadSheet::default(), false);
                 }
             }
             stages.mark("framegen_warp");

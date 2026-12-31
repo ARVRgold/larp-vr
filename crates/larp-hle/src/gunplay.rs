@@ -1773,7 +1773,7 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     // Single rounds come from below the weapon as well.
     let offered = vr::manual_reload() == 3;
     let at_belt = at_belt || offered && (mech.tube || mech.drum.is_some()) && left.is_some_and(|(p, q)| length(sub(add(p, qrot(q, LEFT_PALM)), add(mech.seat, [0.0, 0.0, -0.14]))) < 0.20);
-    let cs: VrControllerState = vr::controller_state();
+    let cs: VrControllerState = vr::playing_state();
     let input = Input {
         now: Instant::now(),
         left,

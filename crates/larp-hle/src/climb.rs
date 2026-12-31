@@ -117,7 +117,7 @@ pub(super) fn tick(climb: &mut Climb, base: usize, player: usize, now: Instant) 
         PUSH.store(0, Relaxed);
         return [false; 2];
     };
-    let cs = vr::controller_state();
+    let cs = vr::playing_state();
     let hands = [(cs.left_pos_valid, cs.left_pos.y, cs.squeeze[0]), (cs.right_pos_valid, cs.right_pos.y, cs.squeeze[1])];
     let (push, closed) = climb.step(now, hands.map(|(seen, at, grip)| (cs.active && seen && at.is_finite()).then_some((at, grip))), height);
     AT.store(now_ms(), Relaxed);

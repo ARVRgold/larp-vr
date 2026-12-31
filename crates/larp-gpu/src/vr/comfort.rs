@@ -40,6 +40,8 @@ option!(REVOLVER_RELOAD, revolver_reload, set_revolver_reload, 1, 1);
 option!(SHOTGUN_PUMP, shotgun_pump, set_shotgun_pump, 1);
 // Bolt-action rifles, with Manual Reload: 0 the title works the bolt, 1 the left hand does to reload, 2 after each shot, too.
 option!(BOLT_BY_HAND, bolt_by_hand, set_bolt_by_hand, 2, 1);
+// The settings menu: 0 on a flat screen without the world, 1 hanging in the live world.
+option!(MENU_IN_WORLD, menu_in_world, set_menu_in_world, 1, 1);
 // Blue arrows to what the left hand does next in a reload.
 option!(RELOAD_ARROWS, reload_arrows, set_reload_arrows, 1, 1);
 // Whether the weapon in the hand takes the newest camera's place instead of the last arm pose's.

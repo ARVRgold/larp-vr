@@ -1060,6 +1060,10 @@ pub struct OpenXrSession {
     /// Where it hangs before the eyes and its size (m).
     quad_at: [f32; 3],
     quad_size: [f32; 2],
+    /// Fixed in the room instead: there, and how much of the image from its top is shown.
+    quad_room: Option<(XrPosef, [u32; 2])>,
+    /// Another one with the image's square below that: where, its size (m) and that of the square.
+    quad_spot: Option<(XrPosef, f32, u32)>,
     /// Optional lazily-allocated RGBA8/BGRA8 swapchain for the 3D world-space gameplay HUD quad.
     hud_quad: Option<EyeSwapchain>,
     hud_quad_rt_state: bool,
@@ -1588,6 +1592,8 @@ impl OpenXrSession {
             quad_visible: false,
             quad_at: [0.0, 0.0, -1.35],
             quad_size: [1.45, 0.82],
+            quad_room: None,
+            quad_spot: None,
             hud_quad: None,
             hud_quad_rt_state: false,
             hud_quad_visible: false,
@@ -2007,9 +2013,16 @@ impl OpenXrSession {
     /// The same quad at another place before the eyes, its middle and size in metres.
     pub fn hang_quad(&mut self, visible: bool, at: [f32; 3], size: [f32; 2]) {
         self.quad_visible = visible && at.iter().all(|v| v.is_finite()) && size.iter().all(|v| (0.01..10.0).contains(v));
+        (self.quad_room, self.quad_spot) = (None, None);
         if self.quad_visible {
             (self.quad_at, self.quad_size) = (at, size);
         }
+    }
+
+    /// The same quad in the room, with the image's upper `part`; `spot` has the square below it.
+    pub fn hang_in_room(&mut self, pose: XrPosef, size: [f32; 2], part: [u32; 2], spot: Option<(XrPosef, f32, u32)>) {
+        self.hang_quad(true, [0.0; 3], size);
+        (self.quad_room, self.quad_spot) = (Some((pose, part)), spot);
     }
 
     /// Ensures a lazily-allocated 3D HUD quad swapchain matches `w x h`, acquires &
@@ -2247,28 +2260,38 @@ impl OpenXrSession {
         });
         let quad_layer = self.quad.as_ref().map(|q| {
             let ([x, y, z], [w, h]) = (self.quad_at, self.quad_size);
+            let [across, down] = self.quad_room.map_or([q.width, q.height], |(_, part)| [part[0].min(q.width), part[1].min(q.height)]);
             XrCompositionLayerQuad {
                 ty: XR_TYPE_COMPOSITION_LAYER_QUAD,
                 next: ptr::null(),
                 layerFlags: XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
-                space: self.view_space,
+                space: if self.quad_room.is_some() { self.space } else { self.view_space },
                 eyeVisibility: XR_EYE_VISIBILITY_BOTH,
                 subImage: XrSwapchainSubImage {
                     swapchain: q.handle,
                     imageRect: XrRect2Di {
                         offset: XrOffset2Di { x: 0, y: 0 },
-                        extent: XrExtent2Di { width: q.width as i32, height: q.height as i32 },
+                        extent: XrExtent2Di { width: across as i32, height: down as i32 },
                     },
                     imageArrayIndex: 0,
                 },
-                pose: XrPosef {
+                pose: self.quad_room.map_or(XrPosef {
                     orientation: XrQuaternionf::IDENTITY,
                     position: XrVector3f { x, y, z },
-                },
+                }, |(pose, _)| pose),
                 size: XrExtent2Df { width: w, height: h },
             }
         });
-        let mut layer_ptrs: [*const XrCompositionLayerBaseHeader; 3] = [proj_ptr, ptr::null(), ptr::null()];
+        let spot_layer = quad_layer.as_ref().zip(self.quad_spot).zip(self.quad_room).map(|((quad, (pose, size, square)), (_, part))| {
+            let mut spot = *quad;
+            spot.subImage.imageRect = XrRect2Di {
+                offset: XrOffset2Di { x: 0, y: part[1] as i32 },
+                extent: XrExtent2Di { width: square as i32, height: square as i32 },
+            };
+            (spot.pose, spot.size) = (pose, XrExtent2Df { width: size, height: size });
+            spot
+        });
+        let mut layer_ptrs: [*const XrCompositionLayerBaseHeader; 4] = [proj_ptr, ptr::null(), ptr::null(), ptr::null()];
         let mut layer_count = 1usize;
         if self.hud_quad_visible
             && self.space != XR_NULL_HANDLE
@@ -2283,6 +2306,10 @@ impl OpenXrSession {
         {
             layer_ptrs[layer_count] = ptr::from_ref(ql).cast::<XrCompositionLayerBaseHeader>();
             layer_count += 1;
+            if let Some(ref spot) = spot_layer {
+                layer_ptrs[layer_count] = ptr::from_ref(spot).cast::<XrCompositionLayerBaseHeader>();
+                layer_count += 1;
+            }
         }
         let end_info = XrFrameEndInfo {
             ty: XR_TYPE_FRAME_END_INFO,

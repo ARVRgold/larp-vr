@@ -18307,7 +18307,7 @@ impl Host {
                 let _ = photo.send(crate::capture::photo::PhotoFrame { buffer, footprint, hdr_paper_white });
             }
             if crate::vr::active() {
-                if !crate::overlay::menu_shown() {
+                if !crate::overlay::menu_flat() {
                     let (mut pre, mut post) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
                     let ui = over.first().map(|plane| {
                         let (upre, upost) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_COPY_SOURCE);
@@ -18320,7 +18320,7 @@ impl Host {
                     crate::vr::submit_frame(self, &back, D3D12_RESOURCE_STATE_PRESENT, None, format, 0);
                 }
             }
-            if crate::overlay::menu_shown() || xefg || !crate::vr::should_skip_desktop_present(None) {
+            if crate::overlay::menu_flat() || xefg || !crate::vr::should_skip_desktop_present(None) {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 #[cfg(windows)]

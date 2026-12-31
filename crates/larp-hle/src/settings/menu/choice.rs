@@ -123,7 +123,7 @@ fn heavy(s: &State, item: Item) -> bool {
                 row,
                 FirstPerson | DisplayMode | ConsoleProfile | StereoMode | StereoModeAdv | ReconstructionFramework | AlternateOutput
                     | NativeOutput | OfxrMode | FgBackend | FgHalfLock | OfaResolution | FoveatedDlss | CheekyPeriphDlaa | DlssNr
-                    | DlssNrStyle | Vrs | RayTracing | TimeOfDay | TrackedHands | MenuScreen
+                    | DlssNrStyle | Vrs | RayTracing | TimeOfDay | TrackedHands | MenuScreen | MenuInWorld
             )
         }
         _ => false,
