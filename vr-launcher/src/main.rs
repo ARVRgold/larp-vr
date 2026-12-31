@@ -171,6 +171,12 @@ fn sync_cfg_to_ui(cfg: &LauncherConfig, ui: &MainWindow) {
     );
 
     ui.set_display_mode(cfg.display_mode);
+    ui.set_cutscene_view(cfg.cutscene_view);
+    ui.set_scope_3d(cfg.scope_3d);
+    ui.set_scope_stab(cfg.scope_stab);
+    ui.set_scope_pitch_idx(cfg.scope_pitch_idx);
+    ui.set_scope_dof(cfg.scope_dof);
+    ui.set_scope_detail(cfg.scope_detail);
     ui.set_stereo_mode(cfg.stereo_mode);
     ui.set_nonlinear_center_index(cfg.nonlinear_center_index);
     ui.set_nonlinear_outer(cfg.nonlinear_outer);
@@ -293,6 +299,12 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
     let previous = cfg.clone();
     cfg.game_dir = ui.get_game_dir().to_string();
     cfg.display_mode = ui.get_display_mode();
+    cfg.cutscene_view = ui.get_cutscene_view();
+    cfg.scope_3d = ui.get_scope_3d();
+    cfg.scope_stab = ui.get_scope_stab();
+    cfg.scope_pitch_idx = ui.get_scope_pitch_idx();
+    cfg.scope_dof = ui.get_scope_dof();
+    cfg.scope_detail = ui.get_scope_detail();
     cfg.nonlinear_center_index = ui.get_nonlinear_center_index();
     cfg.nonlinear_outer = ui.get_nonlinear_outer();
     cfg.nonlinear_grid = ui.get_nonlinear_grid();
@@ -370,7 +382,8 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
         };
     }
     follow_game!(
-        display_mode, vfov, sharpness_pct, skeletal_ik, first_person, asym_aer, motion_controls,
+        display_mode, cutscene_view, scope_3d, scope_stab, scope_pitch_idx, scope_dof, scope_detail,
+        vfov, sharpness_pct, skeletal_ik, first_person, asym_aer, motion_controls,
         vr_auto_scale_pct, foveated_dlss_pct, cheeky_periph_dlaa, vrs_mode, adaptive_lod,
         adaptive_crowd, afw_near, afw_near_veh, hybrid_reflect, dlss_nr_mode,
         dlss_nr_style, rt_mode, eh_texture_detail, console_profile, perf_overlay, ipd_mm, world_scale,

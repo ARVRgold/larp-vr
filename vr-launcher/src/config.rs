@@ -168,6 +168,12 @@ pub struct LauncherConfig {
 
     // vr_settings.ini
     pub display_mode: i32,      // 0=VR (Head Tracked), 1..=4=3D Screen (Small/Med/Large/IMAX)
+    pub cutscene_view: i32,     // 0=Screen (Menu Size), 1=Full VR (Headset)
+    pub scope_3d: i32,          // 0=Matched 3D (1:1), 1=2D (Flat Scope), 2=Unscaled (Old)
+    pub scope_stab: i32,        // 0=Matched (1:1), 1=OIS (Tremor Filter), 2=Locked (Bipod), 3=Off
+    pub scope_pitch_idx: i32,   // 0..=24 -> -6.0..=+6.0 deg in 0.5 deg steps (12 = 0.0 deg)
+    pub scope_dof: i32,         // 0=Off, 1=Subtle, 2=High
+    pub scope_detail: i32,      // 0=Off, 1=Balanced (1.5x), 2=High (2x)
     pub stereo_mode: i32,       // Launcher index; 8 = Nonlinear, 9 = Alternate AER, 10 = Native
     pub reconstruction_framework: i32, // 0=AFW, 1=OSR
     pub framegen: FrameGeneration,
@@ -250,6 +256,12 @@ impl Default for LauncherConfig {
             game_dir: String::new(),
             installed_version: String::new(),
             display_mode: 0,
+            cutscene_view: 1,
+            scope_3d: 0,
+            scope_stab: 0,
+            scope_pitch_idx: 12,
+            scope_dof: 1,
+            scope_detail: 1,
             stereo_mode: 9,
             reconstruction_framework: 0,
             framegen: FrameGeneration::default(),
@@ -813,6 +825,13 @@ impl LauncherConfig {
             m.get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(d)
         };
         cfg.display_mode = get_i32(&vr, "display_mode", cfg.display_mode).clamp(0, 4);
+        cfg.cutscene_view = get_i32(&vr, "cutscene_view", cfg.cutscene_view).clamp(0, 1);
+        cfg.scope_3d = get_i32(&vr, "scope_3d", cfg.scope_3d).clamp(0, 2);
+        cfg.scope_stab = get_i32(&vr, "scope_stab", cfg.scope_stab).clamp(0, 3);
+        let pitch_deg = get_f32(&vr, "scope_pitch_deg", 0.0).clamp(-6.0, 6.0);
+        cfg.scope_pitch_idx = ((pitch_deg + 6.0) * 2.0).round().clamp(0.0, 24.0) as i32;
+        cfg.scope_dof = get_i32(&vr, "scope_dof", cfg.scope_dof).clamp(0, 2);
+        cfg.scope_detail = get_i32(&vr, "scope_detail", cfg.scope_detail).clamp(0, 2);
         cfg.stereo_mode = stereo_index(get_i32(&vr, "stereo_mode", cfg.stereo_mode));
         cfg.reconstruction_framework = reconstruction_from(&vr, cfg.reconstruction_framework);
         cfg.framegen = FrameGeneration::from_ini(&vr, cfg.framegen);
@@ -1065,6 +1084,12 @@ impl LauncherConfig {
 
         let mut vr_updates = vec![
                 ("display_mode", self.display_mode.clamp(0, 4).to_string()),
+                ("cutscene_view", self.cutscene_view.clamp(0, 1).to_string()),
+                ("scope_3d", self.scope_3d.clamp(0, 2).to_string()),
+                ("scope_stab", self.scope_stab.clamp(0, 3).to_string()),
+                ("scope_pitch_deg", format!("{:.1}", (self.scope_pitch_idx.clamp(0, 24) as f32) * 0.5 - 6.0)),
+                ("scope_dof", self.scope_dof.clamp(0, 2).to_string()),
+                ("scope_detail", self.scope_detail.clamp(0, 2).to_string()),
                 ("stereo_mode", stereo_id(self.stereo_mode).to_string()),
                 ("reconstruction_framework", (if nonlinear { 0 } else { self.reconstruction_framework }).to_string()),
                 ("framegen_backend", active_fg.backend.to_string()),
