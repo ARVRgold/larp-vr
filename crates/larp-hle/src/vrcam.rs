@@ -33,10 +33,93 @@ static AIM_PREV_GTA_YAW: Mutex<Option<f32>> = Mutex::new(None);
 #[derive(Clone, Copy)]
 struct FpAnchor {
     anchor_yaw: f32,
+    anchor_pitch: f32,
     prev_gta_yaw: f32,
+    prev_gta_pitch: f32,
+    prev_drawn_yaw: f32,
     recenter_gen: u32,
+    zoom_gen: u32,
+}
+
+fn update_fp_anchor(
+    slot: &mut Option<FpAnchor>,
+    gta_yaw: f32,
+    gta_pitch: f32,
+    hd: larp_gpu::vr::HeadDriveState,
+    look_locked: bool,
+    manual_aim: bool,
+    zoomed_optic: bool,
+    stick_pitch_unlocked: bool,
+    resume_yaw: Option<f32>,
+    tp_seed: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let a = match *slot {
+        Some(mut prev)
+            if prev.recenter_gen == hd.recenter_gen
+                && wrap_pi(gta_yaw - prev.prev_gta_yaw).abs() < 1.2 =>
+        {
+            if prev.zoom_gen != hd.zoom_gen {
+                // Scope stabilization exited on this OpenXR tick: rebase anchor_yaw to the exact
+                // direction the scope was just aiming so lowering the optic never snaps horizontally,
+                // and reset anchor_pitch back to true gravity-level horizon.
+                prev.anchor_yaw = wrap_pi(prev.prev_drawn_yaw - hd.yaw);
+                prev.anchor_pitch = 0.0;
+                prev.zoom_gen = hd.zoom_gen;
+            } else {
+                let dg = wrap_pi(gta_yaw - prev.prev_gta_yaw);
+                let cur_drawn = wrap_pi(prev.anchor_yaw + hd.yaw);
+                let cur_div = wrap_pi(cur_drawn - gta_yaw);
+                // Advance anchor when the player uses right-stick/mouse, when the title
+                // locks look input (outside zoomed optics, so brief sniper-raise `look_locked`
+                // pulses cannot shift scope entry yaw), or when a forced body spin is actively
+                // rotating `gta_yaw` away from our view past ~75 deg.
+                let forced_spin_away = cur_div.abs() > 1.30 && (dg * cur_div) < -1e-4;
+                if manual_aim || (look_locked && !zoomed_optic) || forced_spin_away {
+                    prev.anchor_yaw = wrap_pi(prev.anchor_yaw + dg);
+                }
+                if stick_pitch_unlocked {
+                    let dgp = gta_pitch - prev.prev_gta_pitch;
+                    // Only accumulate deliberate right-stick / mouse elevation input—never bake
+                    // the title's brief `look_locked` scope-raise camera pitch jump into `anchor_pitch`.
+                    if manual_aim && dgp.abs() < 0.8 {
+                        prev.anchor_pitch = (prev.anchor_pitch + dgp).clamp(-1.45, 1.45);
+                    }
+                } else if !zoomed_optic {
+                    prev.anchor_pitch = 0.0;
+                }
+            }
+            prev.prev_gta_yaw = gta_yaw;
+            prev.prev_gta_pitch = gta_pitch;
+            prev
+        }
+        _ => {
+            let (anchor_yaw, anchor_pitch, drawn_yaw) = if let Some((seed_ay, seed_ap)) = tp_seed {
+                (seed_ay, seed_ap.clamp(-1.45, 1.45), wrap_pi(seed_ay + hd.yaw))
+            } else {
+                let drawn_yaw = resume_yaw.unwrap_or(gta_yaw);
+                (wrap_pi(drawn_yaw - hd.yaw), 0.0, drawn_yaw)
+            };
+            FpAnchor {
+                anchor_yaw,
+                anchor_pitch,
+                prev_gta_yaw: gta_yaw,
+                prev_gta_pitch: gta_pitch,
+                prev_drawn_yaw: drawn_yaw,
+                recenter_gen: hd.recenter_gen,
+                zoom_gen: hd.zoom_gen,
+            }
+        }
+    };
+    let target_yaw = wrap_pi(a.anchor_yaw + hd.yaw);
+    let target_pitch = (a.anchor_pitch + hd.pitch).clamp(-1.45, 1.45);
+    *slot = Some(FpAnchor { prev_drawn_yaw: target_yaw, ..a });
+    (target_yaw, target_pitch)
 }
 static FP_ANCHOR: Mutex<Option<FpAnchor>> = Mutex::new(None);
+/// Last drawn Third-Person free-look `(drawn_yaw, drawn_pitch, hd_yaw, hd_pitch, at)` so entering
+/// a sniper scope / binocular from Third Person opens seamlessly along your current view ray
+/// instead of snapping back to the un-rotated third-person camera.
+static LAST_TP_LOOK: Mutex<Option<(f32, f32, f32, f32, std::time::Instant)>> = Mutex::new(None);
 /// Yaw and pitch of the view last drawn in first person, and when.
 static LAST_VIEW: std::sync::Mutex<Option<(f32, f32, std::time::Instant)>> = std::sync::Mutex::new(None);
 
@@ -307,23 +390,70 @@ mod third_person_tests {
 
 mod stereo_eye;
 
+/// Distinguishes true magnifying optics (sniper scopes & binoculars) from non-scope iron sights /
+/// red dots (`LT + R3`), so non-scope rifles stay at full 1:1 VR FOV (zero edge stretching when
+/// panning your head) while still getting `Aiming Eye` alignment and smooth ADS 6DoF centering.
+///
+/// Measured signatures in GTA VI 1.0.2.1:
+/// - Binoculars: instant cut `54 deg -> 25 deg` (29 deg drop in one frame), then zoom `25..8 deg`.
+/// - Sniper scopes: instant cut `54 deg -> 14.5 deg` or `5 deg`, then zoom `5..18 deg`.
+/// - Non-scope rifles (`LT + R3`): smooth ramp `54 -> 40 -> 37 -> 34 -> 30 -> 23.5 deg` (~2-4 deg/frame).
+#[derive(Default)]
+struct OpticZoomTracker {
+    active: bool,
+    prev_fov: Option<f32>,
+}
+
+impl OpticZoomTracker {
+    fn reset(&mut self) {
+        self.active = false;
+        self.prev_fov = None;
+    }
+
+    fn update(&mut self, cur_fov: f32, in_cutscene: bool) -> bool {
+        if in_cutscene || !cur_fov.is_finite() || cur_fov < 1.0 {
+            self.reset();
+            return false;
+        }
+        if cur_fov >= 30.0 {
+            self.active = false;
+            self.prev_fov = Some(cur_fov);
+            return false;
+        }
+        if !self.active {
+            let instant_cut = self.prev_fov.is_some_and(|p| p - cur_fov >= 12.0);
+            if cur_fov < 20.0 || instant_cut {
+                self.active = true;
+            }
+        }
+        self.prev_fov = Some(cur_fov);
+        self.active
+    }
+}
+
+static OPTIC_ZOOM: Mutex<OpticZoomTracker> = Mutex::new(OpticZoomTracker {
+    active: false,
+    prev_fov: None,
+});
+
 /// Computes the vertical FOV (degrees) to write into `camFrame + 0x50` during VR rendering.
-/// - Gameplay: overrides normal cameras (`>= 30 deg`, keeping sniper/zoom scopes untouched) to `vr_fov`.
+/// - Gameplay: overrides normal cameras AND non-scope iron sights / red dots (`!zoomed_optic`) to
+///   `vr_fov`, leaving true magnifying optics (`zoomed_optic == true`) untouched.
 /// - Cutscenes in Full VR mode: overrides all valid cutscene lenses (`>= 5 deg`, including close-ups)
-///   to `vr_fov` so render FOV matches full-headset display tangents 1:1 with zero fisheye or shrinkage.
-/// - Cutscenes in Screen mode: returns `None` (keeps the native flat floating cutscene screen).
+///   to `vr_fov`. Cutscenes in Screen mode return `None`.
 fn target_vr_fov(
     cur_fov: f32,
     vr_fov: f32,
     in_cutscene: bool,
     cutscene_full_vr: bool,
+    zoomed_optic: bool,
 ) -> Option<f32> {
     if !cur_fov.is_finite() || vr_fov < 55.0 {
         return None;
     }
     if in_cutscene {
         (cutscene_full_vr && cur_fov >= 5.0).then_some(vr_fov)
-    } else if cur_fov >= 30.0 {
+    } else if !zoomed_optic && cur_fov >= 1.0 {
         Some(vr_fov)
     } else {
         None
@@ -359,16 +489,23 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         let f = unsafe { &mut *frame };
         let game_camera = *f;
 
-        // 0. Disable the title's near-field camera Depth of Field (`[camFrame + 0xA0]`) AND set
-        //    true native VR vertical FOV (`[camFrame + 0x50]`, default 95 deg) so gameplay AND
-        //    Full VR 3D cutscenes render with exact 1:1 distortion-free perspective matching display tangents!
-        let dof_ptr = unsafe { (frame as *mut u8).add(0xA0).cast::<f32>() };
-        unsafe { dof_ptr.write_unaligned(0.0) };
+        // 0. Set true native VR vertical FOV (`[camFrame + 0x50]`, default 95 deg) so gameplay,
+        //    non-scope iron sights, AND Full VR 3D cutscenes render with exact 1:1 perspective,
+        //    and disable the title's near-field camera DoF (`[camFrame + 0xA0]`) outside zoomed optics.
         let vr_fov = larp_gpu::vr::cam_fov_deg();
         let fov_ptr = unsafe { (frame as *mut u8).add(0x50).cast::<f32>() };
         let cur_fov = unsafe { fov_ptr.read_unaligned() };
-        let aim_zoom = !in_cutscene && vr_fov >= 55.0 && (!cur_fov.is_finite() || cur_fov < 30.0);
-        if let Some(new_fov) = target_vr_fov(cur_fov, vr_fov, in_cutscene, cutscene_full) {
+        let zoomed_optic = OPTIC_ZOOM
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .update(cur_fov, in_cutscene);
+        if !zoomed_optic {
+            let dof_ptr = unsafe { (frame as *mut u8).add(0xA0).cast::<f32>() };
+            unsafe { dof_ptr.write_unaligned(0.0) };
+        }
+        larp_gpu::vr::set_zoom_fov_deg(if zoomed_optic { cur_fov } else { 0.0 });
+        let aim_zoom = !in_cutscene && vr_fov >= 55.0 && (!cur_fov.is_finite() || zoomed_optic);
+        if let Some(new_fov) = target_vr_fov(cur_fov, vr_fov, in_cutscene, cutscene_full, zoomed_optic) {
             unsafe { fov_ptr.write_unaligned(new_fov) };
         }
 
@@ -523,11 +660,11 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             larp_gpu::vr::set_aim_reticle(None);
             larp_gpu::vr::set_move_yaw_offset(0.0);
 
-            if is_third_person || in_vehicle || in_cutscene {
+            if (is_third_person && !zoomed_optic) || in_vehicle || in_cutscene {
                 *FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 larp_gpu::vr::set_cam_residual(0.0, 0.0);
-                // In Third-Person VR (when NOT aiming), First-Person inside a vehicle, OR 3D Cutscenes:
+                // In Third-Person VR (when NOT aiming or scoped), First-Person inside a vehicle, OR 3D Cutscenes:
                 // rotate the title's camera basis IN PLACE around its own vantage point `f[3]` by exact
                 // 1:1 head `(yaw, pitch)`. In cutscenes, use `third_person_look` (yaw around the
                 // camera's own up axis, then pitch around its turned right axis) so tilted cutscene
@@ -551,56 +688,74 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 };
                 if let Some(basis) = basis {
                     f[..3].copy_from_slice(&basis);
+                    if is_third_person && !in_vehicle {
+                        let drawn_yaw = f[1][1].atan2(f[1][0]);
+                        let drawn_pitch = f[1][2].clamp(-1.0, 1.0).asin();
+                        *LAST_TP_LOOK.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((drawn_yaw, drawn_pitch, hd.yaw, hd.pitch, std::time::Instant::now()));
+                    }
                 }
             } else {
-                // First-Person VR: lock `camFrame[0..3]` directly to exact 1:1 OpenXR head
-                // orientation (`anchor_yaw + hd.yaw`, `hd.pitch`) for true zero-lag native-VR
-                // head turning (no game camera damping or `HEAD_GAIN` mismatch!). Right-stick
-                // turns advance `anchor_yaw` seamlessly, while `mousehook` receives the closed-loop
-                // residual so the player's body & walking direction smoothly match where you look.
+                // First-Person VR (and zoomed sniper scopes / binoculars entered from Third Person):
+                // lock `camFrame[0..3]` directly to exact 1:1 OpenXR head orientation (`anchor_yaw + hd.yaw`,
+                // `anchor_pitch + hd.pitch`) for zero-lag native-VR turning & scope stabilization.
                 let gta_yaw = f[1][1].atan2(f[1][0]);
                 let gta_pitch = f[1][2].clamp(-1.0, 1.0).asin();
                 let look_locked = crate::mouselook::look_locked();
-                let target_yaw = {
+                let stick_pitch_unlocked = larp_gpu::vr::scope_stick_pitch_unlocked();
+                let manual_aim = hd.right_stick_active
+                    || (stick_pitch_unlocked && crate::mouselook::mouse_recently_moved());
+                // Frame-1 atomic entry alignment: if `ScopeStabilizer` on the OpenXR worker thread
+                // hasn't ticked yet since `set_zoom_fov_deg` latched this zoom session, apply the
+                // bit-exact same latched eye-entry + pitch trim immediately so Frame 1 and Frame 2+
+                // match identically with zero 1-frame snap.
+                let mut eff_hd = hd;
+                if zoomed_optic && !hd.zoom_active {
+                    let (eye_y, eye_p) = larp_gpu::vr::latched_scope_entry_offset();
+                    let pitch_off = larp_gpu::vr::scope_pitch_deg().to_radians();
+                    eff_hd.yaw = wrap_pi(hd.yaw + eye_y);
+                    eff_hd.pitch = (hd.pitch + eye_p + pitch_off).clamp(-1.45, 1.45);
+                }
+                let (target_yaw, target_pitch) = {
                     let mut guard = FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
-                    let a = match *guard {
-                        Some(mut prev)
-                            if prev.recenter_gen == hd.recenter_gen
-                                && wrap_pi(gta_yaw - prev.prev_gta_yaw).abs() < 1.2 =>
-                        {
-                            let dg = wrap_pi(gta_yaw - prev.prev_gta_yaw);
-                            let cur_drawn = wrap_pi(prev.anchor_yaw + hd.yaw);
-                            let cur_div = wrap_pi(cur_drawn - gta_yaw);
-                            // Advance anchor when the player uses right-stick, when the title
-                            // locks look input (e.g. melee grapple/counter/stagger), or when
-                            // a forced body spin is actively rotating `gta_yaw` away from our
-                            // view past ~75 deg. Natural 1:1 head look (`hd.yaw`) is never clamped.
-                            let forced_spin_away = cur_div.abs() > 1.30 && (dg * cur_div) < -1e-4;
-                            if hd.right_stick_active || look_locked || forced_spin_away {
-                                prev.anchor_yaw = wrap_pi(prev.anchor_yaw + dg);
-                            }
-                            prev.prev_gta_yaw = gta_yaw;
-                            prev
-                        }
-                        _ => {
-                            let resume = LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()).take();
-                            let drawn_yaw = resume.unwrap_or(gta_yaw);
-                            FpAnchor {
-                                anchor_yaw: wrap_pi(drawn_yaw - hd.yaw),
-                                prev_gta_yaw: gta_yaw,
-                                recenter_gen: hd.recenter_gen,
-                            }
-                        }
+                    let (resume, tp_seed) = if guard.is_none() {
+                        let tp = if is_third_person && zoomed_optic {
+                            LAST_TP_LOOK
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .take()
+                                .filter(|(.., at)| at.elapsed() < std::time::Duration::from_millis(600))
+                                .map(|(dy, dp, hy, hp, _)| (wrap_pi(dy - hy), (dp - hp).clamp(-1.45, 1.45)))
+                        } else {
+                            None
+                        };
+                        let res = if tp.is_none() {
+                            LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()).take()
+                        } else {
+                            None
+                        };
+                        (res, tp)
+                    } else {
+                        (None, None)
                     };
-                    *guard = Some(a);
-                    wrap_pi(a.anchor_yaw + hd.yaw)
+                    update_fp_anchor(
+                        &mut guard,
+                        gta_yaw,
+                        gta_pitch,
+                        eff_hd,
+                        look_locked,
+                        manual_aim,
+                        zoomed_optic,
+                        stick_pitch_unlocked,
+                        resume,
+                        tp_seed,
+                    )
                 };
-                let target_pitch = hd.pitch.clamp(-1.45, 1.45);
                 let basis = level_basis(f, target_yaw, target_pitch);
                 f[..3].copy_from_slice(&basis);
                 *LAST_VIEW.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((target_yaw, target_pitch, std::time::Instant::now()));
-                if hd.right_stick_active || look_locked {
+                if manual_aim || look_locked {
                     larp_gpu::vr::set_cam_residual(0.0, 0.0);
                 } else {
                     larp_gpu::vr::set_cam_residual(
@@ -753,9 +908,12 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         *AIM_ANCHOR_BASIS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *AIM_PREV_GTA_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *LAST_TP_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *SYNCED_PASS0_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        OPTIC_ZOOM.lock().unwrap_or_else(|e| e.into_inner()).reset();
         larp_gpu::vr::set_move_yaw_offset(0.0);
         larp_gpu::vr::set_cam_residual(0.0, 0.0);
+        larp_gpu::vr::set_zoom_fov_deg(0.0);
 
         let f = unsafe { &mut *frame };
         let hd = larp_gpu::vr::head_drive_state();
@@ -788,9 +946,12 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         *AIM_ANCHOR_BASIS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *AIM_PREV_GTA_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *LAST_TP_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *SYNCED_PASS0_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        OPTIC_ZOOM.lock().unwrap_or_else(|e| e.into_inner()).reset();
         larp_gpu::vr::set_move_yaw_offset(0.0);
         larp_gpu::vr::set_cam_residual(0.0, 0.0);
+        larp_gpu::vr::set_zoom_fov_deg(0.0);
     }
 
     let asym_eye = if !frame.is_null()
@@ -977,17 +1138,130 @@ mod tests {
 
     #[test]
     fn target_vr_fov_matches_gameplay_full_vr_and_screen_cutscenes() {
-        // Gameplay: overrides >= 30 deg, skips sniper scopes < 30 deg.
-        assert_eq!(target_vr_fov(55.0, 95.0, false, true), Some(95.0));
-        assert_eq!(target_vr_fov(20.0, 95.0, false, true), None);
-        assert_eq!(target_vr_fov(55.0, 0.0, false, true), None);
+        // Gameplay: overrides normal + non-scope iron sights, skips zoomed optics.
+        assert_eq!(target_vr_fov(55.0, 95.0, false, true, false), Some(95.0));
+        assert_eq!(target_vr_fov(20.0, 95.0, false, true, true), None);
+        assert_eq!(target_vr_fov(55.0, 0.0, false, true, false), None);
         // Full VR cutscenes: overrides even tight close-up lenses (< 30 deg) to gameplay VR FOV.
-        assert_eq!(target_vr_fov(25.0, 95.0, true, true), Some(95.0));
-        assert_eq!(target_vr_fov(50.0, 95.0, true, true), Some(95.0));
-        assert_eq!(target_vr_fov(50.0, 0.0, true, true), None);
+        assert_eq!(target_vr_fov(25.0, 95.0, true, true, false), Some(95.0));
+        assert_eq!(target_vr_fov(50.0, 95.0, true, true, false), Some(95.0));
+        assert_eq!(target_vr_fov(50.0, 0.0, true, true, false), None);
         // Screen cutscenes: leaves native flat floating cutscene FOV untouched.
-        assert_eq!(target_vr_fov(50.0, 95.0, true, false), None);
+        assert_eq!(target_vr_fov(50.0, 95.0, true, false, false), None);
+        assert_eq!(target_vr_fov(25.0, 95.0, true, false, false), None);
+    }
+
+    #[test]
+    fn optic_zoom_tracker_separates_scopes_and_binoculars_from_non_scope_iron_sights() {
+        let mut t = OpticZoomTracker::default();
+        // Normal play -> LT shoulder aim -> R3 non-scope iron sights / red dot (smooth ramp to 23.5 deg):
+        // must stay `false` so non-scope rifles keep 95 deg 1:1 VR FOV with zero edge stretching.
+        for fov in [54.0, 51.5, 48.9, 44.5, 41.0, 37.6, 34.7, 32.1, 29.0, 26.1, 23.5, 23.5] {
+            assert!(!t.update(fov, false), "non-scope ramp at {fov} deg must not trigger zoom");
+        }
+        for fov in [27.0, 33.0, 42.0, 54.0] {
+            assert!(!t.update(fov, false));
+        }
+
+        // Binoculars: instant cut 54 -> 25 deg, then smooth zoom down to 8 deg, then exit.
+        assert!(t.update(25.0, false));
+        assert!(t.update(25.0, false)); // idempotent across Synced Pass 1
+        assert!(t.update(18.0, false));
+        assert!(t.update(8.0, false));
+        assert!(t.update(24.0, false));
+        assert!(!t.update(54.0, false));
+
+        // Sniper scope: instant cut 54 -> 14.5 deg and quick re-entry straight at 5.0 deg.
+        assert!(t.update(14.5, false));
+        assert!(t.update(17.8, false));
+        assert!(!t.update(54.0, false));
+        t.reset();
+        assert!(t.update(5.0, false));
+        assert!(t.update(17.8, false));
+        // Cutscenes always clear optic zoom.
+        assert!(!t.update(14.5, true));
+    }
+
+    #[test]
+    fn target_vr_fov_preserves_zoomed_optics_and_overrides_non_scope_iron_sights() {
+        // Gameplay (not a zoomed optic): overrides normal play AND non-scope iron sights (23.5 deg) to 95 deg.
+        assert_eq!(target_vr_fov(55.0, 95.0, false, false), Some(95.0));
+        assert_eq!(target_vr_fov(23.5, 95.0, false, false), Some(95.0));
+        assert_eq!(target_vr_fov(55.0, 0.0, false, false), None);
+        // Gameplay (true zoomed optic: binoculars / sniper scope): keeps native optical FOV untouched.
+        assert_eq!(target_vr_fov(25.0, 95.0, false, true), None);
+        assert_eq!(target_vr_fov(14.5, 95.0, false, true), None);
+        // Cutscenes keep upstream >= 30 deg behaviour.
+        assert_eq!(target_vr_fov(50.0, 95.0, true, false), Some(95.0));
         assert_eq!(target_vr_fov(25.0, 95.0, true, false), None);
+    }
+
+    #[test]
+    fn fp_anchor_rebases_cleanly_on_zoom_exit_and_tracks_zoomed_stick_pitch() {
+        let mk_hd = |yaw, pitch, rs, zoom_gen| larp_gpu::vr::HeadDriveState {
+            head_q: [0.0, 0.0, 0.0, 1.0],
+            yaw,
+            pitch,
+            roll: 0.0,
+            right_stick_active: rs,
+            recenter_gen: 1,
+            local_epoch: 0,
+            zoom_gen,
+            scope_stabilized: zoom_gen == 0,
+            zoom_active: zoom_gen == 0,
+        };
+        let mut slot = None;
+        // Start zoomed at yaw=0.5, pitch=0.05 with stabilized head at (0.0, 0.05).
+        let (y0, p0) = update_fp_anchor(&mut slot, 0.5, 0.05, mk_hd(0.0, 0.05, false, 0), false, false, true, true, None, None);
+        approx_eq(y0, 0.5);
+        approx_eq(p0, 0.05);
+        // Brief `look_locked` scope-raise camera yaw & pitch jump must NOT shift scope target!
+        let (y_lk, p_lk) = update_fp_anchor(&mut slot, 0.62, 0.20, mk_hd(0.0, 0.05, false, 0), true, false, true, true, None, None);
+        approx_eq(y_lk, 0.5);
+        approx_eq(p_lk, 0.05);
+        // Right stick pitches up by +0.12 rad while zoomed: target_pitch follows smoothly.
+        let (y1, p1) = update_fp_anchor(&mut slot, 0.62, 0.32, mk_hd(0.02, 0.05, true, 0), false, true, true, true, None, None);
+        approx_eq(y1, 0.52);
+        approx_eq(p1, 0.17);
+        // Exit zoom (`zoom_gen` bumps 0 -> 1) while physical head had turned +0.30 rad:
+        // horizontal view must stay at 0.52 (zero snap!) and pitch returns to level head pitch 0.08.
+        let (y2, p2) = update_fp_anchor(&mut slot, 0.52, 0.17, mk_hd(0.30, 0.08, false, 1), false, false, false, false, None, None);
+        approx_eq(y2, 0.52);
+        approx_eq(p2, 0.08);
+
+        // Third-Person -> Sniper Scope seed: player was looking at (tp_yaw=1.0, tp_pitch=-0.10)
+        // with head at (hy=0.40, hp=0.05) -> seed=(0.60, -0.15). Scope opens on exact TP view ray
+        // even when GTA's un-rotated TP camera `gta_yaw` is at 0.60, and keeps pitch in OIS mode!
+        let mut tp_slot = None;
+        let (ty0, tp0) = update_fp_anchor(
+            &mut tp_slot,
+            0.60,
+            -0.15,
+            mk_hd(0.40, 0.05, false, 0),
+            false,
+            false,
+            true,
+            false,
+            None,
+            Some((0.60, -0.15)),
+        );
+        approx_eq(ty0, 1.0);
+        approx_eq(tp0, -0.10);
+        // Subsequent zoomed frame in OIS (`stick_pitch_unlocked = false`) preserves TP anchor_pitch.
+        let (ty1, tp1) = update_fp_anchor(
+            &mut tp_slot,
+            0.65,
+            -0.14,
+            mk_hd(0.40, 0.05, false, 0),
+            false,
+            false,
+            true,
+            false,
+            None,
+            None,
+        );
+        approx_eq(ty1, 1.0);
+        approx_eq(tp1, -0.10);
     }
 }
 

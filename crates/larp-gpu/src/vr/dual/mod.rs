@@ -168,14 +168,17 @@ pub fn reset() {
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
     LEDGER.lock().unwrap_or_else(|e| e.into_inner()).fill(None);
 }
-fn eyes(center: Matrix, half: f32) -> [Matrix; 2] {
-    [-half, half].map(|shift| {
+fn eyes_shifted(center: Matrix, shifts: [f32; 2]) -> [Matrix; 2] {
+    shifts.map(|shift| {
         let mut eye = center;
         for i in 0..3 {
             eye[3][i] += center[0][i] * shift;
         }
         eye
     })
+}
+fn eyes(center: Matrix, half: f32) -> [Matrix; 2] {
+    eyes_shifted(center, [-half, half])
 }
 fn camera(frame: Matrix) -> Matrix {
     // The last camera lane packs two signed sector IDs, not a homogeneous coordinate.
@@ -208,7 +211,7 @@ pub fn record(center: Matrix, vfov: f32, tag: u32, space: u32) {
     if !center.iter().flatten().all(|v| v.is_finite()) {
         return;
     }
-    let cam = eyes(center, super::ipd_mm() * 0.0005 * super::world_scale());
+    let cam = eyes_shifted(center, super::effective_eye_shifts_m());
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let mut g = LEDGER.lock().unwrap_or_else(|e| e.into_inner());
     // The lighting culler uses LAST on the update thread while the replay

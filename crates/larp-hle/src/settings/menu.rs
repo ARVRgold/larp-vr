@@ -75,6 +75,10 @@ const VR_SCALE_STEPS: &[f32] = &[0.50, 0.75, 0.85, 1.00, 1.15, 1.25, 1.50, 2.00]
 const VR_SHARP_STEPS: &[f32] = &[0.0, 0.2, 0.4, 0.6, 0.8, 1.0];
 const VR_FADE_STEPS: &[f32] = &[0.0, 1.5, 3.0, 5.0, 8.0];
 const VR_MENU_SCREEN_STEPS: &[u32] = &[30, 35, 40, 45, 50, 55, 60, 70, 80, 90, 100, 0];
+const VR_SCOPE_PITCH_STEPS: &[f32] = &[
+    -6.0, -5.5, -5.0, -4.5, -4.0, -3.5, -3.0, -2.5, -2.0, -1.5, -1.0, -0.5,
+    0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0,
+];
 const VR_HUD_STEPS: &[f32] = &[0.30, 0.35, 0.40, 0.45, 0.50, 0.56, 0.62, 0.68, 0.75, 0.82, 0.90, 1.00];
 const VR_FOV_DLSS_STEPS: &[u32] = &[100, 75, 65, 55, 45, 35, 25];
 
@@ -145,6 +149,14 @@ fn apply_ps5_pro_vr_preset(s: &mut State, enable: bool) {
 
 fn nearest_u32(steps: &[u32], val: u32) -> usize {
     steps.iter().enumerate().min_by_key(|(_, a)| a.abs_diff(val)).map_or(0, |(i, _)| i)
+}
+
+fn nearest_f32(steps: &[f32], val: f32) -> usize {
+    steps
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (*a - val).abs().total_cmp(&(*b - val).abs()))
+        .map_or(0, |(i, _)| i)
 }
 
 // Runtime IDs and values in the same display order as the VR launcher.
@@ -239,6 +251,11 @@ enum VrRow {
     Fov,
     MenuScreen,
     CutsceneView,
+    Scope3d,
+    ScopeStab,
+    ScopePitch,
+    ScopeDof,
+    ScopeDetail,
     MotionControls,
     AimEye,
     AimHud3d,
@@ -333,6 +350,11 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::HudScale,
     VrRow::MenuScreen,
     VrRow::CutsceneView,
+    VrRow::Scope3d,
+    VrRow::ScopeStab,
+    VrRow::ScopePitch,
+    VrRow::ScopeDof,
+    VrRow::ScopeDetail,
     VrRow::ContentFilter,
     VrRow::NoNudity,
 ];
@@ -702,6 +724,29 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
             })
             .collect(),
         VrRow::CutsceneView => vec!["Screen (Menu Size)".into(), "Full VR (Headset)".into()],
+        VrRow::Scope3d => vec![
+            "Matched 3D (1:1)".into(),
+            "2D (Flat Scope)".into(),
+            "Unscaled (Old)".into(),
+        ],
+        VrRow::ScopeStab => vec![
+            "Matched (1:1)".into(),
+            "OIS (Tremor Filter)".into(),
+            "Locked (Bipod)".into(),
+            "Off".into(),
+        ],
+        VrRow::ScopePitch => VR_SCOPE_PITCH_STEPS
+            .iter()
+            .map(|&d| {
+                if d.abs() < 0.05 {
+                    "0.0 deg (Default)".to_string()
+                } else {
+                    format!("{d:+.1} deg")
+                }
+            })
+            .collect(),
+        VrRow::ScopeDof => vec!["Off".into(), "Subtle".into(), "High".into()],
+        VrRow::ScopeDetail => vec!["Off".into(), "Balanced (1.5x)".into(), "High (2x)".into()],
         VrRow::Fov => VR_VFOV_CLAMP_STEPS.iter().map(|&d| match d { 0 => "Game Default".into(), 95 => "95 deg (Full VR)".into(), v => format!("{v} deg") }).collect(),
         VrRow::MotionControls => vec!["Off".into(), "On (Gun Aim with LT)".into()],
         VrRow::VehicleHeadAim | VrRow::AimHud3d => vec!["Off".into(), "On".into()],
@@ -839,6 +884,11 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::Fov => nearest_u32(VR_VFOV_CLAMP_STEPS, vr::vfov_clamp_deg()),
         VrRow::MenuScreen => VR_MENU_SCREEN_STEPS.iter().position(|&d| d == vr::menu_screen_deg()).unwrap_or(5),
         VrRow::CutsceneView => usize::from(vr::cutscene_full_vr()),
+        VrRow::Scope3d => (vr::scope_3d_mode() as usize).min(2),
+        VrRow::ScopeStab => (vr::scope_stab_mode() as usize).min(3),
+        VrRow::ScopePitch => nearest_f32(VR_SCOPE_PITCH_STEPS, vr::scope_pitch_deg()),
+        VrRow::ScopeDof => (vr::scope_dof_mode() as usize).min(2),
+        VrRow::ScopeDetail => (vr::scope_detail_mode() as usize).min(2),
         VrRow::MotionControls => usize::from(vr::motion_controls()),
         VrRow::VehicleHeadAim => usize::from(vr::vehicle_hud::enabled()),
         VrRow::AimHud3d => usize::from(vr::aim_hud::enabled()),
@@ -1225,6 +1275,11 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         }
         VrRow::MenuScreen => vr::set_menu_screen_deg(VR_MENU_SCREEN_STEPS[idx.min(VR_MENU_SCREEN_STEPS.len() - 1)]),
         VrRow::CutsceneView => vr::set_cutscene_full_vr(idx != 0),
+        VrRow::Scope3d => vr::set_scope_3d_mode(idx as u32),
+        VrRow::ScopeStab => vr::set_scope_stab_mode(idx as u32),
+        VrRow::ScopePitch => vr::set_scope_pitch_deg(VR_SCOPE_PITCH_STEPS[idx.min(VR_SCOPE_PITCH_STEPS.len() - 1)]),
+        VrRow::ScopeDof => vr::set_scope_dof_mode(idx as u32),
+        VrRow::ScopeDetail => vr::set_scope_detail_mode(idx as u32),
         VrRow::Fov => {
             vr::set_hfov_clamp_deg(0);
             vr::set_vfov_clamp_deg(VR_VFOV_CLAMP_STEPS[idx.min(VR_VFOV_CLAMP_STEPS.len() - 1)]);
@@ -1380,10 +1435,15 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::PerfOverlay => ("Performance Overlay (F9)", "Shows FPS, post-FG FPS, ET-FOV status, and frame times directly inside VR."),
         VrRow::MenuScreen => ("Menu & Cutscene Screen", "Height of the floating screen for menus (and cutscenes when Cutscene View is Screen). Smaller = farther and smaller."),
         VrRow::CutsceneView => ("Cutscene View", "Full VR renders 3D cutscenes at full headset FOV with no border. Screen keeps the flat Menu & Cutscene Screen panel."),
+        VrRow::Scope3d => ("Scope & Binocular 3D", "Scales stereo IPD during binoculars and weapon scopes (<30 deg) to match normal VR depth, or switches zoomed optics to 2D flat."),
+        VrRow::ScopeStab => ("Scope Stabilization", "Stabilizes head tremor in binoculars and scopes (<30 deg): 1:1 retinal aim, fluid-head OIS, or stick-only bipod lock."),
+        VrRow::ScopePitch => ("Scope Pitch Offset", "Vertical aim trim on scope & binocular entry (- tilts aim down, + tilts aim up) to match your headset fit."),
+        VrRow::ScopeDof => ("Scope Focus (DoF)", "Autofocuses on the center crosshair while zoomed (<30 deg) and blurs out-of-focus depth, even with global DoF off."),
+        VrRow::ScopeDetail => ("Scope Detail Boost", "Extends texture & model detail distance while zoomed (<30 deg) so distant targets load close-up quality, then restores."),
         VrRow::Fov => ("FOV", "Controls VR camera FOV (horizontal FOV auto-matches 1:1; 95 deg fills headset, lower = sharper)."),
         VrRow::AimHud3d => ("3D Aim HUD", "Place the HUD at target depth while aiming with LT on foot or using Vehicle Head Aim. AFW / OSR only."),
         VrRow::VehicleHeadAim => ("Vehicle Head Aim", "Gamepad only. Aim with your head when the three-bar vehicle reticle is visible. Hide the weapon to return to free look."),
-        VrRow::AimEye => ("Aiming Eye", "Depth 3D, first person: while you hold LT to aim, this eye sees the game's own camera so iron sights and red dots line up with the target (like aiming with your dominant eye)."),
+        VrRow::AimEye => ("Aiming Eye", "First person: while holding LT to aim, aligns this eye behind the sights so iron sights and red dots line up with the target (Depth 3D, AER, Synced, Dual Pass)."),
         VrRow::HandMarkers => ("VR Hand Markers", "Shows a small sphere at each tracked controller and a short pointer on the right hand, so you can see where your hands are."),
         VrRow::MotionControls => ("Controller Aim (LT)", "Hold LT and point your right VR controller to aim: about 0.1 s after LT the gun turns to where the controller points and keeps following it."),
         VrRow::DpadMod => ("D-Pad Modifier", "Use Off for a physical D-Pad. Idle Right Stick prevents accidental D-Pad input while turning on Touch controllers."),
@@ -4052,5 +4112,172 @@ mod tests {
         let root = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
         let saved = fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap();
         assert!(saved.lines().any(|l| l == "cutscene_view = 0"), "{saved}");
+    }
+
+    #[test]
+    fn scope_3d_menu_row_fits_and_roundtrips() {
+        use larp_gpu::vr;
+        use std::{env, fs, process};
+        const CHILD: &str = "LARP_TEST_SCOPE_3D_MENU";
+        if env::var_os(CHILD).is_none() {
+            let root = env::temp_dir().join(format!("larp-scope-3d-{}", process::id()));
+            fs::create_dir(&root).unwrap();
+            for phase in ["save", "reload"] {
+                let out = process::Command::new(env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                    .env(CHILD, phase)
+                    .env("LOCALAPPDATA", &root)
+                    .env("LARP_VR", "1")
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    out.status.success() && stdout.contains("1 passed;"),
+                    "{phase}: {stdout}{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        assert!(vr::active());
+        let mut s = open_menu();
+        s.menu.page = VR_PAGE;
+        let (label, about) = vr_row_meta(VrRow::Scope3d);
+        assert!(label.len() < usize::from(VALUE_AT - LABEL_AT));
+        assert!(wrap(about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS);
+        for choice in vr_choices(&s, VrRow::Scope3d) {
+            assert!(format!("< {choice} >").len() < usize::from(WHEN_AT - VALUE_AT), "{choice}");
+        }
+        if env::var(CHILD).unwrap() == "reload" {
+            assert_eq!(vr::scope_3d_mode(), 1);
+            assert_eq!(vr_current_idx(&s, VrRow::Scope3d), 1);
+            return;
+        }
+        assert_eq!(vr::scope_3d_mode(), 0);
+        assert_eq!(vr_current_idx(&s, VrRow::Scope3d), 0);
+        assert!(vr_rows_for(VR_PAGE).contains(&VrRow::Scope3d));
+        assert_eq!(vr_when(VrRow::Scope3d).0, "now");
+        vr_apply(&mut s, VrRow::Scope3d, 2);
+        assert_eq!(vr::scope_3d_mode(), 2);
+        vr_apply(&mut s, VrRow::Scope3d, 1);
+        assert_eq!(vr::scope_3d_mode(), 1);
+        let root = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
+        let saved = fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap();
+        assert!(saved.lines().any(|l| l == "scope_3d = 1"), "{saved}");
+    }
+
+    #[test]
+    fn scope_stab_menu_row_fits_and_roundtrips() {
+        use larp_gpu::vr;
+        use std::{env, fs, process};
+        const CHILD: &str = "LARP_TEST_SCOPE_STAB_MENU";
+        if env::var_os(CHILD).is_none() {
+            let root = env::temp_dir().join(format!("larp-scope-stab-{}", process::id()));
+            fs::create_dir(&root).unwrap();
+            for phase in ["save", "reload"] {
+                let out = process::Command::new(env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                    .env(CHILD, phase)
+                    .env("LOCALAPPDATA", &root)
+                    .env("LARP_VR", "1")
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    out.status.success() && stdout.contains("1 passed;"),
+                    "{phase}: {stdout}{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        assert!(vr::active());
+        let mut s = open_menu();
+        s.menu.page = VR_PAGE;
+        let (label, about) = vr_row_meta(VrRow::ScopeStab);
+        assert!(label.len() < usize::from(VALUE_AT - LABEL_AT));
+        assert!(wrap(about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS);
+        for choice in vr_choices(&s, VrRow::ScopeStab) {
+            assert!(format!("< {choice} >").len() < usize::from(WHEN_AT - VALUE_AT), "{choice}");
+        }
+        if env::var(CHILD).unwrap() == "reload" {
+            assert_eq!(vr::scope_stab_mode(), 2);
+            assert_eq!(vr_current_idx(&s, VrRow::ScopeStab), 2);
+            return;
+        }
+        assert_eq!(vr::scope_stab_mode(), 0);
+        assert_eq!(vr_current_idx(&s, VrRow::ScopeStab), 0);
+        assert!(vr_rows_for(VR_PAGE).contains(&VrRow::ScopeStab));
+        assert_eq!(vr_when(VrRow::ScopeStab).0, "now");
+        vr_apply(&mut s, VrRow::ScopeStab, 3);
+        assert_eq!(vr::scope_stab_mode(), 3);
+        vr_apply(&mut s, VrRow::ScopeStab, 1);
+        assert_eq!(vr::scope_stab_mode(), 1);
+        vr_apply(&mut s, VrRow::ScopeStab, 2);
+        assert_eq!(vr::scope_stab_mode(), 2);
+        let root = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
+        let saved = fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap();
+        assert!(saved.lines().any(|l| l == "scope_stab = 2"), "{saved}");
+    }
+
+    #[test]
+    fn scope_pitch_dof_and_detail_menu_rows_fit_and_roundtrip() {
+        use larp_gpu::vr;
+        use std::{env, fs, process};
+        const CHILD: &str = "LARP_TEST_SCOPE_EXTRAS_MENU";
+        if env::var_os(CHILD).is_none() {
+            let root = env::temp_dir().join(format!("larp-scope-extras-{}", process::id()));
+            fs::create_dir(&root).unwrap();
+            for phase in ["save", "reload"] {
+                let out = process::Command::new(env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                    .env(CHILD, phase)
+                    .env("LOCALAPPDATA", &root)
+                    .env("LARP_VR", "1")
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    out.status.success() && stdout.contains("1 passed;"),
+                    "{phase}: {stdout}{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        assert!(vr::active());
+        let mut s = open_menu();
+        s.menu.page = VR_PAGE;
+        for row in [VrRow::ScopePitch, VrRow::ScopeDof, VrRow::ScopeDetail] {
+            let (label, about) = vr_row_meta(row);
+            assert!(label.len() < usize::from(VALUE_AT - LABEL_AT), "{row:?}");
+            assert!(wrap(about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS, "{row:?}: {about}");
+            for choice in vr_choices(&s, row) {
+                assert!(format!("< {choice} >").len() < usize::from(WHEN_AT - VALUE_AT), "{row:?}: {choice}");
+            }
+            assert!(vr_rows_for(VR_PAGE).contains(&row), "{row:?}");
+            assert_eq!(vr_when(row).0, "now", "{row:?}");
+        }
+        if env::var(CHILD).unwrap() == "reload" {
+            assert!((vr::scope_pitch_deg() - (-2.5)).abs() < 0.05);
+            assert_eq!(vr::scope_dof_mode(), 2);
+            assert_eq!(vr::scope_detail_mode(), 2);
+            return;
+        }
+        assert!((vr::scope_pitch_deg()).abs() < 0.05);
+        assert_eq!(vr::scope_dof_mode(), 1);
+        assert_eq!(vr::scope_detail_mode(), 1);
+        // -2.5 deg is index 7 in VR_SCOPE_PITCH_STEPS (-6.0, -5.5, -5.0, -4.5, -4.0, -3.5, -3.0, -2.5)
+        vr_apply(&mut s, VrRow::ScopePitch, 7);
+        vr_apply(&mut s, VrRow::ScopeDof, 2);
+        vr_apply(&mut s, VrRow::ScopeDetail, 2);
+        let root = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
+        let saved = fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap();
+        assert!(saved.lines().any(|l| l == "scope_pitch_deg = -2.5"), "{saved}");
+        assert!(saved.lines().any(|l| l == "scope_dof = 2"), "{saved}");
+        assert!(saved.lines().any(|l| l == "scope_detail = 2"), "{saved}");
     }
 }

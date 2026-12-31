@@ -198,7 +198,7 @@ bool is_letterbox_bar(float2 ui_uv, float4 h)
 
 uint land_index(int e, int col, int row)
 {
-    return 2u + (uint)row * (2u * eye_w) + (uint)e * eye_w + (uint)col;
+    return 4u + (uint)row * (2u * eye_w) + (uint)e * eye_w + (uint)col;
 }
 
 float2 baseline_vec()
@@ -620,41 +620,66 @@ float2 aim_intercept(float2 axis)
 void CS_Aim(uint3 tid:SV_DispatchThreadID)
 {
     uint slot = 0u;
-    float2 axis=float2(reticle_tx,reticle_ty);
-    float sourceX = ((hand_l1 & 1u)==0u ? -0.5 : 0.5)*abs(afw_baseline);
-    float2 offset=aim_intercept(axis)-float2(sourceX,0);
-    float inv=0.0;
-    bool ok=all(abs(axis)<float2(tw,th)) && all(isfinite(offset));
-    // Project the unmodified game camera ray into this real eye's depth.
-    [unroll] for (int j=0;j<3;j++)
+    if (use_aim_hud())
     {
-        float2 t=axis+offset*inv;
-        float2 uv=0.5+t/float2(2*tw,-2*th);
-        float z=depth_median(texel_at(uv*float2(src_w,src_h)));
-        float nextInv=1.0/max(z,1.0);
-        ok = ok && all(uv>0) && all(uv<1) && isfinite(z) && z>=1.0 &&
-            (j!=2 || length(offset*(nextInv-inv)) < 0.002);
-        inv=nextInv;
-    }
-    // Never use a weapon/hand just in front of the camera as the HUD plane.
-    // If depth jumps at an edge, ease back to the original HUD instead.
-    bool reset=(hand_l1 & 8u)!=0u;
-    float prev=reset ? -1.0 : asfloat(land[slot]);
-    uint dt=reset ? 0u : hand_l0-land[slot+1];
-    if (ok || (prev>=0 && dt<=160u))
-    {
-        float target=ok ? inv : 0.0;
-        if(prev>=0 && dt<=160u)
+        float2 axis=float2(reticle_tx,reticle_ty);
+        float sourceX = ((hand_l1 & 1u)==0u ? -0.5 : 0.5)*abs(afw_baseline);
+        float2 offset=aim_intercept(axis)-float2(sourceX,0);
+        float inv=0.0;
+        bool ok=all(abs(axis)<float2(tw,th)) && all(isfinite(offset));
+        // Project the unmodified game camera ray into this real eye's depth.
+        [unroll] for (int j=0;j<3;j++)
         {
-            // Generated/repeated frames from the same camera do not advance the filter.
-            float alpha=1.0-exp2(-float(dt)/45.0);
-            inv=lerp(prev,target,alpha);
+            float2 t=axis+offset*inv;
+            float2 uv=0.5+t/float2(2*tw,-2*th);
+            float z=depth_median(texel_at(uv*float2(src_w,src_h)));
+            float nextInv=1.0/max(z,1.0);
+            ok = ok && all(uv>0) && all(uv<1) && isfinite(z) && z>=1.0 &&
+                (j!=2 || length(offset*(nextInv-inv)) < 0.002);
+            inv=nextInv;
         }
-        else inv=target;
+        // Never use a weapon/hand just in front of the camera as the HUD plane.
+        // If depth jumps at an edge, ease back to the original HUD instead.
+        bool reset=(hand_l1 & 8u)!=0u;
+        float prev=reset ? -1.0 : asfloat(land[slot]);
+        uint dt=reset ? 0u : hand_l0-land[slot+1];
+        if (ok || (prev>=0 && dt<=160u))
+        {
+            float target=ok ? inv : 0.0;
+            if(prev>=0 && dt<=160u)
+            {
+                // Generated/repeated frames from the same camera do not advance the filter.
+                float alpha=1.0-exp2(-float(dt)/45.0);
+                inv=lerp(prev,target,alpha);
+            }
+            else inv=target;
+        }
+        else inv=-1.0;
+        land[slot]=asuint(inv);
+        land[slot+1]=hand_l0;
     }
-    else inv=-1.0;
-    land[slot]=asuint(inv);
-    land[slot+1]=hand_l0;
+
+    // Center-crosshair optical autofocus for zoomed binoculars & weapon scopes (`asw_stale` bits 8..16).
+    if (((asw_stale >> 8) & 0xFFu) != 0u)
+    {
+        int2 c0 = int2((int)(rw / 2u), (int)(rh / 2u));
+        int dx = max((int)(rw / 120u), 2);
+        int dy = max((int)(rh / 120u), 2);
+        float z0 = depth_median(c0);
+        float z1 = depth_median(c0 + int2(-dx, 0));
+        float z2 = depth_median(c0 + int2( dx, 0));
+        float z3 = depth_median(c0 + int2(0, -dy));
+        float z4 = depth_median(c0 + int2(0,  dy));
+        // 5-tap median rejects thin foreground wires/grass blades crossing the exact center pixel.
+        float lo = max(min(z1, z2), min(z3, z4));
+        float hi = min(max(z1, z2), max(z3, z4));
+        float z_med = clamp(z0, min(lo, hi), max(lo, hi));
+        float target_inv = isfinite(z_med) ? (1.0 / clamp(z_med, 1.2, 400.0)) : (1.0 / 400.0);
+        bool reset_dof = (asw_stale & (1u << 16)) != 0u;
+        float prev_inv = reset_dof ? -1.0 : asfloat(land[slot + 2u]);
+        float next_inv = (isfinite(prev_inv) && prev_inv > 0.0) ? lerp(prev_inv, target_inv, 0.14) : target_inv;
+        land[slot + 2u] = asuint(next_inv);
+    }
 }
 
 
@@ -684,7 +709,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
     // Keep the unwarped ray (before per-eye AER `asw_qr` and `F_PREDICT`) for the shared
     // `ui_tex` plane so HUD and button prompts never split/double across eyes on head turns.
     float3 wr_ui = wr;
-    if ((flags & (F_AER | F_AFW)) == F_AER && e == (int)asw_stale && asw_qr_w < 0.999999)
+    if ((flags & (F_AER | F_AFW)) == F_AER && e == (int)(asw_stale & 3u) && asw_qr_w < 0.999999)
     {
         wr = q_rotate(float4(asw_qr_x, asw_qr_y, asw_qr_z, asw_qr_w), wr);
     }
@@ -919,7 +944,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         q += delta * (1-smoothstep(0.08,0.35,abs(z-other)/max(z,0.01)));
     }
     int source_eye = e;
-    if ((flags & F_AFW) != 0u && e == (int)asw_stale)
+    if ((flags & F_AFW) != 0u && e == (int)(asw_stale & 3u))
         afw_gather(e, q, source_eye);
 
     if (q.x < 0.0 || q.x >= (float)src_w || q.y < 0.0 || q.y >= (float)src_h)
@@ -1109,6 +1134,48 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         }
     }
 
+    // Optical Scope / Binocular Depth of Field (active ONLY while zoomed when
+    // `Scope Focus (DoF)` is Subtle/High; works live even when global `depth_of_field = off`).
+    uint dof_u = (asw_stale >> 8) & 0xFFu;
+    [branch] if (dof_u != 0u)
+    {
+        float inv_focus = asfloat(land[2]);
+        if (isfinite(inv_focus) && inv_focus > 0.0)
+        {
+            float z_px = afw_z(dep.Load(int3(texel_at(q), 0)));
+            float inv_px = 1.0 / clamp(z_px, 0.5, 1000.0);
+            float focus_ref = max(inv_focus, 0.0025);
+            float rel = abs(inv_px - inv_focus) / focus_ref;
+            float coc = saturate((rel - 0.14) / 0.70);
+            // Gentle optical soft focus (~2.5 px Subtle, ~5.2 px High at 2688x2496).
+            float max_r = ((float)dof_u * (1.0 / 255.0)) * 4.5 * ((float)src_h / 2160.0);
+            float r_px = coc * max_r;
+            [branch] if (r_px > 0.30)
+            {
+                float ang0 = frac(52.9829189 * frac(dot(float2(tid.xy), float2(0.06711056, 0.00583715)))) * 6.2831853;
+                float3 acc = c.rgb;
+                float w_sum = 1.0;
+                float2 q_max = float2((float)src_w - 1.0, (float)src_h - 1.0);
+                [unroll] for (int di = 0; di < 8; ++di)
+                {
+                    float rad = sqrt(((float)di + 0.5) * (1.0 / 8.0)) * r_px;
+                    float ang = ang0 + (float)di * 2.39996323;
+                    float sn, cs_a;
+                    sincos(ang, sn, cs_a);
+                    float2 p_i = clamp(q + float2(cs_a, sn) * rad, float2(0.0, 0.0), q_max);
+                    float z_i = afw_z(dep.Load(int3(texel_at(p_i), 0)));
+                    float inv_i = 1.0 / clamp(z_i, 0.5, 1000.0);
+                    float coc_i = saturate((abs(inv_i - inv_focus) / focus_ref - 0.14) / 0.70);
+                    // Reject sharp foreground taps bleeding onto blurry background; allow blurry foreground overlap.
+                    float w_i = (z_i < z_px * 0.90) ? coc_i : 1.0;
+                    acc += frame_at_eye(source_eye, p_i).rgb * w_i;
+                    w_sum += w_i;
+                }
+                c.rgb = lerp(c.rgb, acc / max(w_sum, 1e-4), saturate((r_px - 0.30) / 0.50));
+            }
+        }
+    }
+
     if ((flags & F_HDR) != 0u)
         c.rgb = hdr_to_sdr(c.rgb);
 
@@ -1268,7 +1335,7 @@ void CS_Clear(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= 2u * eye_w || tid.y >= eye_h)
         return;
-    land[2u + tid.y * (2u * eye_w) + tid.x] = 0u;
+    land[4u + tid.y * (2u * eye_w) + tid.x] = 0u;
 }
 
 // ---------------------------------------------------------------------------
