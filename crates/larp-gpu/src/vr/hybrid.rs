@@ -5,91 +5,13 @@ use crate::dlssfg::afw::{Interpolator, Pair};
 use windows::core::s;
 const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 const WRITE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-const SOURCE_H: &str = include_str!("hybrid.hlsl");
-const ENTRIES: [&str; 3] = ["ClearMap", "Project", "Resolve"];
-
 /// FXC needs many seconds for these three kernels (their loops are unrolled), which froze the
-/// game for ~20 s whenever Kestrel Hybrid was first selected. The bytecode is now compiled once
-/// on a background thread at device start ([`prewarm`]) and kept on disk between runs, keyed by
-/// the shader source, so entering the mode only creates pipelines.
-static BYTECODE: std::sync::OnceLock<Result<[Vec<u8>; 3], String>> = std::sync::OnceLock::new();
-
-fn cache_path() -> Option<std::path::PathBuf> {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::hash::DefaultHasher::new();
-    SOURCE_H.hash(&mut h);
-    "cs_5_1".hash(&mut h);
-    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("larp").join("cache");
-    Some(dir.join(format!("hybrid-{:016x}.bin", h.finish())))
-}
-
-fn load_cached() -> Option<[Vec<u8>; 3]> {
-    let bytes = std::fs::read(cache_path()?).ok()?;
-    let mut rest = bytes.as_slice();
-    let mut take = || -> Option<Vec<u8>> {
-        let n = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
-        let blob = rest.get(4..4 + n)?.to_vec();
-        rest = &rest[4 + n..];
-        (n > 0).then_some(blob)
-    };
-    Some([take()?, take()?, take()?])
-}
-
-fn store_cached(blobs: &[Vec<u8>; 3]) {
-    let Some(path) = cache_path() else { return };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-        // Drop bytecode of older shader versions.
-        if let Ok(list) = std::fs::read_dir(dir) {
-            for e in list.flatten() {
-                let name = e.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("hybrid-") && e.path() != path {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for b in blobs {
-        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
-        out.extend_from_slice(b);
-    }
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, &out).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
-}
-
-fn bytecode() -> Result<&'static [Vec<u8>; 3], String> {
-    BYTECODE
-        .get_or_init(|| {
-            if let Some(blobs) = load_cached() {
-                crate::vr::log_msg("vr: Hybrid shaders loaded from cache");
-                return Ok(blobs);
-            }
-            let t = std::time::Instant::now();
-            let mut out: [Vec<u8>; 3] = Default::default();
-            for (slot, name) in out.iter_mut().zip(ENTRIES) {
-                let entry = std::ffi::CString::new(name).unwrap();
-                *slot = crate::host::compile(SOURCE_H, windows::core::PCSTR(entry.as_ptr().cast()), s!("cs_5_1"))
-                    .map_err(|e| format!("Hybrid shader {name}: {e}"))?;
-            }
-            crate::vr::log_msg(&format!("vr: Hybrid shaders compiled in {} ms", t.elapsed().as_millis()));
-            store_cached(&out);
-            Ok(out)
-        })
-        .as_ref()
-        .map_err(Clone::clone)
-}
+/// game for ~20 s whenever Kestrel Hybrid was first selected.
+static KERNELS: Kernels<3> = Kernels::new("Hybrid", include_str!("hybrid.hlsl"), ["ClearMap", "Project", "Resolve"]);
 
 /// Compiles (or loads) the Hybrid bytecode off the render thread.
 pub(crate) fn prewarm() {
-    let _ = std::thread::Builder::new()
-        .name("larp-hybrid-shaders".into())
-        .spawn(|| {
-            let _ = bytecode();
-        });
+    KERNELS.prewarm();
 }
 
 pub(crate) struct Hybrid {
@@ -101,7 +23,7 @@ pub(crate) struct Hybrid {
 impl Hybrid {
     fn new(dev: &ID3D12Device, size: (u32, u32, DXGI_FORMAT)) -> Result<Self, String> {
         let sh = shared(dev)?;
-        let blobs = bytecode()?;
+        let blobs = KERNELS.bytecode()?;
         let compile = |i: usize| -> Result<ID3D12PipelineState, String> {
             let bc = &blobs[i];
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -114,7 +36,10 @@ impl Hybrid {
             };
             let p = unsafe { dev.CreateComputePipelineState(&desc) };
             drop(std::mem::ManuallyDrop::into_inner(desc.pRootSignature));
-            p.map_err(|e| format!("Hybrid pipeline: {e}"))
+            p.map_err(|e| {
+                KERNELS.refused();
+                format!("Hybrid pipeline: {e}")
+            })
         };
         let stages = [
             compile(0)?,
