@@ -214,7 +214,7 @@ export component MainWindow inherits Window {
     in-out property <int> dlss-nr-mode: 0;
     in-out property <int> dlss-nr-style: 2;
     in-out property <int> rt-mode: 1;
-    in-out property <int> eh-texture-detail: 0; // 0=100%, 1=90%, 2=80%, 3=70%, 4=60%, 5=50%
+    in-out property <int> eh-texture-detail: 0; // 0=Auto, 1=100%, 2=90%, 3=80%, 4=75%, 5=70%, 6=60%, 7=50%
     in-out property <bool> hair-sync: false;
     in-out property <bool> rt-per-eye: false;
     private property <bool> show-rt-per-eye: root.aer-reconstruction || root.stereo-mode == 3 || root.alternate-aer;
@@ -1421,13 +1421,15 @@ export component MainWindow inherits Window {
 
                         if root.enginehook-native : SettingRow {
                             title: "EngineHook Texture Detail";
-                            subtitle: "Streamed texture detail % for EngineHook VR (lower trims VRAM live; also in F10).";
+                            subtitle: "Streamed texture detail % for EngineHook VR (Auto uses 75% on <=16 GB GPUs, 100% on >16 GB; also in F10).";
                             ComboBox {
                                 width: 250px;
                                 model: [
+                                    "Auto (75% <=16GB)",
                                     "100% (Full)",
                                     "90%",
                                     "80%",
+                                    "75%",
                                     "70%",
                                     "60%",
                                     "50%"

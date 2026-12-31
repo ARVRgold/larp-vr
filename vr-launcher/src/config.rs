@@ -199,7 +199,7 @@ pub struct LauncherConfig {
     pub dlss_nr_mode: i32,      // 0=Off, 1=Subtle, 2=Balanced, 3=Strong
     pub dlss_nr_style: i32,     // 0=A, 1=B, 2=C
     pub rt_mode: i32,           // 0=Full, 1=VR Clean, 2=GI Only, 3=Off
-    pub eh_texture_detail: i32, // 0=100%, 1=90%, 2=80%, 3=70%, 4=60%, 5=50% (EngineHook VR)
+    pub eh_texture_detail: i32, // 0=Auto (75% <=16GB), 1=100%, 2=90%, 3=80%, 4=75%, 5=70%, 6=60%, 7=50%
     pub hair_sync: bool,
     pub rt_per_eye: bool,
     pub console_profile: i32,   // 0=Xbox Series X, 1=Xbox Series S, 2=PS5 Pro (VR-Tuned)
@@ -851,8 +851,18 @@ impl LauncherConfig {
         cfg.dlss_nr_mode = get_i32(&vr, "dlss_nr_mode", cfg.dlss_nr_mode).clamp(0, 3);
         cfg.dlss_nr_style = get_i32(&vr, "dlss_nr_style", cfg.dlss_nr_style).clamp(0, 2);
         cfg.rt_mode = get_i32(&vr, "rt_mode", cfg.rt_mode).clamp(0, 3);
-        let eh_td_pct = get_i32(&vr, "eh_texture_detail", 100).clamp(50, 100);
-        cfg.eh_texture_detail = ((100 - eh_td_pct + 5) / 10).clamp(0, 5);
+        let eh_td_pct = get_i32(&vr, "eh_texture_detail", 0);
+        cfg.eh_texture_detail = match eh_td_pct {
+            0 => 0,
+            96..=100 => 1,
+            86..=95 => 2,
+            78..=85 => 3,
+            73..=77 => 4,
+            66..=72 => 5,
+            56..=65 => 6,
+            1..=55 => 7,
+            _ => 0,
+        };
         cfg.hair_sync = vr_flag(&vr, "hair_sync", false);
         cfg.rt_per_eye = vr_flag(&vr, "rt_per_eye", cfg.rt_per_eye);
         cfg.console_profile = get_i32(&vr, "console_profile", cfg.console_profile).clamp(0, 2);
@@ -1091,7 +1101,7 @@ impl LauncherConfig {
                 ("dlss_nr_mode", self.dlss_nr_mode.to_string()),
                 ("dlss_nr_style", self.dlss_nr_style.to_string()),
                 ("rt_mode", self.rt_mode.to_string()),
-                ("eh_texture_detail", (100 - self.eh_texture_detail.clamp(0, 5) * 10).to_string()),
+                ("eh_texture_detail", [0, 100, 90, 80, 75, 70, 60, 50][self.eh_texture_detail.clamp(0, 7) as usize].to_string()),
                 ("hair_sync", i32::from(self.hair_sync).to_string()),
                 ("rt_per_eye", i32::from(native || (!nonlinear && self.rt_per_eye)).to_string()),
                 ("console_profile", self.console_profile.to_string()),

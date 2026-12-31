@@ -283,7 +283,7 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
             .env("LARP_VR_RESOLUTION", eh_res)
             .env("LARP_VR_AUTO_SCALE_PCT", cfg.vr_auto_scale_pct.clamp(1, 100).to_string())
             .env("LARP_DLSS_QUALITY", dlss_quality)
-            .env("LARP_EH_TEXTURE_DETAIL", (100 - cfg.eh_texture_detail.clamp(0, 5) * 10).to_string());
+            .env("LARP_EH_TEXTURE_DETAIL", [0, 100, 90, 80, 75, 70, 60, 50][cfg.eh_texture_detail.clamp(0, 7) as usize].to_string());
         if let Some(ref loader) = openxr_loader {
             cmd.env("LARP_OPENXR_LOADER", loader);
         }
