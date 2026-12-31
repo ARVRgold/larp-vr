@@ -85,7 +85,7 @@ fn group(row: VrRow) -> usize {
         HudScale | HudFollow | AimHud3d | MenuScreen | MenuInWorld | CutsceneView | EdgeFade => 4,
         ConsoleProfile | AdaptiveLod | AdaptiveCrowd | RayTracing | RtPerEye | RtHistoryFix | RtReflHistory | HairSync | FoveatedDlss
         | CheekyPeriphDlaa | DlssNr | DlssNrStyle | Vrs | CarMirrors => 5,
-        TimeOfDay | ContentFilter | NoNudity | PerfOverlay | ThrottleMirror | PacingTrace | HybridDebug => 6,
+        TimeOfDay | NoNudity | PerfOverlay | ThrottleMirror | PacingTrace | HybridDebug => 6,
         Test(_) => 7,
     }
 }

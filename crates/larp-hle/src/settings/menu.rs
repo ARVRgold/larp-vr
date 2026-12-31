@@ -348,7 +348,6 @@ enum VrRow {
     Sharpening,
     EdgeFade,
     ThrottleMirror,
-    ContentFilter,
     NoNudity,
 }
 
@@ -439,7 +438,6 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::MenuScreen,
     VrRow::MenuInWorld,
     VrRow::CutsceneView,
-    VrRow::ContentFilter,
     VrRow::NoNudity,
 ];
 
@@ -893,7 +891,6 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::Sharpening => VR_SHARP_STEPS.iter().map(|&v| format!("{:.0}%", v * 100.0)).collect(),
         VrRow::EdgeFade => VR_FADE_STEPS.iter().map(|&v| format!("{v:.1} deg")).collect(),
         VrRow::ThrottleMirror => vec!["Smooth".into(), "Twice a Second".into()],
-        VrRow::ContentFilter => vec!["Off".into(), "On (Mute Profanity)".into()],
         VrRow::NoNudity => vec!["Off".into(), "On (CERO Modesty)".into()],
     }
 }
@@ -1076,7 +1073,6 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::Sharpening => nearest_idx(VR_SHARP_STEPS, vr::sharpness()),
         VrRow::EdgeFade => nearest_idx(VR_FADE_STEPS, vr::edge_fade_deg()),
         VrRow::ThrottleMirror => usize::from(vr::throttle_desktop_mirror()),
-        VrRow::ContentFilter => usize::from(vr::content_filter() || crate::profanity::enabled()),
         VrRow::NoNudity => usize::from(crate::modesty::enabled()),
     }
 }
@@ -1510,11 +1506,6 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::Sharpening => vr::set_sharpness(VR_SHARP_STEPS[idx.min(VR_SHARP_STEPS.len() - 1)]),
         VrRow::EdgeFade => vr::set_edge_fade_deg(VR_FADE_STEPS[idx.min(VR_FADE_STEPS.len() - 1)]),
         VrRow::ThrottleMirror => vr::set_throttle_desktop_mirror(idx != 0),
-        VrRow::ContentFilter => {
-            let on = idx != 0;
-            vr::set_content_filter(on);
-            crate::profanity::set_enabled(on);
-        }
         VrRow::NoNudity => {
             let on = idx != 0;
             vr::set_no_nudity(on);
@@ -1669,7 +1660,6 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::Sharpening => ("VR Sharpening", "Makes edges in the picture crisper. Too much gives them bright rims."),
         VrRow::EdgeFade => ("VR Edge Vignette", "Softens the outer edge of the view, by this many degrees, while you move your head fast."),
         VrRow::ThrottleMirror => ("Monitor Picture", "What the right eye sees, on the monitor. Smooth is for someone who watches or records; twice a second leaves all the speed to the headset."),
-        VrRow::ContentFilter => ("Profanity Filter", "Mutes swear words in the dialogue."),
         VrRow::NoNudity => ("No Nudity (CERO)", "Turns on the game's own filter for nudity and keeps the English language."),
     }
 }

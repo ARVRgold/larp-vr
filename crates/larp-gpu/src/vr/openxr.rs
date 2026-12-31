@@ -432,6 +432,7 @@ struct XrSwapchainImageReleaseInfo {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct XrSwapchainSubImage {
     swapchain: XrSwapchain,
     imageRect: XrRect2Di,
@@ -477,6 +478,7 @@ struct XrExtent2Df {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct XrCompositionLayerQuad {
     ty: i32,
     next: *const c_void,
