@@ -260,6 +260,7 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
             key("B twice", "Map", pad::B, "Tap B twice quickly, on foot or at the wheel. B closes the map.")
         },
         key("Right trigger", "On the map: set a destination", pad::RIGHT_TRIGGER, "Point at the place and pull. Hold it and move your hand to drag the map; the right stick zooms."),
+        key("Left grip + left stick", "On the map: find shops", LEFT_HAND, "On the map: keep the left grip held and push the left stick up or down to choose what it shows, such as weapons, clothes or food. Right opens the kinds of them."),
         key("Left grip + left stick down", "What to do next", LEFT_HAND, "Shows your task and the small map. Keep the stick down for quick navigation."),
         key("Left grip + left stick right", "Partner", LEFT_HAND, "Keep the stick pushed to the right for what your partner can do."),
         key("Left grip + left stick left", "Radio, vehicle", LEFT_HAND, "On foot the radio. In a vehicle a tap is the turn signal; keep it pushed for the vehicle's menu."),

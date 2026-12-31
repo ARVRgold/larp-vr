@@ -59,6 +59,8 @@ pub(super) enum Place {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Held {
     pub place: Place,
+    /// The title's map is open: it has a D-pad of its own for what it shows.
+    pub map: bool,
     /// The phone is out and has the title's keys.
     pub phone: bool,
     /// The right hand has the phone: B takes it out, and its stick and the title's own keys work it.
@@ -284,7 +286,15 @@ impl Hands {
         };
         // A wheel the D-pad opened, the radio's, stays open for as long as it is held.
         let holds_open = i.wheel && self.direction != 0 && left && !right;
-        if by_hand && !i.phone && (!i.wheel || holds_open) && !i.busy {
+        if i.map {
+            // The squeeze that came here from the next tab does not also leave again.
+            let came = left && self.shift.is_none() && self.lb.0.is_some();
+            lb = self.shift(i, now, &mut out);
+            if let Some(shift) = self.shift.as_mut().filter(|_| came) {
+                shift.used = true;
+                lb = false;
+            }
+        } else if by_hand && !i.phone && (!i.wheel || holds_open) && !i.busy {
             rb = self.shift(i, now, &mut out);
         } else {
             if left_phone {
@@ -624,7 +634,7 @@ mod tests {
     use super::*;
 
     const REST: Held = Held {
-        place: Place::Foot, phone: false, wheel: false, magazine: false, grips: [false; 2], stick: [0.0; 2],
+        place: Place::Foot, map: false, phone: false, wheel: false, magazine: false, grips: [false; 2], stick: [0.0; 2],
         left_click: false, right_click: false, phone_right: false, free: true, right_stick: [0.0; 2], keys: [false; 4], armed: true, draws: false, steers: true, busy: false, pickup: false, triggers: [0.0; 2],
         loose: false, gun: false, shots: None, stick_drives: false,
     };
@@ -673,6 +683,25 @@ mod tests {
         // Without the stick it is RB: held, or for a tap once it is let go.
         assert_eq!(buttons(&[(0, grip(0.0, 0.0)), (390, grip(0.0, 0.0)), (410, grip(0.0, 0.0)), (900, REST)]), [0, 0, RIGHT_SHOULDER, 0]);
         assert_eq!(buttons(&[(0, grip(0.0, 0.0)), (100, REST), (290, REST), (310, REST)]), [0, RIGHT_SHOULDER, RIGHT_SHOULDER, 0]);
+    }
+
+    #[test]
+    fn on_the_map_the_left_grip_is_the_d_pad_and_a_squeeze_still_the_tab_before() {
+        let map = Held { place: Place::Menu, map: true, ..REST };
+        let grip = Held { grips: [true, false], ..map };
+        let down = Held { stick: [0.0, -1.0], ..grip };
+        // Without the grip the stick moves the map.
+        let moved = run(&[(0, Held { stick: [0.0, -1.0], ..map })]);
+        assert_eq!((moved[0].buttons, moved[0].stick_taken), (0, [false; 2]));
+        let given = run(&[(0, map), (10, grip), (60, down), (120, down), (160, grip), (200, down), (260, grip), (900, grip), (950, map), (960, map)]);
+        assert_eq!(given.iter().map(|g| g.buttons).collect::<Vec<_>>(), [0, 0, DOWN, DOWN, 0, DOWN, 0, 0, 0, 0]);
+        assert!(given[2].stick_taken == [true; 2] && !given[9].stick_taken[1]);
+        assert_eq!(buttons(&[(0, map), (10, grip), (100, map), (250, map), (400, map)]), [0, 0, LEFT_SHOULDER, LEFT_SHOULDER, 0]);
+        // From the tab after it, with the grip still closed.
+        let tab = Held { map: false, ..grip };
+        assert_eq!(buttons(&[(0, tab), (50, grip), (300, grip), (900, grip), (950, map), (1200, map)])[1..], [LEFT_SHOULDER, 0, 0, 0, 0]);
+        // The right grip is the tab after it, as in every menu.
+        assert_eq!(buttons(&[(0, Held { grips: [false, true], ..map })]), [RIGHT_SHOULDER]);
     }
 
     #[test]

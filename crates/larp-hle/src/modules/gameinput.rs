@@ -3138,6 +3138,7 @@ mod host {
         let air_pad = place == Place::Air && larp_gpu::vr::other_dpad_mod(vr);
         let input = Held {
             place,
+            map: place == Place::Menu && !super::f10_open() && crate::mouselook::map_active(),
             phone,
             wheel: larp_gpu::vr::radial_wheel_open(),
             steers: larp_gpu::vr::hand_steering() != 0 && !loose,
