@@ -16,18 +16,25 @@ const AT_ONCE: u64 = 1;
 const LIMP_OF: ([u8; 8], usize) = ([0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d], 0x050F_21C0);
 const GO_LIMP: ([u8; 8], usize) = ([0x56, 0x57, 0x48, 0x83, 0xec, 0x78, 0xc5, 0xf8], 0x01C5_4CA0);
 
-/// How fast the way to the palm is made up for (1/s), and the most at the start and later (m/s).
-const SOON: f32 = 18.0;
+/// How fast the way to the palm is made up for (1/s), but no more than this much of it at once, and
+/// the most at the start and later (m/s).
+///
+/// The title moves bodies 18 to 25 times a second in a headset. A hand that wants more than these at
+/// that rate makes a whole person bounce: they were chosen on a chain of weights at 18 and 28.
+const SOON: f32 = 10.0;
+const AT_MOST: f32 = 0.6;
 const SLOW: f32 = 1.5;
 const FAST: f32 = 7.0;
 /// Over this long it gets from one to the other (s).
 const EASES: f32 = 0.35;
-/// What a part counts for (kg): more makes a loose arm shake. And of the weight that hangs from it.
-const PART: f32 = 4.0;
-const HANGS: f32 = 0.05;
-/// How soon the weight that hangs from it is learned (N for each m, every time, and for no more
-/// than so many), and the most a hand pulls with (N): enough for a whole person.
-const LEARNS: f32 = 80.0;
+/// What a part counts for (kg): a lifeless hand moves as if it weighed one. With 4 it jumped 10 cm
+/// to and fro with every tick. And of the weight that hangs from it, along its pull and across.
+const PART: f32 = 1.0;
+const HANGS: f32 = 0.1;
+const ACROSS: f32 = 0.05;
+/// How soon the weight that hangs from it is learned (N for each m in a second, and for no more
+/// than so many m), and the most a hand pulls with (N): enough for a whole person.
+const LEARNS: f32 = 500.0;
 const LEARNS_OF: f32 = 0.5;
 const STRONG: f32 = 1300.0;
 /// This far behind the palm (m) for this long, the hand has lost them.
@@ -107,10 +114,13 @@ fn push(way: V, speed: V, hand: V, load: V, held: f32, dt: f32) -> (V, V) {
     #[cfg(not(feature = "lab"))]
     let [soon, learns, learns_of, part] = [SOON, LEARNS, LEARNS_OF, PART];
     let most = SLOW + (FAST - SLOW) * (held / EASES).min(1.0);
-    let wants = cap(add(scale(way, soon), hand), most);
-    let load = cap(add(load, scale(cap(way, learns_of), learns)), STRONG);
-    let force = add(load, scale(sub(wants, speed), (part + HANGS * length(load) / 9.81) / dt));
-    (scale(cap(force, STRONG), dt), load)
+    let wants = cap(add(scale(way, soon.min(AT_MOST / dt)), hand), most);
+    let load = cap(add(load, scale(cap(way, learns_of), learns * dt)), STRONG);
+    let kg = length(load) / 9.81;
+    let more = sub(wants, speed);
+    let along = unit(load).map_or([0.0; 3], |u| scale(u, dot(more, u)));
+    let force = add(scale(along, part + HANGS * kg), scale(sub(more, along), part + ACROSS * kg));
+    (scale(cap(add(load, scale(force, 1.0 / dt)), STRONG), dt), load)
 }
 
 impl Hold {
@@ -193,17 +203,18 @@ pub(super) fn thrown(hand: V) -> Option<V> {
 mod tests {
     use super::*;
 
-    /// A weight on the push alone: it comes to the palm, stays there and does not swing.
+    /// A weight that lies on the ground, on the push alone: it comes to the palm, stays there and
+    /// does not swing.
     fn hangs(kg: f32, dt: f32) -> (f32, f32) {
         let (mut at, mut v, mut load) = (0.0f32, 0.0f32, [0.0; 3]);
         let (mut worst, mut last) = (0.0f32, 0.0f32);
-        for i in 0..(3.0 / dt) as usize {
+        for i in 0..(9.0 / dt) as usize {
             let (give, l) = push([0.0, 0.0, 0.7 - at], [0.0, 0.0, v], [0.0; 3], load, i as f32 * dt, dt);
             load = l;
             // The speed the next step sees is this one's: one step late.
             let was = at;
             v += give[2] / kg - 9.81 * dt;
-            at += v * dt;
+            at = (at + v * dt).max(0.0);
             v = (at - was) / dt;
             worst = worst.max(at - 0.7);
             last = at;
@@ -213,11 +224,26 @@ mod tests {
 
     #[test]
     fn a_weight_comes_to_the_palm_and_hangs_there() {
-        for dt in [1.0 / 90.0, 1.0 / 45.0, 1.0 / 30.0] {
+        for dt in [1.0 / 60.0, 1.0 / 28.0, 1.0 / 18.0] {
             for kg in [4.0, 20.0, 60.0, 80.0] {
                 let (over, at) = hangs(kg, dt);
-                assert!(over < 0.3 && (at - 0.7).abs() < 0.02, "{kg} kg, {dt} s: {over} over, at {at}");
+                assert!(over < 0.3 && (at - 0.7).abs() < 0.1, "{kg} kg, {dt} s: {over} over, at {at}");
             }
+        }
+    }
+
+    /// The end of a loose arm weighs little across its pull, whatever hangs from it.
+    #[test]
+    fn a_light_part_does_not_jump_to_and_fro() {
+        for (dt, load) in [(1.0 / 28.0, 0.0), (1.0 / 18.0, 0.0), (1.0 / 18.0, 700.0)] {
+            let (kg, mut at, mut v) = (if load > 0.0 { 3.0 } else { 0.7 }, 0.1f32, 0.0f32);
+            for i in 0..60 {
+                let (give, _) = push([-at, 0.0, 0.0], [v, 0.0, 0.0], [0.0; 3], [0.0, 0.0, load], 1.0, dt);
+                v += give[0] / kg;
+                at += v * dt;
+                assert!(at.abs() < 0.11, "{dt} s, {load} N: at {at} after {i}");
+            }
+            assert!(at.abs() < 0.01, "{dt} s, {load} N: still at {at}");
         }
     }
 

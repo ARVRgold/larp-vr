@@ -49,8 +49,8 @@ const DEEP: f32 = 0.055;
 const PUSH: f32 = 0.7;
 const PUSH_MS: u64 = 160;
 const MOVED: f32 = 0.0003;
-/// For how long what did not move is let be.
-const FIXED: Duration = Duration::from_secs(30);
+/// For how long what did not move is let be: it may have been stuck. The second time it is for good.
+const FIXED: Duration = Duration::from_secs(120);
 /// Hands or grips not heard of for this long: let go.
 const FRESH: Duration = Duration::from_millis(400);
 /// A hand not seen for less than this holds on.
@@ -83,6 +83,39 @@ enum Hand {
     Held(Thing),
 }
 
+/// What did not move when it was pushed.
+struct Fixed {
+    /// Its model, where it is, when that was, and whether for the second time.
+    places: VecDeque<(u64, V, Instant, bool)>,
+    /// Models that are built in wherever one was tried, and those a hand has had.
+    models: Vec<u64>,
+    taken: Vec<u64>,
+}
+impl Fixed {
+    const NONE: Self = Self { places: VecDeque::new(), models: Vec::new(), taken: Vec::new() };
+    fn has(&self, hash: u64, at: V, now: Instant) -> bool {
+        self.models.contains(&hash) || self.places.iter().any(|f| f.0 == hash && length(sub(f.1, at)) < 0.01 && (f.3 || now.saturating_duration_since(f.2) < FIXED))
+    }
+    fn stuck(&mut self, hash: u64, at: V, now: Instant) {
+        let here = |f: &(u64, V, Instant, bool)| f.0 == hash && length(sub(f.1, at)) < 0.01;
+        if self.places.iter().any(|f| f.0 == hash && !here(f)) && !self.taken.contains(&hash) && !self.models.contains(&hash) {
+            self.models.push(hash);
+        }
+        let again = self.places.iter().any(here);
+        self.places.retain(|f| !here(f));
+        if self.places.len() >= 256 {
+            self.places.pop_front();
+        }
+        self.places.push_back((hash, at, now, again));
+    }
+    fn took(&mut self, hash: u64) {
+        self.models.retain(|&m| m != hash);
+        if !self.taken.contains(&hash) {
+            self.taken.push(hash);
+        }
+    }
+}
+
 struct Store {
     player: usize,
     /// When each hand was last seen.
@@ -96,8 +129,7 @@ struct Store {
     around: Vec<Thing>,
     looked: Option<Instant>,
     took: Duration,
-    /// What did not move: its model, where it is, and when that was.
-    fixed: Vec<(u64, V, Instant)>,
+    fixed: Fixed,
     /// Where the palms were.
     swing: [VecDeque<(Instant, V)>; 2],
     /// What has a mark.
@@ -125,7 +157,7 @@ impl Store {
             around: Vec::new(),
             looked: None,
             took: Duration::ZERO,
-            fixed: Vec::new(),
+            fixed: Fixed::NONE,
             swing: [VecDeque::new(), VecDeque::new()],
             marked: Vec::new(),
             doors: Vec::new(),
@@ -150,7 +182,7 @@ static NEAR: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static CLOSED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static FREE: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 /// What the marks are on, in the world, and a bit for each in reach.
-static MARKS: Mutex<Option<(Instant, [Option<V>; vr::MARKS], u32)>> = Mutex::new(None);
+static MARKS: Mutex<(Vec<(V, bool)>, Option<Instant>)> = Mutex::new((Vec::new(), None));
 /// Something the title picks up itself lies at the feet of the player.
 static PICKUP: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicU64 = AtomicU64::new(0);
@@ -352,8 +384,12 @@ const PART: usize = 1024;
 /// How near things are kept in mind, and how near they are asked for their box (m).
 const AROUND: f32 = 5.0;
 const CLOSE: f32 = 1.5;
-/// Within which there are marks on them (m).
-const MARKED: f32 = 2.5;
+/// Within which of a hand there are marks on them (m), and as far around the feet on what lies this
+/// much below the player's own point.
+const MARKED: f32 = 1.0;
+const GROUND: f32 = 0.6;
+/// Their own point may be that much further away than the side they are taken at (m).
+const LARGE: f32 = 0.6;
 /// Which use of a slot it is.
 const USE_NO: u32 = 0x07FE_0000;
 
@@ -403,6 +439,18 @@ fn read_words(at: usize, out: &mut [u32]) -> bool {
     at >= 65536 && unsafe { ReadProcessMemory(GetCurrentProcess(), at as _, out.as_mut_ptr().cast(), len, &mut n) } != 0 && n == len
 }
 
+/// Lets something that rests in the air fall, if it is this model.
+pub(super) fn wake(base: usize, t: Thing, name: u64) {
+    /// In its body: 2 while it rests.
+    const STATE: usize = 0x156;
+    let is = |at: usize, name: u64| read::<usize>(at).filter(|&p| p >= 65536).and_then(|p| read::<u64>(p + 0x60)) == Some(name);
+    let rests = |at: usize| read::<usize>(at + 0x38).filter(|&p| p >= 65536).and_then(|p| read::<u8>(p + STATE)) == Some(2);
+    if is(t.at + 0x20, name) && rests(t.at) {
+        // SAFETY: something of the title that was just seen to be there, on the title's own thread.
+        unsafe { run(base, WAKE, Args::default().entity(handle(base, t.at)), 0) };
+    }
+}
+
 /// A thing's model: its name's hash and the corners of its box.
 fn model(t: Thing) -> Option<(u64, V, V)> {
     let info = read::<usize>(t.at + 0x20).filter(|&p| p >= 65536)?;
@@ -445,18 +493,27 @@ fn front(lo: V, hi: V, eye: V) -> V {
     add(middle, scale(way, part))
 }
 
+/// Whether something at `p` gets a mark, `far` from the nearer hand: near a hand, or on the ground
+/// around the player, whose `own` point is a metre above it. One that has one keeps it a bit longer.
+fn marked(far: f32, p: V, own: Option<V>, had: bool) -> bool {
+    let within = if had { MARKED * 1.1 } else { MARKED };
+    let on_the_ground = own.is_some_and(|own| p[2] < own[2] - GROUND && (p[0] - own[0]).hypot(p[1] - own[1]) < within);
+    far < within || on_the_ground
+}
+
 /// With the camera at `cam`: shows the marks there.
 pub(super) fn marks(cam: &Matrix, live: bool) {
     static ON: AtomicBool = AtomicBool::new(false);
-    let marks = (*MARKS.lock().unwrap_or_else(|e| e.into_inner())).filter(|m| live && m.0.elapsed() < FRESH).zip(basis(*cam));
-    if marks.is_none() && !ON.swap(marks.is_some(), Relaxed) {
+    let marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let axes = basis(*cam).filter(|_| live && marks.1.is_some_and(|at| at.elapsed() < FRESH));
+    if !ON.swap(axes.is_some(), Relaxed) && axes.is_none() {
         return;
     }
-    ON.store(marks.is_some(), Relaxed);
-    let (at, near) = marks.map_or(([None; vr::MARKS], 0), |((_, at, near), [r, f, u])| {
-        (at.map(|p| p.map(|p| { let d = sub(p, world(cam[3])); [dot(r, d), dot(u, d), -dot(f, d)] })), near)
-    });
-    vr::show_marks(at, near);
+    let seen = axes.map_or(Vec::new(), |[r, f, u]| marks.0.iter().map(|&(p, near)| {
+        let d = sub(p, world(cam[3]));
+        ([dot(r, d), dot(u, d), -dot(f, d)], near)
+    }).collect());
+    vr::show_marks(&seen);
 }
 
 /// How fast the hand is now, over the last 25 ms and more.
@@ -605,27 +662,6 @@ fn let_go(base: usize, side: usize, t: Thing, v: V) {
     }
 }
 
-/// For test runs, `LARP_NO_DAMAGE=1`: nothing hurts the player. The multiplier per kind of damage is
-/// from VIPER (`PED_SET_DAMAGE_MULTIPLIER`, GPL-3.0-or-later).
-fn unhurt(base: usize, player: usize, now: Instant) {
-    const SET: ([u8; 8], usize) = ([0x56, 0x48, 0x83, 0xec, 0x30, 0xc5, 0xf8, 0x29], 0x04BE_3640);
-    const KINDS: i32 = 19;
-    static ASKED_FOR: OnceLock<bool> = OnceLock::new();
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    if !*ASKED_FOR.get_or_init(|| std::env::var_os("LARP_NO_DAMAGE").is_some_and(|v| v == "1")) {
-        return;
-    }
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) || read::<[u8; 8]>(base + SET.1) != Some(SET.0) {
-        return;
-    }
-    if last.replace(now).is_none() {
-        vr::log_msg("vr: test run, the player is not hurt");
-    }
-    // SAFETY: on the title's own thread with a live player, and the function was checked.
-    let set: extern "system" fn(usize, i32, f32) = unsafe { std::mem::transmute(base + SET.1) };
-    (0..KINDS).for_each(|kind| set(player, kind, 0.0));
-}
 
 /// After the title's own tick, on its thread.
 pub fn tick(lookup: extern "system" fn(u32) -> usize) {
@@ -649,12 +685,12 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
                 _ => HOLDS[k].store(0, Release),
             }
         }
-        *s = Store::new(player);
+        let fixed = std::mem::replace(&mut s.fixed, Fixed::NONE);
+        *s = Store { fixed, ..Store::new(player) };
     }
     if player == 0 {
         return;
     }
-    unhurt(base, player, now);
     for (k, _) in climb::tick(&mut s.climb, base, player, now).into_iter().enumerate().filter(|(_, held)| *held) {
         vr::pulse(k, 0.5, 40);
     }
@@ -704,6 +740,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
                     match poses[k].filter(|_| closed[k]) {
                         Some(pose) if take(base, player, t, k, &pose, lookup) => {
                             vr::pulse(k, 0.7, 60);
+                            s.fixed.took(model(t).map_or(0, |m| m.0));
                             if let Some(room) = was_frozen {
                                 topple(base, &pool, &s.around, t, room);
                             }
@@ -717,10 +754,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
                     if STUCK.fetch_add(1, Relaxed) < 30 {
                         vr::log_msg(&format!("vr: grab: side={k} {hash:016x} does not move"));
                     }
-                    if s.fixed.len() >= 64 {
-                        s.fixed.remove(0);
-                    }
-                    s.fixed.push((hash, here, now));
+                    s.fixed.stuck(hash, here, now);
                     s.near[k] = None;
                     if was_frozen.is_some() {
                         freeze(base, t, true);
@@ -808,7 +842,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     s.took = s.took.max(began.elapsed());
     if s.looked.is_none_or(|at| now.saturating_duration_since(at) > Duration::from_millis(50)) {
         s.looked = Some(now);
-        let within = if vr::hand_marks() != 0 && vr::current_weapon() == 0 { MARKED } else { CLOSE };
+        let within = if vr::hand_marks() != 0 && vr::current_weapon() == 0 { f32::max(CLOSE, MARKED + LARGE) } else { CLOSE };
         let close = |t: &&Thing| pool.alive(**t) && read::<[f32; 4]>(t.at + 0x70).map(world).is_some_and(|p| points.iter().any(|&q| length(sub(p, q)) < within));
         let at_hand = |t: &Thing| read::<[f32; 4]>(t.at + 0x70).map(world).is_some_and(|p| points.iter().any(|&q| length(sub(p, q)) < CLOSE));
         let near: Vec<Thing> = if things { s.around.iter().filter(close).copied().collect() } else { Vec::new() };
@@ -835,7 +869,7 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
                 let at = world(rows[3]);
                 let p = axes.map(|a| dot(a, sub(palm, at)));
                 let far = length(sub(p, nearest(*lo, *hi, p)));
-                let fixed = s.fixed.iter().any(|f| f.0 == *hash && length(sub(f.1, at)) < 0.01 && now.saturating_duration_since(f.2) < FIXED);
+                let fixed = s.fixed.has(*hash, at, now);
                 let mine = HOLDS.iter().any(|h| h.load(Acquire) == t.at);
                 (fits(*lo, *hi) && !fixed && !mine && far < if had == Some(*t) { REACH_ON } else { REACH }).then_some((far, *t))
             }).collect();
@@ -847,27 +881,28 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
             vr::pulse(k, 0.35, 50);
         }
     }
+    let own = read::<[f32; 4]>(s.player + 0x70).map(world);
     let shown = eye.filter(|_| vr::hand_marks() != 0 && !palms.is_empty() && vr::current_weapon() == 0 && !vr::radial_wheel_open()).map(|eye| {
-        // What is in reach, then what had a mark, then the nearest.
+        // What is in reach, then the nearest.
         let mut all: Vec<_> = boxes.iter().filter(|(t, (_, lo, hi), _)| fits(*lo, *hi) && !HOLDS.iter().any(|h| h.load(Acquire) == t.at)).filter_map(|(t, (hash, lo, hi), rows)| {
             let (axes, at) = (basis(*rows)?, world(rows[3]));
-            if s.fixed.iter().any(|f| f.0 == *hash && length(sub(f.1, at)) < 0.01 && now.saturating_duration_since(f.2) < FIXED) {
+            if s.fixed.has(*hash, at, now) {
                 return None;
             }
             let p = front(*lo, *hi, axes.map(|a| dot(a, sub(eye, at))));
             let p = add(at, std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * p[k]).sum()));
-            let first = if s.near.contains(&Some(*t)) { 0 } else if s.marked.contains(t) { 1 } else { 2 };
-            Some((first, palms.iter().map(|&q| length(sub(p, q))).fold(f32::MAX, f32::min), *t, p))
+            let far = palms.iter().map(|&q| length(sub(p, q))).fold(f32::MAX, f32::min);
+            let reached = s.near.contains(&Some(*t));
+            (reached || marked(far, p, own, s.marked.contains(t))).then_some((reached, far, *t, p))
         }).collect();
-        all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        all.truncate(10);
-        all.retain(|m| m.0 == 0 || loose(base, m.2));
+        all.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
+        all.truncate(2 * vr::MARKS);
+        all.retain(|m| m.0 || loose(base, m.2));
         all.truncate(vr::MARKS);
         all
     }).unwrap_or_default();
     s.marked = shown.iter().map(|m| m.2).collect();
-    let near = shown.iter().enumerate().filter(|(_, m)| m.0 == 0).map(|(i, _)| 1 << i).sum();
-    *MARKS.lock().unwrap_or_else(|e| e.into_inner()) = (!shown.is_empty()).then(|| (now, std::array::from_fn(|i| shown.get(i).map(|m| m.3)), near));
+    *MARKS.lock().unwrap_or_else(|e| e.into_inner()) = (shown.iter().map(|m| (m.3, m.0)).collect(), (!shown.is_empty()).then_some(now));
     if chatty() {
         static SEEN: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
         static SCANS: AtomicU32 = AtomicU32::new(0);
@@ -910,6 +945,25 @@ mod tests {
     fn turned(q: Q, at: V) -> Matrix {
         let row = |v: V| { let v = qrot(q, v); [v[0], v[1], v[2], 0.0] };
         [row([1.0, 0.0, 0.0]), row([0.0, 1.0, 0.0]), row([0.0, 0.0, 1.0]), [at[0], at[1], at[2], 0.0]]
+    }
+
+    #[test]
+    fn what_is_built_in_is_let_be_for_good() {
+        let (mut f, t) = (Fixed::NONE, Instant::now());
+        let (a, b, later) = ([1.0, 0.0, 0.0], [2.0, 0.0, 0.0], t + FIXED);
+        f.stuck(7, a, t);
+        assert!(f.has(7, a, t) && !f.has(7, b, t) && !f.has(8, a, t) && !f.has(7, a, later));
+        f.stuck(7, a, later);
+        assert!(f.has(7, a, later + FIXED) && !f.has(7, b, later));
+        // A second one of its kind: all of them.
+        f.stuck(7, b, later);
+        assert!(f.has(7, [3.0; 3], later + FIXED));
+        // One came loose: only those that did not.
+        f.took(7);
+        assert!(!f.has(7, [3.0; 3], later) && f.has(7, a, later));
+        f.stuck(7, b, later);
+        f.stuck(7, [4.0; 3], later);
+        assert!(!f.has(7, [3.0; 3], later));
     }
 
     #[test]

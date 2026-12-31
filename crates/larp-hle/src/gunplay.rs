@@ -1264,6 +1264,13 @@ pub(super) fn note_muzzle(player: usize, carried: Option<&Carried>, right: Optio
     *BARREL.lock().unwrap_or_else(|e| e.into_inner()) = barrel;
 }
 
+/// Where the barrel of the gun in the hand is, and its direction.
+pub(super) fn barrel_line() -> Option<(V, V)> {
+    let barrel = BARREL.lock().unwrap_or_else(|e| e.into_inner());
+    let b = barrel.as_ref().filter(|b| b.when.elapsed() < Duration::from_millis(150))?;
+    Some((b.at, unit(b.ahead)?))
+}
+
 /// Where a shot starts and ends when it leaves the barrel: as far as the title meant it to go.
 fn along_barrel(b: &Barrel, start: V, end: V) -> Option<(V, V)> {
     let range = length(sub(end, start));

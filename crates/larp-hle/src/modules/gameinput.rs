@@ -3160,7 +3160,15 @@ mod host {
             pickup: place == Place::Foot && !phone && crate::arm_ik::grab::pickup_near(),
             triggers: [trig_dz(vr.left_trigger), trig_dz(vr.right_trigger)],
         };
-        let Given { mut buttons, crouch, cover, draws, aims, stick_taken, right_taken, left_trigger: brake, right_trigger: gas } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
+        let Given { mut buttons, crouch, cover, draws, mut aims, stick_taken, right_taken, left_trigger: mut brake, right_trigger: gas } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
+        // Somebody looks into the barrel.
+        if crate::arm_ik::threat::on() && !phone && !input.wheel && !input.busy {
+            match place {
+                Place::Foot => brake = 1.0,
+                Place::Wheel | Place::Seat => aims = true,
+                Place::Air | Place::Menu => {}
+            }
+        }
         let looks_behind = vr.right_stick_click && !larp_gpu::vr::look_behind_off();
         if draws {
             crate::arm_ik::arsenal::ask_last();
@@ -3169,7 +3177,8 @@ mod host {
         let car = crate::vehicle::seat() == Seat::Driver && !crate::vehicle::on_two_wheels();
         let steers = if loose { at_wheel } else { [place == Place::Wheel && !(phone && phone_side == 0), false] };
         larp_gpu::vr::set_hand_steers(steers, car);
-        crate::arm_ik::atwheel::fires(place == Place::Wheel && buttons & RIGHT_SHOULDER != 0);
+        // The title starts the engine for neither with a weapon out.
+        crate::arm_ik::atwheel::fires(place == Place::Wheel && (buttons & RIGHT_SHOULDER != 0 || (input.gun && gas.max(brake) > 0.3)));
         larp_game::prompts::on_the_other_hand(match place {
             // LB and RB.
             _ if phone => 0,
@@ -3183,7 +3192,7 @@ mod host {
         let swings = ((fist_mode && !crate::arm_ik::strike::on()) || larp_gpu::vr::melee_in_hand()) && larp_gpu::vr::swing_melee_active();
         use larp_gpu::vr::{Presses, pressed as by_hand};
         for (on, button) in [
-            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y), (place == Place::Wheel && by_hand(Presses::Horn), LEFT_STICK),
+            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y), (by_hand(Presses::Blocks), A), (place == Place::Wheel && by_hand(Presses::Horn), LEFT_STICK),
             (vr.dpad_up, UP), (vr.dpad_down, DOWN), (vr.dpad_left, LEFT), (vr.dpad_right, RIGHT),
             (vr.view, VIEW), (vr.menu || (both && vr.a), MENU),
             (air_pad && vr.left_y > 0.45, UP), (air_pad && vr.left_y < -0.45, DOWN),

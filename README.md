@@ -14,16 +14,17 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Laser pointer** on the menu, and both grips together stay out of the game while you open it.
 - **Quest button names** in the game's hints: LG and RG for the grips (*Buttons in the Game's Hints*).
 - **One job per hand:** the right hand has the weapons, the left hand the phone, the D-pad and the magazines. A short squeeze of the right grip draws or puts away, holding it opens the weapon wheel. The right stick click crouches, held it takes cover. *Classic* keeps the earlier buttons, with their own choices for the phone and the D-pad.
-- *Phone:* in the left hand, on the left grip and stick, whose click selects as A does, or in the right hand, opened with B.
+- *Phone:* in the left hand, on the left grip and stick, whose click selects as A does, B goes back, and holding the right grip still opens the weapon wheel. Or in the right hand, opened with B.
 - **In a car, on a motorcycle or in a boat** your hands are free. Close a grip at the wheel or the handlebar and that hand holds it, turns with it and steers. Push a free hand onto the middle of the wheel to honk. Closed anywhere else, the left one is the phone and the right one the weapon. The left stick drives and steers too, so the right trigger can shoot. The view turns to the front when you get in.
 - **Weapon wheel:** point at a weapon with a laser from your hand, or use the stick.
 - *Holsters:* each weapon has its own place: pistols at the hips, long guns behind the shoulders, knives and grenades at the chest. Close the right grip there to draw one or put it away. *Last Weapon* has the right hip and shoulder only.
 
 **Hands and body**
 - **Reload by hand:** take a magazine at your belt and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses how much helps your hand, or none of it.
-- **Loose things** can be picked up, carried and thrown with either hand. So can the goods on shop shelves; what stands on them comes down with them. A small ring marks what is near, and turns pink when a hand can take it.
+- **Loose things** can be picked up, carried and thrown with either hand. So can the goods on shop shelves; what stands on them comes down with them. A small hand marks what is near, and turns pink when you can take it.
 - **Doors** follow the hand that holds them, and open for one that pushes.
 - **People:** with empty hands, close a grip on someone to grab them. Someone knocked out is searched with a short squeeze. Keep the grip closed and that arm, leg or shirt stays in your hand: the limp body hangs from it, drags along behind you, and flies when you swing it and let go. *People by Hand* can also carry them on the shoulder instead, the way the game does.
+- **A gun pointed at someone threatens them**, without the left trigger (*Pointing Threatens*).
 - **Real punches:** hold a trigger and swing. A fist hurts whoever it meets, where it meets them, as much as it is fast, and enough of them knock someone out. An open hand pushes people away. Hold both fists before your face to block. *Real Punches* turns this off and brings back the game's own punch.
 - **Ladders** are climbed hand over hand, and food is eaten at your mouth.
 - **Your fingers** do what yours do on the controllers: point, thumb up, open hand, fist. With a gun the index finger lies along it until you touch the trigger.
@@ -45,6 +46,15 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - *Head Latency Compensation* draws for where your head will be.
 - *Late Head Warp* moves the finished picture to your newest head position, using its depth.
 - *View Tilt* leaves out sky you cannot see in the headset.
+
+**The picture in both eyes**, Native Stereo only
+- **Water has depth:** waves, foam and the ground under water used to be the same flat picture in both eyes (*Water and Marks*).
+- **Marks lie on the ground:** blood, dirt and bullet holes no longer float a little above it (the same setting).
+- **Spray, sparks, smoke and wind** move once for both eyes, not once for each: the same drops in both, at the game's speed.
+- *Monitor Picture* shows the right eye on the desktop smoothly, for about 6 % of the frame rate, or twice a second.
+
+**Try things out**
+- *Test Tools* bring weapons, a car, a boat or a plane, and more. The vehicles come from the game's own cheats, which mark the save.
 
 **Start**
 - The stereo shader is compiled once, not at every start, and the headset shows how far the shaders are.

@@ -18,6 +18,12 @@ const FRESH: Duration = Duration::from_millis(200);
 /// Where the aim starts and its direction, as last seen by the camera.
 static RAY: Mutex<Option<(V, V, Instant)>> = Mutex::new(None);
 
+/// How far it was at the last tick (m).
+static SEEN: Mutex<Option<(f32, Instant)>> = Mutex::new(None);
+pub(super) fn far() -> Option<f32> {
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, when)| when.elapsed() < FRESH).map(|(far, _)| far)
+}
+
 /// Once per camera: from the barrel, or from the title's own camera where the shots go by that.
 pub(super) fn set(ray: Option<(V, V)>) {
     *RAY.lock().unwrap_or_else(|e| e.into_inner()) = ray.map(|(from, way)| (from, way, Instant::now()));
@@ -69,6 +75,7 @@ pub fn tick() {
     });
     if let Some(far) = far {
         vr::set_aim_distance(far);
+        *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((far, Instant::now()));
         static SAID: AtomicU64 = AtomicU64::new(0);
         let n = SAID.fetch_add(1, Relaxed);
         if n < 5 || n.is_multiple_of(600) {

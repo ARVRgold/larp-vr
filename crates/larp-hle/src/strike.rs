@@ -38,8 +38,11 @@ const SHOVES: Duration = Duration::from_millis(700);
 /// this fast (m/s) only does that.
 const PUSHES: [f32; 2] = [20.0, 14.0];
 const SHOVE: f32 = 1.6;
-/// For this long after a blow the hands need not be closed for the next one.
+/// For this long after a blow, given or taken, it is a fight: the hands need not be closed for the
+/// next one, and with somebody before them the fists before the face are the title's own block, too.
+/// Elsewhere its button jumps.
 const FIGHT: Duration = Duration::from_secs(8);
+const BLOCK_MS: u64 = 120;
 /// The way of a fist is looked at in steps of this (m), at most so many.
 const STEP: f32 = 0.03;
 const STEPS: usize = 12;
@@ -64,7 +67,7 @@ const MELEE: usize = 2;
 const TAKES: ([u8; 8], usize) = ([0x56, 0x48, 0x83, 0xec, 0x30, 0xc5, 0xf8, 0x29], 0x04BE_3640);
 const PART_OF: ([u8; 8], usize) = ([0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d], 0x04ED_A820);
 const BLOCK: usize = 0x110;
-const FIRST: usize = 0xE4 + 12 * MELEE;
+const FIRST: usize = 0xE4;
 
 /// Both fists before the face.
 fn covered(eye: &Matrix, palms: [Option<V>; 2]) -> bool {
@@ -76,8 +79,8 @@ fn covered(eye: &Matrix, palms: [Option<V>; 2]) -> bool {
     })
 }
 
-/// What the player takes of a blow. Gives what it was.
-fn takes(base: usize, player: usize, much: impl FnOnce(f32) -> f32) -> Option<f32> {
+/// The player's share of a kind of damage.
+pub(super) fn share_of(base: usize, player: usize, kind: usize) -> Option<f32> {
     static KNOWN: OnceLock<bool> = OnceLock::new();
     if !*KNOWN.get_or_init(|| [TAKES, PART_OF].iter().all(|(bytes, rva)| read::<[u8; 8]>(base + rva) == Some(*bytes))) {
         return None;
@@ -86,8 +89,13 @@ fn takes(base: usize, player: usize, much: impl FnOnce(f32) -> f32) -> Option<f3
     let part = unsafe { std::mem::transmute::<usize, extern "system" fn(u32) -> usize>(base + PART_OF.1) }(read::<u32>(player + 0x9c)?);
     // Who has none takes everything.
     let some = |p: &usize| *p >= 65536;
-    let was = Some(part).filter(some).and_then(|p| read::<usize>(p + BLOCK)).filter(some).and_then(|b| read::<f32>(b + FIRST)).unwrap_or(1.0);
-    // SAFETY: as above.
+    Some(Some(part).filter(some).and_then(|p| read::<usize>(p + BLOCK)).filter(some).and_then(|b| read::<f32>(b + FIRST + 12 * kind)).unwrap_or(1.0))
+}
+
+/// What the player takes of a blow. Gives what it was.
+fn takes(base: usize, player: usize, much: impl FnOnce(f32) -> f32) -> Option<f32> {
+    let was = share_of(base, player, MELEE)?;
+    // SAFETY: on the title's own thread with a live player, and the function was checked just now.
     let set: extern "system" fn(usize, i32, f32) = unsafe { std::mem::transmute(base + TAKES.1) };
     set(player, MELEE as i32, much(was));
     Some(was)
@@ -235,6 +243,8 @@ pub(super) struct Fists {
     hands: [Fist; 2],
     last: Option<Instant>,
     guard: Guard,
+    /// The player's own health.
+    health: i32,
     #[cfg(feature = "lab")]
     trace: [Option<V>; 2],
 }
@@ -243,6 +253,7 @@ impl Fists {
         hands: [Fist::NONE; 2],
         last: None,
         guard: Guard::NONE,
+        health: 0,
         #[cfg(feature = "lab")]
         trace: [None; 2],
     };
@@ -267,6 +278,19 @@ impl Fists {
             felt = [Some((0.25, 40)); 2];
         }
         GUARDS.store(if self.guard.up.is_some() { super::now_ms() } else { 0 }, Release);
+        let faced = around.iter().any(|b| b.apart() && !b.lies());
+        if faced && self.guard.up.is_some() && grab::there(base, &[HEALTH]) {
+            // SAFETY: on the title's own thread with a live player, and the command was checked.
+            let health = unsafe { grab::run(base, HEALTH, grab::Args::default().entity(grab::handle(base, player)), 1) } as i32;
+            if health < std::mem::replace(&mut self.health, health) {
+                self.last = Some(now);
+            }
+            if self.fights(now) {
+                vr::press(vr::Presses::Blocks, BLOCK_MS);
+            }
+        } else {
+            self.health = 0;
+        }
         let closed = vr::unarmed_fist_levels().map(|l| l > CLOSED);
         let fist = closed.map(|closed| closed || self.fights(now));
         for k in 0..2 {

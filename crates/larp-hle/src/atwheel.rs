@@ -62,7 +62,7 @@ static SEEN: Mutex<Seen> = Mutex::new(Seen { player: 0, vehicle: 0, at: [None; 2
 /// That hand is there; its grip closed there.
 static NEAR: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static HOLDS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
-/// The weapon is asked for a shot.
+/// With a weapon out, a shot or gas is asked for.
 static FIRES: AtomicBool = AtomicBool::new(false);
 
 fn drives() -> bool {
@@ -100,7 +100,7 @@ pub(super) fn holding(side: usize) -> bool {
     HOLDS[side].load(Acquire)
 }
 
-/// The weapon in the vehicle is asked for a shot, or not.
+/// With a weapon out the vehicle is asked for a shot, or to go.
 pub fn fires(on: bool) {
     FIRES.store(on, Release);
 }
@@ -378,8 +378,8 @@ fn near(wrist: V, at: &[Option<Target>; 2]) -> bool {
 
 /// After the title's own tick, on its thread.
 ///
-/// The title starts the engine with the first gas. Someone who gets in and draws gives none, and
-/// from a vehicle whose engine is off it lets nobody shoot.
+/// The title starts the engine with the first gas, but not with a weapon out, and from a vehicle
+/// whose engine is off it lets nobody shoot.
 pub fn tick() {
     let base = BASE.load(Acquire);
     if base == 0 {
@@ -401,7 +401,7 @@ pub fn tick() {
         let args = grab::Args::default().entity(handle).yes(true).yes(false).yes(false);
         // SAFETY: as above.
         unsafe { grab::run(base, START, args, 0) };
-        vr::log_msg("vr: at the wheel: a shot with the engine off, started it");
+        vr::log_msg("vr: at the wheel: a weapon out and the engine off, started it");
     }
 }
 

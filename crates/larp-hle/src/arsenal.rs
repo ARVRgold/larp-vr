@@ -143,7 +143,7 @@ pub fn ask_last() {
     ASKED.store(LAST as u32 + 1, Release);
 }
 
-fn known(base: usize) -> bool {
+pub(super) fn known(base: usize) -> bool {
     static KNOWN: OnceLock<bool> = OnceLock::new();
     *KNOWN.get_or_init(|| {
         let there = FUNCTIONS.iter().filter(|(bytes, rva)| {
@@ -184,9 +184,17 @@ fn items(inventory: usize) -> Option<Vec<(u32, bool)>> {
     Some(out)
 }
 
+/// The inventory of the entity with that number, and what the title knows of a weapon; `known` first.
+pub(super) fn inventory(base: usize, id: u32) -> Option<usize> {
+    Some(part_of(base, INVENTORY.1, id)).filter(|&p| p >= 65536)
+}
+pub(super) fn info(base: usize, hash: u32) -> Option<usize> {
+    Some(part_of(base, WEAPON_INFO.1, hash)).filter(|&p| p >= 65536)
+}
+
 /// A weapon's group and carry kind, once the title has loaded them.
-fn group(base: usize, hash: u32) -> Option<(u32, u32)> {
-    let info = Some(part_of(base, WEAPON_INFO.1, hash)).filter(|&p| p >= 65536)?;
+pub(super) fn group(base: usize, hash: u32) -> Option<(u32, u32)> {
+    let info = info(base, hash)?;
     let shared = read::<usize>(info + 0x28).filter(|&p| p >= 65536).unwrap_or(info);
     let [group, kind] = read::<[u32; 2]>(read::<usize>(shared + 0x10).filter(|&p| p >= 65536)? + 0x2c)?;
     Some((group, kind))
@@ -194,7 +202,7 @@ fn group(base: usize, hash: u32) -> Option<(u32, u32)> {
 
 /// The item of that name that belongs to the character who is played, not to the other one. With the
 /// other's pistol in the hand the title's weapon wheel says that there is none.
-fn own(base: usize, inventory: usize, hash: u32) -> Option<usize> {
+pub(super) fn own(base: usize, inventory: usize, hash: u32) -> Option<usize> {
     // Wherever it is.
     let (slot, mode) = (-1i32, -1i32);
     // SAFETY: checked by `known`; it only reads a live inventory and these.

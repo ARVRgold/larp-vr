@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use larp_game::settings::{Page, Target, When};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone, advisor};
 
+use crate::arm_ik::testing::{self, Tool};
 use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
 
@@ -236,6 +237,8 @@ enum VrRow {
     HairSync,
     AdaptiveLod,
     NativeDeferLists,
+    SharedMotion,
+    WaterDepth,
     AdaptiveCrowd,
     PacingTrace,
     LateTick,
@@ -306,6 +309,9 @@ enum VrRow {
     HandDoors,
     HandPeople,
     HandFists,
+    GunThreat,
+    /// Something to test with.
+    Test(Tool),
     HandClimb,
     HandFood,
     CarMirrors,
@@ -395,6 +401,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::HandDoors,
     VrRow::HandPeople,
     VrRow::HandFists,
+    VrRow::GunThreat,
     VrRow::HandClimb,
     VrRow::HandFood,
     VrRow::CarMirrors,
@@ -427,6 +434,8 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::HairSync,
     VrRow::AdaptiveLod,
     VrRow::NativeDeferLists,
+    VrRow::SharedMotion,
+    VrRow::WaterDepth,
     VrRow::AdaptiveCrowd,
     VrRow::RayTracing,
     VrRow::RtPerEye,
@@ -446,6 +455,19 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::PacingTrace,
     VrRow::LateTick,
     VrRow::FreePairs,
+    VrRow::Test(Tool::Sniper),
+    VrRow::Test(Tool::Rifle),
+    VrRow::Test(Tool::Smg),
+    VrRow::Test(Tool::Shotgun),
+    VrRow::Test(Tool::Launcher),
+    VrRow::Test(Tool::Ammo),
+    VrRow::Test(Tool::Car),
+    VrRow::Test(Tool::Motorcycle),
+    VrRow::Test(Tool::Boat),
+    VrRow::Test(Tool::Plane),
+    VrRow::Test(Tool::Helicopter),
+    VrRow::Test(Tool::Unhurt),
+    VrRow::Test(Tool::Police),
 ];
 
 /// The Weapon Calibration submenu, opened from its row on the VR page.
@@ -552,7 +574,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
             .copied()
             .filter(|row| match row {
                 VrRow::HybridFill => !hybrid && !osr && !alternate && !native,
-                VrRow::NativeDeferLists => native,
+                VrRow::NativeDeferLists | VrRow::SharedMotion | VrRow::WaterDepth => native,
                 VrRow::CameraPrediction => !osr && !alternate && !native,
                 VrRow::HeadLead | VrRow::LateWarp | VrRow::ViewTilt => native,
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
@@ -711,6 +733,8 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
             "ATW Only (No FG / ASW)".into(),
         ],
         VrRow::HairSync | VrRow::NativeDeferLists => vec!["Off".into(), "On".into()],
+        VrRow::SharedMotion => vec!["Each Eye Its Own".into(), "Spray Alike".into(), "Spray and Wind Alike".into()],
+        VrRow::WaterDepth => vec!["Flat".into(), "True Depth".into()],
         VrRow::AdaptiveLod => vec!["Off".into(), "Grass and clutter".into(), "Grass, clutter + distance".into()],
         VrRow::AdaptiveCrowd => vec!["Off".into(), "Down to 70%".into(), "Down to 50%".into(), "Down to 30%".into()],
         VrRow::PacingTrace | VrRow::LateTick | VrRow::FreePairs => vec!["Off".into(), "On".into()],
@@ -812,7 +836,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::VehicleHands => vec!["On the Wheel".into(), "Yours".into()],
         VrRow::HandMarkers | VrRow::LaserMenu | VrRow::WheelLaser | VrRow::VehicleForward | VrRow::StickDrives | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandClimb | VrRow::HandFood => vec!["Off".into(), "On".into()],
         VrRow::HandPeople => vec!["Off".into(), "Hold in the Hand".into(), "Carry on the Shoulder".into()],
-        VrRow::HandFists => vec!["Off".into(), "On".into()],
+        VrRow::HandFists | VrRow::GunThreat => vec!["Off".into(), "On".into()],
         VrRow::ButtonLayout => vec!["Classic".into(), "One Job Per Hand".into()],
         VrRow::HandSteering => HAND_STEERING_STEPS.iter().map(|n| if *n == 0 { "Off".into() } else { format!("{n}%") }).collect(),
         VrRow::DpadMod => vec!["Thumbrest".into(), "A + B Touch".into(), "Both (Thumbrest or A+B)".into(), "Off (Physical D-Pad)".into(), "Thumbrest (Idle Right Stick)".into(), "Right Stick Click (Hold)".into()],
@@ -837,6 +861,8 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::TwoHandGrab => vec!["Left Trigger".into(), "Automatic".into()],
         VrRow::VirtualStock => vec!["Off".into(), "Low".into(), "Medium".into(), "High".into()],
         VrRow::WeaponReset => vec!["Reset This Weapon".into()],
+        VrRow::Test(tool) if tool.stays() => vec!["Off".into(), "On".into()],
+        VrRow::Test(tool) => vec![testing::said(tool).unwrap_or(tool.about().2).into()],
         VrRow::WeaponSave => vec![if larp_gpu::vr::weapon_calib_unsaved() { "Save (unsaved changes)" } else { "Saved" }.into()],
         VrRow::WeaponForward | VrRow::WeaponUp | VrRow::WeaponRight | VrRow::WeaponPitch | VrRow::WeaponYaw | VrRow::WeaponRoll
         | VrRow::SupportForward | VrRow::SupportUp | VrRow::SupportRight | VrRow::SupportPitch | VrRow::SupportYaw | VrRow::SupportRoll => {
@@ -846,7 +872,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::HudScale => VR_HUD_STEPS.iter().map(|&v| if v >= 0.99 { "100% (Full Edges)".into() } else { format!("{:.0}% (Centered)", v * 100.0) }).collect(),
         VrRow::Sharpening => VR_SHARP_STEPS.iter().map(|&v| format!("{:.0}%", v * 100.0)).collect(),
         VrRow::EdgeFade => VR_FADE_STEPS.iter().map(|&v| format!("{v:.1} deg")).collect(),
-        VrRow::ThrottleMirror => vec!["Full Rate".into(), "Throttled (VR Perf)".into()],
+        VrRow::ThrottleMirror => vec!["Smooth".into(), "Twice a Second".into()],
         VrRow::ContentFilter => vec!["Off".into(), "On (Mute Profanity)".into()],
         VrRow::NoNudity => vec!["Off".into(), "On (CERO Modesty)".into()],
     }
@@ -921,6 +947,8 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::HairSync => usize::from(vr::hair_sync()),
         VrRow::AdaptiveLod => vr::adaptive_lod() as usize,
         VrRow::NativeDeferLists => vr::native_defer_lists() as usize,
+        VrRow::SharedMotion => vr::shared_motion() as usize,
+        VrRow::WaterDepth => vr::water_depth() as usize,
         VrRow::AdaptiveCrowd => vr::adaptive_crowd() as usize,
         VrRow::PacingTrace => vr::pacing_trace() as usize,
         VrRow::LateTick => vr::late_tick() as usize,
@@ -994,6 +1022,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::HandDoors => vr::hand_doors() as usize,
         VrRow::HandPeople => vr::hand_people() as usize,
         VrRow::HandFists => vr::hand_fists() as usize,
+        VrRow::GunThreat => vr::gun_threat() as usize,
         VrRow::HandClimb => vr::hand_climb() as usize,
         VrRow::HandFood => vr::hand_food() as usize,
         VrRow::CarMirrors => vr::car_mirrors() as usize,
@@ -1007,6 +1036,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::WeaponRecoil => vr::weapon_recoil() as usize,
         VrRow::RevolverReload => vr::revolver_reload() as usize,
         VrRow::WeaponCalibration | VrRow::WeaponReset | VrRow::WeaponSave => 0,
+        VrRow::Test(tool) => usize::from(tool.stays() && testing::is_on(tool)),
         VrRow::WeaponForward | VrRow::WeaponUp | VrRow::WeaponRight | VrRow::WeaponPitch | VrRow::WeaponYaw | VrRow::WeaponRoll
         | VrRow::SupportForward | VrRow::SupportUp | VrRow::SupportRight | VrRow::SupportPitch | VrRow::SupportYaw | VrRow::SupportRoll => {
             let id = s.menu.weapon_edit.unwrap_or_else(vr::current_weapon);
@@ -1236,6 +1266,8 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::HairSync => vr::set_hair_sync(idx == 1),
         VrRow::AdaptiveLod => vr::set_adaptive_lod(idx as u32),
         VrRow::NativeDeferLists => vr::set_native_defer_lists(idx as u32),
+        VrRow::SharedMotion => vr::set_shared_motion(idx as u32),
+        VrRow::WaterDepth => vr::set_water_depth(idx as u32),
         VrRow::AdaptiveCrowd => vr::set_adaptive_crowd(idx as u32),
         VrRow::PacingTrace => vr::set_pacing_trace(idx as u32),
         VrRow::LateTick => vr::set_late_tick(idx as u32),
@@ -1388,6 +1420,9 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::HandDoors => vr::set_hand_doors(idx as u32),
         VrRow::HandPeople => vr::set_hand_people(idx as u32),
         VrRow::HandFists => vr::set_hand_fists(idx as u32),
+        VrRow::GunThreat => vr::set_gun_threat(idx as u32),
+        VrRow::Test(tool) if tool.stays() => testing::set(tool, idx != 0),
+        VrRow::Test(tool) => testing::ask(tool),
         VrRow::HandClimb => vr::set_hand_climb(idx as u32),
         VrRow::HandFood => vr::set_hand_food(idx as u32),
         VrRow::CarMirrors => vr::set_car_mirrors(idx as u32),
@@ -1452,7 +1487,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
             crate::modesty::set_enabled(on);
         }
     }
-    if !matches!(r, VrRow::Recenter | VrRow::WeaponCalibration) && !WEAPON_ROWS.contains(&r) {
+    if !matches!(r, VrRow::Recenter | VrRow::WeaponCalibration | VrRow::Test(_)) && !WEAPON_ROWS.contains(&r) {
         vr::save_settings();
     }
 }
@@ -1479,6 +1514,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HairSync => ("Hair Synchronization", "Reads the colour of hair earlier, so that it flashes less. It does not move the hair."),
         VrRow::AdaptiveCrowd => ("Adaptive Crowd & Traffic", "While the frame rate is too low and Adaptive LOD is not enough, fewer new people and cars appear. They come back slowly once the frame rate holds."),
         VrRow::AdaptiveLod => ("Adaptive LOD", "Draws less grass and fewer small objects while the frame rate is too low for your headset, and brings them back when it holds. Graphics settings you fixed yourself stay as they are."),
+        VrRow::SharedMotion => ("Spray, Sparks and Wind", "Native Stereo only. Moves water spray, sparks, dust and the wind once for both eyes, so that both see the same and at the right speed. Off, each eye has its own drops, twice as fast."),
+        VrRow::WaterDepth => ("Water and Marks", "Native Stereo only. True Depth shows waves, foam and the ground under water at their real distance, and lays blood, dirt and bullet holes on the ground. Flat is how it was before: the same water in both eyes, and marks that float."),
         VrRow::NativeDeferLists => ("Parallel Drawing", "Native Stereo only. Spreads the work of preparing both eyes over more of the processor. Best with all CPU cores chosen in the launcher. Does not change the picture."),
         VrRow::PacingTrace => ("Pacing diagnostics", "Writes timing details to the log, for finding out why something stutters. Leave it off for playing."),
         VrRow::FreePairs => ("More Than 30 Pairs a Second", "Native Stereo only. The game allows 60 pictures a second, and each eye takes one, which makes 30 for both. On: indoors and in quiet places it may draw more than that. Works with the frame-rate cap at 60; a lower cap stays as it is."),
@@ -1510,9 +1547,11 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HandDoors => ("Doors by Hand", "With One Job Per Hand. Take a door with an empty hand and close the grip: it follows your hand. Or push it open. A locked door stays shut; where the game offers to break it open, hit it hard. Off: doors open as you walk into them, which they always do."),
         VrRow::HandPeople => ("People by Hand", "With One Job Per Hand and empty hands. Close a grip on someone to grab them; they will not like it. Someone knocked out: a short squeeze searches them. Keep squeezing to hold them by that arm or leg and drag them along, or to lift them onto your shoulder."),
         VrRow::HandFists => ("Real Punches", "With empty hands. Hold a trigger to make a fist and hit someone: the punch lands where your hand does, and a fast one hurts more. Hold both fists up before your face to block. Off: a swing only starts the game's own punch."),
+        VrRow::Test(tool) => (tool.about().0, tool.about().1),
+        VrRow::GunThreat => ("Pointing Threatens", "Point a gun at someone and they notice: the game takes aim for as long as it is on them. Off: hold the left trigger to aim."),
         VrRow::HandClimb => ("Ladders by Hand", "With One Job Per Hand. Walk up to a ladder to get on it. Then close a grip and pull your hand down to climb, hand over hand. Push it up to go down. The left stick works as well."),
         VrRow::HandGoods => ("Goods on Shelves", "On: small things the game keeps fixed in place, like the goods in a shop, can be picked up too. What stands on them comes loose with them. Off: only things that already lie loose."),
-        VrRow::HandMarks => ("Mark What You Can Take", "With empty hands, a small white ring shows on things near you that you can pick up. It turns pink when a hand can reach it: close the grip there."),
+        VrRow::HandMarks => ("Mark What You Can Take", "With empty hands, a small white hand shows on things next to you that you can pick up. It turns pink when you can reach it: close the grip there."),
         VrRow::HandFood => ("Eat with Your Hand", "With food or a drink in your hand, bring it to your mouth: each time you take a bite or a sip."),
         VrRow::Holsters => ("Holsters", "Each Its Own: pistols at your hips, long guns behind your shoulders, knives and grenades at your chest. Close the right grip where it buzzes to draw. With a weapon in the hand it goes back, or to an empty place, where it stays from then on."),
         VrRow::WheelLaser => ("Weapon Wheel Laser", "While the weapon wheel is open, point at what you want with the right controller and let go of the grip. The right stick works as well."),
@@ -1587,7 +1626,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HudScale => ("VR HUD Scale", "Moves the map, messages and the F9 overlay from the edges towards the middle of the view, where you can read them. Lower is closer to the middle."),
         VrRow::Sharpening => ("VR Sharpening", "Makes edges in the picture crisper. Too much gives them bright rims."),
         VrRow::EdgeFade => ("VR Edge Vignette", "Softens the outer edge of the view, by this many degrees, while you move your head fast."),
-        VrRow::ThrottleMirror => ("Desktop Mirror", "Updates the game's window on the monitor only about twice a second, which leaves more speed for the headset."),
+        VrRow::ThrottleMirror => ("Monitor Picture", "What the right eye sees, on the monitor. Smooth is for someone who watches or records; twice a second leaves all the speed to the headset."),
         VrRow::ContentFilter => ("Profanity Filter", "Mutes swear words in the dialogue."),
         VrRow::NoNudity => ("No Nudity (CERO)", "Turns on the game's own filter for nudity and keeps the English language."),
     }
@@ -2188,7 +2227,7 @@ fn act_on_vr(s: &mut State, page: usize, act: u32) {
         leave_weapon_menu(s);
         turn_page(s, 1);
     } else if act & CONFIRM != 0 {
-        if matches!(row, VrRow::WeaponCalibration | VrRow::WeaponReset | VrRow::WeaponSave) {
+        if matches!(row, VrRow::WeaponCalibration | VrRow::WeaponReset | VrRow::WeaponSave) || matches!(row, VrRow::Test(tool) if !tool.stays()) {
             vr_apply(s, row, 0);
         } else if matches!(row, VrRow::Recenter) {
             larp_gpu::vr::recenter();
@@ -2655,14 +2694,14 @@ fn vr_value_at(item: VrRow) -> u16 {
 fn left_out(item: VrRow) -> bool {
     match item {
         VrRow::DpadMod | VrRow::PhoneControls => larp_gpu::vr::one_job_per_hand(),
-        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
+        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
         _ => false,
     }
 }
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
+        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
         _ if left_out(item) => ("Classic only", Tone::Fixed),
         VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists
         | VrRow::ViewTilt | VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => ("restart", Tone::Later),
@@ -3624,6 +3663,21 @@ mod tests {
             .env("LARP_VIVR_PREVIOUS_AIM", "1").output().unwrap();
         assert!(switch.status.success(), "{}", String::from_utf8_lossy(&switch.stderr));
         vr_apply(s,VrRow::TrackedHands,0);
+        // Both eyes see the same spray and wind unless somebody chooses otherwise.
+        assert_eq!(vr_current_idx(s,VrRow::SharedMotion),2);
+        for i in [1,0,2] {
+            vr_apply(s,VrRow::SharedMotion,i);
+            assert_eq!(vr_current_idx(s,VrRow::SharedMotion),i);
+            let saved=std::fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap();
+            assert!(saved.contains(&format!("shared_motion = {i}\n")));
+        }
+        assert_eq!(vr_current_idx(s,VrRow::WaterDepth),1);
+        for i in [0,1] {
+            vr_apply(s,VrRow::WaterDepth,i);
+            assert_eq!(vr_current_idx(s,VrRow::WaterDepth),i);
+            let saved=std::fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap();
+            assert!(saved.contains(&format!("water_depth = {i}\n")));
+        }
         for (row,key,max) in [
             (VrRow::HairSync,"hair_sync",1),
             (VrRow::AdaptiveLod,"adaptive_lod",2),

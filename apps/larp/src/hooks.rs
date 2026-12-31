@@ -1598,7 +1598,9 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     if lookup != 0 && !(synced_live && larp_gpu::vr::synced_freeze_active()) {
         larp_hle::arm_ik::arsenal::tick();
         larp_hle::arm_ik::aim::tick();
+        larp_hle::arm_ik::threat::tick();
         larp_hle::arm_ik::atwheel::tick();
+        larp_hle::arm_ik::testing::tick();
         #[cfg(feature = "lab")]
         larp_hle::arm_ik::lab::tick();
         // SAFETY: the title's own lookup, checked when it was stored.

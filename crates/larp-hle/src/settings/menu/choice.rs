@@ -319,6 +319,8 @@ pub(super) fn said(s: &State) -> Option<(String, Tone)> {
         ("In a moment.", Tone::Later)
     } else if restarts(s, item) {
         ("Saved, needs a restart.", Tone::Later)
+    } else if matches!(item, Item::Vr(VrRow::Test(_))) {
+        ("Until you quit the game.", Tone::Now)
     } else {
         ("Saved.", Tone::Now)
     };

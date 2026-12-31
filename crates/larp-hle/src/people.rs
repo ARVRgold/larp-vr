@@ -16,16 +16,16 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::AcqRel};
 
 /// The title's people: the third of its pools by kind of entity.
-const PEOPLE: usize = 0x0ABB_E7C0 + 3 * 8;
+pub(super) const PEOPLE: usize = 0x0ABB_E7C0 + 3 * 8;
 /// How near a palm lies on somebody: how thick a body and a limb are, and what is added for one who
 /// stands, who lies (a player on a chair does not reach the ground) and who is on the shoulder (m).
 pub(super) const BODY: f32 = 0.17;
 pub(super) const LIMB: f32 = 0.08;
 const STANDS: f32 = 0.12;
-const LIES: f32 = 0.32;
+const LIES: f32 = 0.36;
 const ON_SHOULDER: f32 = 0.18;
 /// Above who lies there distances count this much: nobody has to stoop down to the ground.
-const STOOP: f32 = 0.65;
+const STOOP: f32 = 0.45;
 /// How near they are kept in mind (m), how many, and how often looked for.
 const AROUND: f32 = 2.2;
 const MOST: usize = 4;
@@ -83,7 +83,7 @@ pub(super) fn does(base: usize, player: usize, what: u64) -> bool {
 }
 
 /// Whether somebody is knocked out, dying or dead. Unknown is no.
-fn is_out(base: usize, entity: usize) -> bool {
+pub(super) fn is_out(base: usize, entity: usize) -> bool {
     static KNOWN: OnceLock<bool> = OnceLock::new();
     let known = *KNOWN.get_or_init(|| read::<[u8; 8]>(base + STATE.1) == Some(STATE.0));
     let state = || read::<u8>(read::<usize>(base + STATES)?.checked_add(read::<u32>(entity + 0x9c)? as usize & 0x1_ffff)?);
@@ -157,28 +157,41 @@ impl Body {
     }
 }
 
-/// Which bones the joints are, by the skeleton's shared data. People of one kind have the same.
+/// The title's people are in one list with its animals, and a bird's wings have a person's names. It
+/// has no fingers.
+const FINGER: &str = "SKEL_L_Finger30";
+
+/// Which bones the joints are, by the skeleton's shared data. People of one kind have the same;
+/// animals have none.
 #[derive(Default)]
-struct Names(HashMap<usize, [Option<u16>; JOINTS.len()]>);
+pub(super) struct Names(HashMap<usize, Option<[Option<u16>; JOINTS.len()]>>);
 impl Names {
+    /// Whether `entity` is a person.
+    pub(super) fn person(&mut self, entity: usize) -> bool {
+        let data = || read::<usize>(read::<usize>(read::<usize>(read::<usize>(entity + 0xd8)?.checked_add(0x80)?)?.checked_add(0x40)?)?.checked_add(0x18)?);
+        data().and_then(|data| self.of(data)).is_some()
+    }
+
     fn of(&mut self, data: usize) -> Option<[Option<u16>; JOINTS.len()]> {
         if let Some(known) = self.0.get(&data) {
-            return Some(*known);
+            return *known;
         }
         let count = read::<u16>(data.checked_add(0x6c)?)?.min(1024);
         let bones = read::<usize>(data.checked_add(0x28)?)?;
-        let mut found = [None; JOINTS.len()];
+        let (mut found, mut person) = ([None; JOINTS.len()], false);
         for i in 0..count {
-            let name = read::<usize>(bones.checked_add(usize::from(i) * 0x50 + 0x30)?).and_then(read_name);
-            if let Some(k) = name.and_then(|n| JOINTS.iter().position(|j| *j == n)) {
+            let Some(name) = read::<usize>(bones.checked_add(usize::from(i) * 0x50 + 0x30)?).and_then(read_name) else { continue };
+            person |= name == FINGER;
+            if let Some(k) = JOINTS.iter().position(|j| *j == name) {
                 found[k] = Some(i);
             }
         }
         if self.0.len() >= 64 {
             self.0.clear();
         }
+        let found = person.then_some(found);
         self.0.insert(data, found);
-        Some(found)
+        found
     }
 
     /// Where the joints of `entity` are, as it is drawn.
@@ -512,10 +525,10 @@ mod tests {
         assert_eq!(b.is, Is::Lying);
         // On a towel in the sun.
         assert!(Body::new(WHO, flat, [10.8, 20.0, 3.62], me, false, false).is_none());
-        // A hand of somebody who bends down a little.
-        assert!(b.away([10.7, 20.2, 4.3]) < 0.0 && b.away([10.4, 20.2, 4.2]) > 0.0);
-        // Arms hanging down beside them are not on them.
-        assert!(b.away([10.7, 20.2, 4.45]) > 0.0 && b.away([10.3, 20.2, 4.0]) > 0.0);
+        // An arm hanging down over them reaches them, without bending down.
+        assert!(b.away([10.7, 20.2, 4.35]) < 0.0 && b.away([10.4, 20.2, 4.3]) < 0.05);
+        // Beside them, or with the arm bent, it does not.
+        assert!(b.away([10.2, 20.2, 4.3]) > 0.0 && b.away([10.7, 20.2, 4.85]) > 0.0);
         let sits = body([10.8, 20.0, 3.65], [10.8, 20.1, 4.1], [10.8, 20.1, 4.3], [[10.8, 20.0, 4.0]; 3]);
         assert_eq!(Body::new(WHO, sits, [10.8, 20.0, 4.5], me, false, false).unwrap().is, Is::Up);
         assert_eq!(Body::new(WHO, flat, [10.0, 19.88, 5.11], me, true, false).unwrap().is, Is::Carried);

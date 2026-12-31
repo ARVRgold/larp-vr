@@ -7,7 +7,7 @@ use larp_gpu::vr::{self, GripSample};
 use std::sync::{
     LazyLock, Mutex,
     atomic::{
-        AtomicU64, AtomicUsize,
+        AtomicBool, AtomicU64, AtomicUsize,
         Ordering::{Acquire, Relaxed, Release},
     },
     OnceLock,
@@ -42,6 +42,10 @@ mod fingers;
 pub mod spin;
 #[path = "aim.rs"]
 pub mod aim;
+#[path = "testing.rs"]
+pub mod testing;
+#[path = "threat.rs"]
+pub mod threat;
 #[path = "arsenal.rs"]
 pub mod arsenal;
 #[path = "atwheel.rs"]
@@ -3770,6 +3774,47 @@ fn log_weapon_route(handle: u32, bone: usize, source: &'static str, dist: Option
     }
 }
 
+/// The frame with the body where it was when the title placed what hangs on it at `rows`. A
+/// vehicle carries the player on between the camera's moment and that one, at 20 m/s by half a
+/// metre: a weapon would be drawn behind them. The wrist it hangs on tells which it was.
+fn carried_on(frame: Frame, rows: Matrix, bone: Option<usize>) -> Frame {
+    /// Whether it was the later one, for what hangs on no wrist.
+    static LATER: AtomicBool = AtomicBool::new(false);
+    let Some(now) = read::<Matrix>(frame.player + 0x40).filter(|m| basis(*m).is_some()) else { return frame };
+    let from = bone.and_then(|bone| {
+        let wrists = WRISTS.lock().unwrap_or_else(|e| e.into_inner());
+        wrists.iter().flatten().find(|w| w.player == frame.player && w.when.elapsed() < Duration::from_millis(300) && w.motion.carries(bone)).map(|w| w.motion.from)
+    });
+    if let Some(from) = from {
+        let far = [frame.body, now].map(|body| off_the_wrist(body, rows, from));
+        let later = far[1] < far[0];
+        LATER.store(later, Relaxed);
+        static SEEN: AtomicUsize = AtomicUsize::new(0);
+        let apart = length(sub(world(now[3]), world(frame.body[3])));
+        if apart > 0.05 {
+            let n = SEEN.fetch_add(1, Relaxed);
+            if n < 40 || n % 1000 == 0 {
+                vr::log_msg(&format!("vr: carried on by {apart:.2} m since the camera ({n}) ms={} from_wrist={far:.2?} later={later}", frame.when.elapsed().as_millis()));
+            }
+        }
+    }
+    if !LATER.load(Relaxed) {
+        return frame;
+    }
+    let mut view = frame.view;
+    let by = sub(world(now[3]), world(frame.body[3]));
+    for (at, by) in view[3].iter_mut().zip(by) {
+        *at += by;
+    }
+    Frame { body: now, view, ..frame }
+}
+
+/// How far what is at `rows` is from the place `from` on this body.
+fn off_the_wrist(body: Matrix, rows: Matrix, from: V) -> f32 {
+    let relative = sub(world(rows[3]), world(body[3]));
+    basis(body).map_or(f32::MAX, |axes| length(sub(axes.map(|a| dot(a, relative)), from)))
+}
+
 /// # Safety
 /// Called on the title's attachment thread with its verified record lookup,
 /// a live entity, and a successfully populated world transform.
@@ -3802,9 +3847,11 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
     let Some(frame) = *ACTOR.lock().unwrap_or_else(|e| e.into_inner()) else {
         return;
     };
+    // By as much as a vehicle goes in the meantime.
+    let most = if vr::in_vehicle() { 12.0 } else { 3.0 };
     if frame.player != player
         || frame.when.elapsed() >= Duration::from_millis(300)
-        || length(sub(world(frame.body[3]), world(rows[3]))) > 3.0
+        || length(sub(world(frame.body[3]), world(rows[3]))) > most
     {
         return;
     }
@@ -3814,6 +3861,14 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
     let record = lookup(handle);
     if record < 65536 {
         skipped("no-record", -1, false);
+        return;
+    }
+    let frame = if vr::in_vehicle() && attached_to(record, player) {
+        carried_on(frame, rows, read::<u32>(record + 0x148).and_then(|pair| usize::try_from(pair as i16).ok()))
+    } else {
+        frame
+    };
+    if length(sub(world(frame.body[3]), world(rows[3]))) > 3.0 {
         return;
     }
     let Some(parent) = read::<u32>(record + 0xa0) else {

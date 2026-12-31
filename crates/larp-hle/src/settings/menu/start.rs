@@ -17,6 +17,8 @@ use crate::settings::{NATIVE_SIZE, When};
 pub(super) enum Item {
     /// To the page about the controls.
     Learn,
+    /// Down to the test tools.
+    Tools,
     /// Starts or stops the practice.
     Practice,
     /// The practice's next step.
@@ -56,7 +58,7 @@ impl Line {
 }
 
 /// The groups of the headset's settings, in their order below the large buttons.
-const GROUPS: [&str; 7] = [
+const GROUPS: [&str; 8] = [
     "View and 3D",
     "Smoothness and delay",
     "Hands, body and weapons",
@@ -64,6 +66,7 @@ const GROUPS: [&str; 7] = [
     "Screen, HUD and comfort",
     "Graphics detail and ray tracing",
     "World, content and diagnosis",
+    "Test tools: weapons, vehicles, no danger",
 ];
 
 fn group(row: VrRow) -> usize {
@@ -73,16 +76,17 @@ fn group(row: VrRow) -> usize {
         | Recenter | NonlinearOuter | NonlinearGrid | NonlinearGaze => 0,
         ReconstructionFramework | AlternateOutput | NativeOutput | OfxrMode | FgBackend | FgHalfLock | OfaResolution | AerCabinSr
         | AerMotionRecovery | NativeDeferLists | LateTick | FreePairs | CameraPrediction | HeadLead | LateWarp | AfwNear | AfwNearVeh
-        | HybridFill | HybridReflect => 1,
+        | HybridFill | HybridReflect | SharedMotion | WaterDepth => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | VirtualStock | ManualReload
         | RevolverReload | WeaponRecoil | ShotgunPump | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
-        | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | HandClimb | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
+        | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | GunThreat | HandClimb | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
         ButtonLayout | HandSteering | PhoneHand | DpadMod | PhoneControls | PhoneSize | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives => 3,
         HudScale | HudFollow | AimHud3d | MenuScreen | CutsceneView | EdgeFade => 4,
         ConsoleProfile | AdaptiveLod | AdaptiveCrowd | RayTracing | RtPerEye | RtHistoryFix | RtReflHistory | HairSync | FoveatedDlss
         | CheekyPeriphDlaa | DlssNr | DlssNrStyle | Vrs | CarMirrors => 5,
         TimeOfDay | ContentFilter | NoNudity | PerfOverlay | ThrottleMirror | PacingTrace | HybridDebug => 6,
+        Test(_) => 7,
     }
 }
 
@@ -111,6 +115,7 @@ fn large(s: &State) -> Vec<Big> {
         big(Item::Vr(VrRow::HudScale), "Map and HUD position", ["Smaller brings the map and messages closer to", "the middle, where they are easier to read."]),
         big(Item::Vr(VrRow::BodyModel), "Arms and body", ["Whether you see arms only, or arms", "and a body when you look down."]),
         big(Item::Vr(VrRow::ButtonLayout), "Button layout", BUTTON_LAYOUT),
+        big(Item::Tools, "Test tools", ["A sniper rifle, a plane, endless ammunition", "and more, to try things out."]),
     ]);
     all
 }
@@ -161,7 +166,7 @@ fn home(s: &State, item: Item) -> Option<(usize, usize)> {
             .into_iter()
             .find_map(|p| Some((p, on_page(s, p).iter().position(|&x| x == o)?))),
         Item::Control(c) => Some((CONTROLS_PAGE, control_rows(s).iter().position(|&x| x == c)?)),
-        Item::Learn | Item::Practice | Item::Skip | Item::Key(_) => None,
+        Item::Learn | Item::Tools | Item::Practice | Item::Skip | Item::Key(_) => None,
     }
 }
 
@@ -233,7 +238,7 @@ pub(super) fn act(s: &mut State, act: u32) {
     let Some(&(line, tile, item)) = stops_now.get(at) else { return };
     if s.menu.edit.is_some() || act & CONFIRM != 0 {
         press(s, item, act);
-        if s.menu.open && s.menu.page == page {
+        if s.menu.open && s.menu.page == page && item != Item::Tools {
             stay(s, (item, matches!(lines_now[line], Line::Big(_))));
         }
         return;
@@ -270,6 +275,15 @@ pub(super) fn act(s: &mut State, act: u32) {
 fn press(s: &mut State, item: Item, act: u32) {
     match item {
         Item::Learn => (s.menu.page, s.menu.note) = (LEARN_PAGE, None),
+        Item::Tools => {
+            let page = s.menu.page;
+            let lines = lines(s, page);
+            let first = stops(&lines).into_iter().enumerate().find(|(_, stop)| matches!(stop.2, Item::Vr(VrRow::Test(_))));
+            if let Some((cursor, (line, ..))) = first {
+                // Their heading at the top.
+                (s.menu.cursor[page], s.menu.top[page]) = (cursor, line.saturating_sub(1).min(last_top(&lines, space(page))));
+            }
+        }
         Item::Practice | Item::Skip | Item::Key(_) => learn::press(s, item),
         Item::Vr(_) | Item::Opt(_) | Item::Control(_) => {
             let Some((page, row)) = home(s, item) else { return };
@@ -422,7 +436,7 @@ fn view(s: &State, item: Item, selected: bool) -> View {
                 },
             }
         }
-        Item::Learn | Item::Practice | Item::Skip | Item::Key(_) => {
+        Item::Learn | Item::Tools | Item::Practice | Item::Skip | Item::Key(_) => {
             let (label, value, about) = learn::view(s, item);
             View { label, value, value_at: learn::DOES_AT, when: ("", Tone::Dim), about, effect: (String::new(), Tone::Dim) }
         }
@@ -433,7 +447,7 @@ fn icon(item: Item) -> Icon {
     match item {
         Item::Learn => Icon::Controllers,
         Item::Practice => Icon::Play,
-        Item::Vr(VrRow::Recenter) => Icon::Target,
+        Item::Vr(VrRow::Recenter) | Item::Tools => Icon::Target,
         Item::Vr(VrRow::Resolution) => Icon::Screen,
         Item::Vr(VrRow::StereoMode) => Icon::Glasses,
         Item::Vr(VrRow::FirstPerson) => Icon::Camera,
@@ -627,7 +641,7 @@ pub(super) mod tests {
                 if !matches!(item, Item::Opt(_) | Item::Control(_)) {
                     assert!(most(&view.about) <= super::super::ABOUT_ROWS, "mode {mode}: {item:?} is explained at length");
                 }
-                assert!(matches!(item, Item::Learn) || home(&s, item).is_some(), "mode {mode}: {item:?} cannot be changed");
+                assert!(matches!(item, Item::Learn | Item::Tools) || home(&s, item).is_some(), "mode {mode}: {item:?} cannot be changed");
             }
         }
     }
@@ -650,7 +664,7 @@ pub(super) mod tests {
         assert_eq!(pointed(&mut s, at(1, 10.0), false), (true, true));
         assert_eq!(current(&s), Some(Item::Vr(VrRow::Resolution)));
         // Scrolled down to the lists, a heading is nothing to press.
-        for _ in 0..5 {
+        for _ in 0..6 {
             scroll(&mut s, true);
         }
         assert!(matches!(lines(&s, START_PAGE)[s.menu.top[START_PAGE]], Line::Head(_)));
@@ -667,6 +681,20 @@ pub(super) mod tests {
             scroll(&mut s, false);
         }
         assert_eq!(s.menu.top[START_PAGE], 0);
+    }
+
+    #[test]
+    fn one_large_button_goes_down_to_the_test_tools() {
+        if !in_headset() {
+            return;
+        }
+        let mut s = opened(START_PAGE);
+        let button = stops(&lines(&s, START_PAGE)).iter().position(|stop| stop.2 == Item::Tools).unwrap();
+        s.menu.cursor[START_PAGE] = button;
+        act(&mut s, CONFIRM);
+        assert_eq!(s.menu.page, START_PAGE);
+        assert!(matches!(current(&s), Some(Item::Vr(VrRow::Test(_)))));
+        assert!(matches!(lines(&s, START_PAGE)[s.menu.top[START_PAGE]], Line::Head(name) if name.starts_with("Test tools")));
     }
 
     /// A state that saves to a file of its own.
