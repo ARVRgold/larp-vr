@@ -2,12 +2,14 @@
 //! for the VR controllers as `vr_controller_pad` maps them to the pad: grips
 //! as the shoulders, triggers as the triggers, A, B, X and Y as themselves,
 //! the left menu button as Menu, and, as Touch controllers have no
-//! direction pad, the right thumbrest touched, or the right stick held in,
-//! with the left stick as the direction pad.
+//! direction pad, the right thumbrest touched, the right stick held in, or
+//! the left grip closed, with the left stick as the direction pad.
 //!
 //! The shoulders become tags reading LG and RG (grip), drawn as the
 //! PlayStation style draws its L1 and R1, and the direction pad four arrows
-//! round a T (thumbrest) or R (right stick), the pressed ones bright and the others dim. A, B,
+//! round a T (thumbrest) or R (right stick), the pressed ones bright and the others dim. With the
+//! left grip it is what the hand does: that grip's tag, and under it the left stick with the arrows
+//! round it. A, B,
 //! X and Y, the triggers, the sticks, their clicks, Menu and View keep the
 //! title's own pictures: they are the same controls on Touch (View has no
 //! Touch button), and the title's letters are already a plain black on a
@@ -19,9 +21,10 @@ use larp_core::pad::PadControl;
 use larp_formats::gfx::{self, Contour, Movie, ShapeBody};
 
 use super::playstation::{
-    self, CELL_MIDDLE, Redraw as PsRedraw, Twips, lettering, look, polygon, rounded,
+    self, CELL_MIDDLE, Redraw as PsRedraw, Twips, circle, lettering, look, polygon, rounded,
+    rounded_box,
 };
-use super::{CELL_TWIPS, Glyph, Icons, Refusal, controls, read_icons};
+use super::{BLACK, CELL_TWIPS, DpadWith, Glyph, Icons, Refusal, WHITE, controls, dpad, read_icons};
 
 /// The direction pad's arrows round the T, as shares of the icon's cell:
 /// how far each reaches from the middle, its width, and the gap from the
@@ -32,6 +35,14 @@ const DPAD_GAP: f64 = 0.19;
 const DPAD_LETTER: f64 = 0.24;
 const DPAD_PRESSED: [u8; 4] = [0xFF; 4];
 const DPAD_IDLE: [u8; 4] = [0x8A, 0x8A, 0x8A, 0xFF];
+/// The left grip's tag at the top and the left stick under it, as shares of the cell: the tag's
+/// size and corner, the stick's middle from the top and its radius, how tall the letters are on
+/// either, and an arrow's width and its two distances from the stick's middle.
+const GRIP_TAG: [f64; 2] = [0.68, 0.335];
+const GRIP_CORNER: f64 = 0.09;
+const GRIP_STICK: [f64; 2] = [0.675, 0.20];
+const GRIP_LETTERS: [f64; 2] = [0.225, 0.235];
+const GRIP_ARROW: [f64; 3] = [0.30, 0.215, 0.325];
 
 /// What an icon becomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,11 +65,49 @@ fn redraw(controls: &'static [PadControl]) -> Option<Redraw> {
     })
 }
 
+/// What points up, turned a quarter at a time (y down).
+fn turned([u, v]: Twips, direction: PadControl) -> Twips {
+    match direction {
+        PadControl::Right => [-v, u],
+        PadControl::Down => [-u, -v],
+        PadControl::Left => [v, -u],
+        _ => [u, v],
+    }
+}
+
+const DIRECTIONS: [PadControl; 4] = [PadControl::Up, PadControl::Right, PadControl::Down, PadControl::Left];
+
+/// The left grip's tag and the left stick pushed in the `pressed` directions: what is white, what is
+/// black on it, and the dim arrows of the directions that are not meant, where there are several.
+fn grip_and_stick(pressed: &[PadControl], glyphs: &HashMap<char, Glyph>) -> Option<[Vec<Contour<Twips>>; 3]> {
+    let cell = f64::from(CELL_TWIPS);
+    let x = CELL_MIDDLE[0];
+    let [tag, stick] = [GRIP_TAG[1] / 2.0 * cell, GRIP_STICK[0] * cell].map(|y| [x, y]);
+    let arrow = |direction: PadControl| {
+        let [half, near, far] = [GRIP_ARROW[0] / 2.0, GRIP_ARROW[1], GRIP_ARROW[2]].map(|share| share * cell);
+        let corners = [[-half, -near], [0.0, -far], [half, -near]].map(|corner| turned(corner, direction));
+        polygon(&corners.map(|[u, v]| [stick[0] + u, stick[1] + v]), true)
+    };
+    let text = |text: &str, [x, y]: Twips, height: f64| {
+        // As wide as it gets at that height.
+        let half = height * cell / 2.0;
+        lettering(text, glyphs, [x - 3.0 * half, y - half, x + 3.0 * half, y + half]).map(|letters| letters.concat())
+    };
+    let mut white = vec![
+        rounded_box(tag, GRIP_TAG.map(|share| share * cell / 2.0), GRIP_CORNER * cell),
+        circle(stick, GRIP_STICK[1] * cell, true),
+    ];
+    white.extend(pressed.iter().map(|&direction| arrow(direction)));
+    let mut black = text("LG", tag, GRIP_LETTERS[0])?;
+    black.extend(text("L", stick, GRIP_LETTERS[1])?);
+    let others = DIRECTIONS.into_iter().filter(|direction| pressed.len() > 1 && !pressed.contains(direction));
+    Some([white, black, others.map(arrow).collect()])
+}
+
 /// The direction pad's arrow for `direction` round `middle`, in a cell
 /// `cell` across: an arm pointing at the T.
 fn arrow(middle: Twips, cell: f64, direction: PadControl) -> Contour<Twips> {
     let (reach, half, gap) = (DPAD_REACH * cell, DPAD_WIDTH * cell / 2.0, DPAD_GAP * cell);
-    // Up's arrow, then turned a quarter at a time (y down).
     let up = [
         [-half, -reach],
         [half, -reach],
@@ -66,17 +115,9 @@ fn arrow(middle: Twips, cell: f64, direction: PadControl) -> Contour<Twips> {
         [0.0, -gap],
         [-half, -gap - half],
     ];
-    let turn = |[u, v]: Twips| -> Twips {
-        match direction {
-            PadControl::Right => [-v, u],
-            PadControl::Down => [-u, -v],
-            PadControl::Left => [v, -u],
-            _ => [u, v],
-        }
-    };
     polygon(
         &up.map(|point| {
-            let [u, v] = turn(point);
+            let [u, v] = turned(point, direction);
             [middle[0] + u, middle[1] + v]
         }),
         true,
@@ -106,16 +147,20 @@ fn redrawn(
         Redraw::Grip(text) => {
             return playstation::redrawn(movie, PsRedraw::Bumper(text), shapes, glyphs, stick_disc);
         }
+        Redraw::Dpad(pressed) if dpad() == DpadWith::LeftGrip => {
+            let [white, black, dim] = grip_and_stick(pressed, glyphs)?;
+            let mut bodies = vec![gfx::shape(back, WHITE, &rounded(&white))?];
+            // The first shape between has the dim arrows, the others go.
+            for (n, &shape) in shapes[1..shapes.len() - 1].iter().enumerate() {
+                bodies.push(gfx::shape(shape, DPAD_IDLE, &rounded(if n == 0 { &dim } else { &[] }))?);
+            }
+            bodies.push(gfx::shape(front, BLACK, &rounded(&black))?);
+            bodies
+        }
         Redraw::Dpad(pressed) => {
             let cell = f64::from(CELL_TWIPS);
-            let directions = [
-                PadControl::Up,
-                PadControl::Right,
-                PadControl::Down,
-                PadControl::Left,
-            ];
             let arrows = |on: bool| -> Vec<Contour<Twips>> {
-                directions
+                DIRECTIONS
                     .into_iter()
                     .filter(|direction| pressed.contains(direction) == on)
                     .map(|direction| arrow(CELL_MIDDLE, cell, direction))
@@ -125,7 +170,7 @@ fn redrawn(
             let half = DPAD_LETTER * cell / 2.0;
             let mut bright = arrows(true);
             bright
-                .extend(lettering(super::dpad_letter(), glyphs, [x - half, y - half, x + half, y + half])?.concat());
+                .extend(lettering(if dpad() == DpadWith::RightStick { "R" } else { "T" }, glyphs, [x - half, y - half, x + half, y + half])?.concat());
             let mut bodies = vec![gfx::shape(back, DPAD_IDLE, &rounded(&arrows(false)))?];
             bodies.extend(between()?);
             bodies.push(gfx::shape(front, DPAD_PRESSED, &rounded(&bright))?);
@@ -197,7 +242,7 @@ mod tests {
 
     use super::super::fixtures::{icon_movie, known_icons};
     use super::super::{Glyph, ICONS, Refusal, controls};
-    use super::{CELL_MIDDLE, Redraw, arrow, quest, redraw};
+    use super::{CELL_MIDDLE, Redraw, arrow, grip_and_stick, quest, redraw};
 
     /// A glyph of one square, for every character.
     fn square(_: char) -> Option<Glyph> {
@@ -340,6 +385,34 @@ mod tests {
                 .fold(f64::MAX, f64::min);
             assert!(nearest > 0.12 * cell * 1.4, "{direction:?}: {nearest}");
         }
+    }
+
+    #[test]
+    fn the_left_grip_s_tag_the_stick_and_its_arrows_have_room() {
+        let glyphs = "LG".chars().map(|c| (c, square(c).unwrap())).collect();
+        let bounds = |contours: &[Contour<[f64; 2]>]| {
+            let points = contours.iter().flat_map(Contour::points);
+            points.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |[l, t, r, b], [x, y]| [l.min(x), t.min(y), r.max(x), b.max(y)])
+        };
+        let all = [PadControl::Up, PadControl::Down, PadControl::Left, PadControl::Right];
+        for (pressed, dim) in [(&all[..1], 0), (&all[1..2], 0), (&all[2..3], 0), (&all[3..], 0), (&all[..2], 2), (&all[2..], 2), (&all[..], 0)] {
+            let [white, black, others] = grip_and_stick(pressed, &glyphs).unwrap();
+            assert_eq!((white.len(), black.len(), others.len()), (2 + pressed.len(), 3, dim), "{pressed:?}");
+            let [left, top, right, bottom] = bounds(&white);
+            assert!(left >= 0.0 && top >= 0.0 && right <= 1280.0 && bottom <= 1280.0, "{pressed:?}");
+            // Nothing white touches another: overlapping outlines would leave holes.
+            let [tag, stick] = [&white[..1], &white[1..2]].map(bounds);
+            assert!(white[2..].iter().chain(&others).all(|arrow| bounds(std::slice::from_ref(arrow))[1] > tag[3]) && stick[1] > tag[3]);
+            // The letters stay on the tag and on the stick.
+            let [grip, letter] = [&black[..2], &black[2..]].map(bounds);
+            assert!(grip[0] > tag[0] && grip[1] > tag[1] && grip[2] < tag[2] && grip[3] < tag[3]);
+            assert!(letter[1] > stick[1] && letter[3] < stick[3]);
+        }
+        // Each arrow points its own way.
+        let at = |direction| bounds(&grip_and_stick(&[direction], &glyphs).unwrap()[0][2..]);
+        let middle = [CELL_MIDDLE[0], 0.675 * 1280.0];
+        assert!(at(PadControl::Up)[3] < middle[1] && at(PadControl::Down)[1] > middle[1]);
+        assert!(at(PadControl::Left)[2] < middle[0] && at(PadControl::Right)[0] > middle[0]);
     }
 
     #[test]

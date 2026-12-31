@@ -369,7 +369,7 @@ const TOUCHPAD_RING: f64 = 0.06;
 
 /// A filled box around `middle`, `half` its width and height, its corners
 /// rounded by `radius`; clockwise.
-fn rounded_box(middle: Twips, half: [f64; 2], radius: f64) -> Contour<Twips> {
+pub(super) fn rounded_box(middle: Twips, half: [f64; 2], radius: f64) -> Contour<Twips> {
     let [x, y] = middle;
     let (left, right, top, bottom) = (x - half[0], x + half[0], y - half[1], y + half[1]);
     let corner = |control: Twips, to: Twips| Edge::Curve { control, to };

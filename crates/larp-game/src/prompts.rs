@@ -65,7 +65,7 @@ impl Style {
 
 /// What makes the left stick the VR controllers' direction pad: the thumbrest, the right stick held
 /// in, or the left grip.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DpadWith {
     Thumbrest,
     RightStick,
@@ -78,8 +78,8 @@ pub fn dpad_with(what: DpadWith) {
     DPAD_WITH.store(what as u8, Ordering::Relaxed);
 }
 
-fn dpad_letter() -> &'static str {
-    ["T", "R", "LG"][usize::from(DPAD_WITH.load(Ordering::Relaxed))]
+fn dpad() -> DpadWith {
+    [DpadWith::Thumbrest, DpadWith::RightStick, DpadWith::LeftGrip][usize::from(DPAD_WITH.load(Ordering::Relaxed))]
 }
 
 /// An offset from an image's base to an 8-byte pointer.
