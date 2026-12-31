@@ -21,7 +21,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - *Holsters:* each weapon has its own place: pistols at the hips, long guns behind the shoulders, knives and grenades at the chest. Close the right grip there to draw one or put it away. *Last Weapon* has the right hip and shoulder only.
 
 **Hands and body**
-- **Reload by hand:** take a magazine at your belt and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses how much helps your hand, or none of it.
+- **Reload by hand:** take a magazine at your belt and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses whether the new one comes from your belt or waits under the gun, and how much helps your hand. A blue arrow shows the next step (*Reload Arrows*).
 - **Loose things** can be picked up, carried and thrown with either hand. So can the goods on shop shelves; what stands on them comes down with them. A small hand marks what is near, and turns pink when you can take it.
 - **Doors** follow the hand that holds them, and open for one that pushes.
 - **People:** with empty hands, close a grip on someone to grab them. Someone knocked out is searched with a short squeeze. Keep the grip closed and that arm, leg or shirt stays in your hand: the limp body hangs from it, drags along behind you, and flies when you swing it and let go. *People by Hand* can also carry them on the shoulder instead, the way the game does.
@@ -104,7 +104,7 @@ These controls come from [Rivas1985's LarpCity VR 0.9.340 beta](https://github.c
   - **Revolvers:** all rounds together, or one by one (*Revolver Reload*).
   - **Pump shotguns:** shells one by one, and you work the pump after each shot (*Shotgun Pump*).
   - **Break-open shotguns:** lift the barrels with your left hand to close them.
-  - **Bolt-action rifles:** you work the bolt after each shot (*Rifle Bolt*).
+  - **Bolt-action rifles:** pull the bolt back to drop the empty magazine, and once more behind the new one. If you like, after each shot too (*Rifle Bolt*). Semi-automatic rifles have a slide like the others.
 - **Rifle scopes** point where the rifle does, not where your head looks. Raise the scope to your eye, or close the left grip on the front of the rifle (*Rifle Scope*). It enlarges as much as in the game for that rifle; hold the left grip and push the left stick up for the closer view, or choose other steps (*Scope Zoom*). Needs One Job Per Hand and Native Stereo.
 - **Shots leave the barrel**, so you can aim with the iron sights. The red crosshair sits on what you aim at, for both eyes; under *Crosshair* you can make it larger, smaller or turn it off.
 - **Damping** holds back the trembling of your hands in every gun, and follows at once when you turn it quickly (*Weapon Damping*; *Scope Damping* while you look through a scope).

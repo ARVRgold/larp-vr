@@ -272,7 +272,9 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         key("Hold right grip + right stick", "Weapon wheel", pad::RIGHT_GRIP | pad::RIGHT_STICK, "Hold the right grip, point at a weapon or push the right stick to it, and let go. The left grip changes between weapons and items. B drops what you chose!"),
         key("Hold left trigger", "Aim", pad::LEFT_TRIGGER, "Hold it and point your right hand. With binoculars it looks through them."),
         key("Right trigger", "Shoot", pad::RIGHT_TRIGGER, "Shoots at where the weapon points."),
-        if vr::manual_reload() != 0 {
+        if vr::manual_reload() == 3 {
+            key("Left grip under the weapon", "Reload by hand", pad::LEFT_GRIP, "The new magazine waits there: close the grip on it and lift. It goes in by itself. If the weapon was empty, draw the slide back then. B drops a magazine that is not empty yet.")
+        } else if vr::manual_reload() != 0 {
             key("Left grip at your belt", "Reload by hand", pad::LEFT_GRIP | pad::BELT, "Takes a new magazine. Bring it to the weapon from below: it goes in by itself. If the weapon was empty, draw the slide back then. B drops a magazine that is not empty yet.")
         } else {
             key("X", "Reload", pad::X, "Reloads the weapon in your hand.")
@@ -284,8 +286,12 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
     if vr::rifle_scope() != 0 {
         weapons.extend(scope(vr::rifle_scope()));
     }
-    if vr::manual_reload() != 0 && vr::rifle_bolt() != 0 {
-        weapons.push(key("Left grip at a rifle's bolt", "Load the next round", pad::LEFT_GRIP, "Rifles with a bolt: after each shot take it with the left hand, pull it back and push it home, or let go. B works it as well."));
+    if vr::manual_reload() != 0 && vr::bolt_by_hand() != 0 {
+        weapons.push(key("Left grip at a rifle's bolt", "Work the bolt", pad::LEFT_GRIP, if vr::bolt_by_hand() == 1 {
+            "Rifles with a bolt: empty, pull it back and the old magazine drops. Behind the new one pull it back once more. B works it as well."
+        } else {
+            "Rifles with a bolt: after each shot pull it back and push it home, or let go. Empty, that drops the old magazine. B works it as well."
+        }));
     }
     if vr::gun_threat() != 0 {
         weapons.push(key("Point your gun at someone", "Threaten them", pad::RIGHT_GRIP, "Keep it on them for a moment and they notice, on foot and from the car. Lower it and it is over. No button is needed."));
@@ -650,7 +656,10 @@ fn steps() -> Vec<Step> {
                 step("Right stick click", DROPS, pad::RIGHT_CLICK, 0, |n| n.pad.right_stick_click)
             }),
             // Held first, and then let go.
-            if by_hand {
+            if by_hand && vr::manual_reload() == 3 {
+                after((Now::takes, "Left hand under the gun, then hold its grip"),
+                    step("Left grip under the gun", "Takes a new magazine. Lift it and it goes in, then let go of the grip.", pad::LEFT_GRIP, 0, |n| !n.takes()))
+            } else if by_hand {
                 after((Now::takes, "Left hand down to your belt, then hold its grip"),
                     step("Left grip at your belt", "Takes a new magazine. Bring it to the gun from below, then let go of the grip.", pad::LEFT_GRIP | pad::BELT, 0, |n| !n.takes()))
             } else {
@@ -942,14 +951,14 @@ mod tests {
             vr::set_dpad_mod_mode(way % 6);
             vr::set_phone_controls(way / 6 % 3);
             vr::set_holsters(way / 18 % 2 * (1 + way / 72 % 2));
-            vr::set_manual_reload(way / 36 % 2);
+            vr::set_manual_reload(way / 36 % 2 * (1 + way / 2 % 3));
             vr::set_two_hand_grab(way / 72 % 2);
             vr::set_button_layout(way / 144 % 2);
             vr::set_hand_steering(way / 288 % 4 * 50);
             vr::set_phone_hand(way / 1152);
             vr::set_hand_grab(way / 4 % 2);
             vr::set_rifle_scope(way / 2 % 4);
-            vr::set_rifle_bolt(way / 4 % 2);
+            vr::set_bolt_by_hand(way / 2 % 3);
             check();
         }
     }
@@ -1038,7 +1047,12 @@ mod tests {
             assert_eq!(on("Hold with both hands"), [if vr::two_hand_grab() == 0 { "Left trigger at the weapon" } else { "Left hand at the weapon" }]);
             assert_eq!((on("Walk").len(), on("Talk to people").len(), on("Take cover").len(), on("Recenter the view").len()), (1, 1, 1, 1));
             let reload = on(if vr::manual_reload() != 0 { "Reload by hand" } else { "Reload" });
-            assert_eq!(reload, [if vr::manual_reload() == 0 { "X" } else if by_hand { "Left grip at your belt" } else { "Right stick click" }]);
+            assert_eq!(reload, [match vr::manual_reload() {
+                0 => "X",
+                _ if !by_hand => "Right stick click",
+                3 => "Left grip under the weapon",
+                _ => "Left grip at your belt",
+            }]);
             // No button of one layout in what is told about the other.
             let steps = steps();
             for on in keys.iter().map(|k| k.on).chain(steps.iter().map(|s| s.on)) {
@@ -1047,7 +1061,7 @@ mod tests {
             let has = |does: &str| steps.iter().filter(|s| s.does.starts_with(does)).count();
             assert_eq!([has("Crouches"), has("Talks"), has("Hits"), has("Recenters")], [1; 4]);
             assert_eq!(has("Opens the map") + has("Opens the game's menu"), 1);
-            assert_eq!([has("Drops the magazine"), has("Takes a new magazine"), has("Only when the gun was empty")], [vr::manual_reload() as usize; 3]);
+            assert_eq!([has("Drops the magazine"), has("Takes a new magazine"), has("Only when the gun was empty")], [usize::from(vr::manual_reload() != 0); 3]);
             let own = vr::vehicle_hands() != 0;
             assert_eq!((has("Forward or up steers right"), has("Reach for it and close a grip")), (usize::from(by_hand && by_steering && !own), usize::from(by_hand && by_steering && own)));
             assert_eq!((has("That draws your weapon"), has("The same again puts it away")), (usize::from(by_hand && own), usize::from(by_hand && own)));

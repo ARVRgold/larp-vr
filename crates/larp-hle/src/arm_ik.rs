@@ -229,6 +229,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         gunplay::recoil(&mut targets, c.hold.turn, supported);
     }
     gunplay::note_muzzle(player, carried.as_ref(), targets[1], body, cam, moved);
+    gunplay::cue(body, cam);
     scope::look(cam, supported);
     // The aim follows the weapon in the hand also while the title does not draw it.
     if let Some((c, right)) = carried.zip(targets[1]).filter(|(c, _)| c.drawn.elapsed() > Duration::from_millis(60)) {

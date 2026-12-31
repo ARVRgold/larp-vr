@@ -1513,7 +1513,8 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         float cover = 0.0;
         float rim = 0.0;
         // With 8 there are marks on what the hands can take instead, `hand_r0` of them behind the
-        // aim's words: a small open hand with a dark outline, larger and pink for those in reach.
+        // aim's words: a small open hand with a dark outline, larger and pink for those in reach. Two
+        // of kind 2 and 3 are the end and the tip of a blue arrow.
         float mode = (flags & F_RETICLE) != 0u ? 0.0 : unpack_h2(hand_l1).y;
         bool marks = mode > 7.5;
         if (marks)
@@ -1525,7 +1526,26 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
                 uint word = 2u * eye_w * eye_h + 2u + 2u * mi;
                 float2 zn = unpack_h2(land[word + 1u]);
                 float3 m3 = float3(unpack_h2(land[word]), zn.x) - eye_o;
-                if (m3.z < -0.05)
+                if (zn.y > 1.5)
+                {
+                    float3 t3 = float3(unpack_h2(land[word + 2u]), unpack_h2(land[word + 3u]).x) - eye_o;
+                    ++mi;
+                    float2 from = m3.xy / -m3.z;
+                    float2 way = t3.xy / -t3.z - from;
+                    // Seen from its end it keeps enough of its length to be read.
+                    float far = max(length(way), 0.03);
+                    way = length(way) > 1e-4 ? normalize(way) : float2(0.0, -1.0);
+                    float2 at = float2(dot(px - from, way), abs(dot(px - from, float2(-way.y, way.x))));
+                    float wide = clamp(0.0045 / -m3.z, 0.05 * far, 0.12 * far);
+                    float head = min(4.5 * wide, 0.55 * far);
+                    float shaft = max(at.y - wide, max(-at.x, at.x - far + head));
+                    float tip = max((at.y - 2.6 * wide * (far - at.x) / head) * 0.8, far - head - at.x);
+                    float off = min(shaft, tip);
+                    float soft = (left_t + right_t) / (float)eye_w;
+                    c.rgb *= 1.0 - 0.60 * saturate((0.6 * wide - off) / max(soft, 0.4 * wide) + 0.5);
+                    c.rgb = lerp(c.rgb, float3(0.16, 0.52, 1.0), 0.95 * saturate(0.5 - off / soft));
+                }
+                else if (m3.z < -0.05)
                 {
                     bool held = zn.y > 0.5;
                     // As large as on the thing itself, but never too small to see.

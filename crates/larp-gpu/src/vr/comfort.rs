@@ -25,8 +25,9 @@ option!(VIRTUAL_STOCK, virtual_stock, set_virtual_stock, 3);
 // How the left hand takes a weapon: 0 left trigger near it, 1 automatic when near.
 option!(TWO_HAND_GRAB, two_hand_grab, set_two_hand_grab, 1);
 // Weapon magazines, slides and finger poses by hand.
-// 1 a magazine near its well is drawn to it and goes home by itself, 2 only the hand moves it.
-option!(MANUAL_RELOAD, manual_reload, set_manual_reload, 2);
+// 1 a magazine near its well is drawn to it and goes home by itself, 2 only the hand moves it, 3 as 1
+// but the new one waits under the weapon and goes in when it is lifted.
+option!(MANUAL_RELOAD, manual_reload, set_manual_reload, 3);
 option!(WEAPON_FINGERS, weapon_fingers, set_weapon_fingers, 1, 1);
 // The drawn fingers go where the player's are on the controllers: the index with its trigger, the
 // thumb with the buttons it touches, the others with the grip.
@@ -37,8 +38,10 @@ option!(PISTOL_SPIN, pistol_spin, set_pistol_spin, 1, 1);
 option!(REVOLVER_RELOAD, revolver_reload, set_revolver_reload, 1, 1);
 // Pump shotguns: 0 the title pumps, 1 the left hand does after each shot.
 option!(SHOTGUN_PUMP, shotgun_pump, set_shotgun_pump, 1);
-// Bolt-action rifles, with Manual Reload: 0 the title works the bolt, 1 the left hand does after each shot.
-option!(RIFLE_BOLT, rifle_bolt, set_rifle_bolt, 1);
+// Bolt-action rifles, with Manual Reload: 0 the title works the bolt, 1 the left hand does to reload, 2 after each shot, too.
+option!(BOLT_BY_HAND, bolt_by_hand, set_bolt_by_hand, 2, 1);
+// Blue arrows to what the left hand does next in a reload.
+option!(RELOAD_ARROWS, reload_arrows, set_reload_arrows, 1, 1);
 // Whether the weapon in the hand takes the newest camera's place instead of the last arm pose's.
 option!(WEAPON_SYNC, weapon_sync, set_weapon_sync, 1, 1);
 // How hard a shot throws the weapon in the hands: 0 not at all, 1 light, 2 medium, 3 strong.
