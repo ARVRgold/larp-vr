@@ -17,6 +17,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - *Phone:* in the left hand, on the left grip and stick, whose click selects as A does, B goes back, and holding the right grip still opens the weapon wheel. Or in the right hand, opened with B.
 - *Map:* the left grip and stick choose what it shows, such as weapons, clothes or food.
 - **In a car, on a motorcycle or in a boat** your hands are free. Close a grip at the wheel or the handlebar and that hand holds it, turns with it and steers. Push a free hand onto the middle of the wheel to honk. Closed anywhere else, the left one is the phone and the right one the weapon. The left stick drives and steers too, so the right trigger can shoot. The view turns to the front when you get in.
+- **This menu hangs in the world:** the game stays around you while you change a setting, so you see at once what it does. It stays where you opened it and comes after you when you look away (*This Menu*). The first time it opens by itself and tells you how to close it.
 - **Weapon wheel:** point at a weapon with a laser from your hand, or use the stick.
 - *Holsters:* each weapon has its own place: pistols at the hips, long guns behind the shoulders, knives and grenades at the chest. Close the right grip there to draw one or put it away. *Last Weapon* has the right hip and shoulder only.
 
