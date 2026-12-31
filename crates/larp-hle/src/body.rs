@@ -137,9 +137,9 @@ impl Map {
     pub(super) fn side_of(&self, shoulder: usize) -> Option<usize> {
         self.arms.iter().position(|a| a[1] == shoulder)
     }
-    /// Skin and clothes of the torso and legs, which a hand passing by never carries.
-    pub(super) fn is_torso(&self, bone: usize) -> bool {
-        matches!(self.parts.get(bone), Some(Part::Pelvis | Part::Spine(_) | Part::Neck | Part::Thigh(_) | Part::Calf(_) | Part::Foot(_)))
+    /// Skin and clothes, which a hand passing by never carries: all but what is only worn.
+    pub(super) fn is_body(&self, bone: usize) -> bool {
+        self.parts.get(bone).is_some_and(|p| !matches!(p, Part::Loose | Part::Cuff(_)))
     }
     /// The rest pose stands upright, looks ahead and has the size of a person.
     fn sane(&self) -> bool {
@@ -649,8 +649,12 @@ pub(super) fn pose(map: &Map, live: impl Fn(usize) -> Option<(Q, V)>, targets: [
 mod tests {
     use super::*;
 
-    /// A person in a T pose, with turned bone frames as the title's have.
     fn person() -> (Map, Vec<(Q, V)>) {
+        let (map, rest, _) = person_and_parents();
+        (map, rest)
+    }
+    /// A person in a T pose, with turned bone frames as the title's have.
+    fn person_and_parents() -> (Map, Vec<(Q, V)>, Vec<i16>) {
         let mut names = Vec::new();
         let mut parents = Vec::new();
         let mut rest = Vec::new();
@@ -690,7 +694,7 @@ mod tests {
             near(qrot(a.0, [1.0, 0.0, 0.0]), qrot(b.0, [1.0, 0.0, 0.0]), 1e-5);
         }
         assert!(super::map(&names[..5], &parents, &rest).is_err());
-        (map, rest)
+        (map, rest, parents)
     }
     fn target(at: V) -> Target {
         Target { wrist: at, rotation: qfrom_columns([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]) }
@@ -700,6 +704,34 @@ mod tests {
     }
     fn near(a: V, b: V, by: f32) {
         assert!(length(sub(a, b)) < by, "{a:?} {b:?}");
+    }
+
+    /// With the old arms too: the title's own pose has the fists up before the chest or a hand at
+    /// the belt, while the tracked hand is elsewhere.
+    #[test]
+    fn a_hand_at_the_belt_or_the_other_arm_leaves_the_shirt_where_it_is() {
+        let (map, rest, parents) = person_and_parents();
+        let belt = add(rest[map.legs[1][0]].1, [0.02, 0.05, 0.04]);
+        let shoulder = add(rest[map.arms[0][1]].1, [0.02, 0.05, 0.0]);
+        for (elbow, hand) in [([0.24, -0.05, 0.22], belt), ([0.12, 0.15, 0.30], shoulder)] {
+            near_hand_stays(&map, rest.clone(), &parents, elbow, hand);
+        }
+    }
+    fn near_hand_stays(map: &Map, mut rest: Vec<(Q, V)>, parents: &[i16], elbow: V, hand: V) {
+        let [_, u, f, h] = map.arms[1];
+        (rest[f].1, rest[h].1) = (elbow, hand);
+        let bones: Vec<Bone> = rest.iter().map(|&(q, p)| [q[0], q[1], q[2], q[3], p[0], p[1], p[2], 0.0, 1.0, 1.0, 1.0, 0.0]).collect();
+        let arm = |[_, u, f, h]: [usize; 4]| Arm { joints: [u, f, h], members: vec![(u, 0), (f, 1), (h, 2)] };
+        let rig = map.arms.map(arm);
+        let table: Vec<i16> = (0..bones.len() as i16).collect();
+        let carried = |body: Option<&Map>| {
+            let targets = [None, Some(target([0.25, 0.4, 0.4]))];
+            let changes = plan_with_fists(&rig, parents, &bones, &table, targets, [0.0; 2], body, None, &mut Watch::default(), &mut [None, None]).unwrap();
+            assert!([u, f, h].iter().all(|i| changes.iter().any(|c| c.0 == *i)));
+            changes.iter().filter(|c| map.is_body(c.0) && ![u, f, h].contains(&c.0)).count()
+        };
+        assert!(carried(None) > 0, "nothing of the body is near the hand");
+        assert_eq!(carried(Some(map)), 0);
     }
 
     #[test]
