@@ -20,6 +20,10 @@ pub(super) fn head(at: V, turn: XrQuaternionf) {
     *HEAD.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, turn));
 }
 
+pub(super) fn eyes() -> Option<V> {
+    HEAD.lock().unwrap_or_else(|e| e.into_inner()).map(|(at, _)| at)
+}
+
 /// In the room, so that they stay where they are when the head moves, and which are in reach.
 static SHOWN: Mutex<(Vec<Mark>, Option<Instant>)> = Mutex::new((Vec::new(), None));
 /// The same as the shader reads them, for the picture that is drawn next.

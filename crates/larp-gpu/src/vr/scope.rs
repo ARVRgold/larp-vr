@@ -2,7 +2,7 @@
 //! then, and the picture does not go with the head: a round window, one picture for both eyes, black
 //! around it. It is where the rifle points, or in the middle of the view with its horizon level.
 use super::openxr::XrQuaternionf;
-use super::q_rotate;
+use super::{q_from_z_roll, q_mul, q_rotate};
 use super::stereo::{F_AER, F_AFW, F_HANDS, F_RETICLE, F_SCOPE, StereoConstants};
 
 /// How such a picture is shown. Travels with its pose tag ([`super::HeadAim::through`]).
@@ -14,8 +14,10 @@ pub struct ScopeLens {
     pub zoom: f32,
     /// How far the eye is beside its middle, to the right and up: at 1 there is hardly a picture left.
     pub beside: [f32; 2],
-    /// It is in the middle of the view, wherever the rifle is held. Its horizon is level then.
+    /// It is in the middle of the view, wherever the rifle is held.
     pub ahead: bool,
+    /// How far it is turned to the left there with the rifle (radians), 0 with a level horizon.
+    pub tilt: f32,
 }
 
 /// The title's own lens for such a picture (radians), if that is what it was drawn with.
@@ -23,8 +25,9 @@ pub(super) fn vfov(drawn: Option<f32>) -> Option<f32> {
     drawn.filter(|f| (0.02..0.60).contains(f))
 }
 
-/// The pose of a picture in the middle of the view, its horizon level however the head is tilted.
-pub(super) fn ahead(head: XrQuaternionf) -> XrQuaternionf {
+/// The pose of a picture in the middle of the view, its horizon level however the head is tilted, but
+/// for `tilt`.
+pub(super) fn ahead(head: XrQuaternionf, tilt: f32) -> XrQuaternionf {
     let to = q_rotate(head, [0.0, 0.0, -1.0]);
     let flat = to[0].hypot(to[2]);
     // Straight up or down nothing is level.
@@ -33,7 +36,7 @@ pub(super) fn ahead(head: XrQuaternionf) -> XrQuaternionf {
     }
     let (sy, cy) = ((-to[0]).atan2(-to[2]) * 0.5).sin_cos();
     let (sp, cp) = (to[1].atan2(flat) * 0.5).sin_cos();
-    XrQuaternionf { x: cy * sp, y: sy * cp, z: -sy * sp, w: cy * cp }
+    q_mul(XrQuaternionf { x: cy * sp, y: sy * cp, z: -sy * sp, w: cy * cp }, q_from_z_roll(tilt))
 }
 
 /// Draws the scope over the picture these constants are for. Only two real eyes show one.
@@ -51,7 +54,7 @@ mod tests {
 
     #[test]
     fn a_scope_takes_the_place_of_what_is_drawn_for_the_eyes() {
-        let lens = ScopeLens { half: 0.5, zoom: 5.0, beside: [0.25, -0.5], ahead: false };
+        let lens = ScopeLens { half: 0.5, zoom: 5.0, beside: [0.25, -0.5], ahead: false, tilt: 0.0 };
         let mut c = StereoConstants { flags: F_AER | F_HANDS | F_RETICLE, reticle_tx: 9.0, ..Default::default() };
         let without = c.flags;
         mark(&mut c, None);
@@ -72,13 +75,16 @@ mod tests {
         };
         for (yaw, pitch, roll) in [(0.0, 0.0, 0.0), (35.0, 20.0, 15.0), (-120.0, -50.0, -30.0), (170.0, 5.0, 60.0)] {
             let looks = super::super::q_mul(turn([0.0, 1.0, 0.0], yaw), turn([1.0, 0.0, 0.0], pitch));
-            let q = ahead(super::super::q_mul(looks, turn([0.0, 0.0, 1.0], roll)));
+            let q = ahead(super::super::q_mul(looks, turn([0.0, 0.0, 1.0], roll)), 0.0);
             let same = q.x * looks.x + q.y * looks.y + q.z * looks.z + q.w * looks.w;
             assert!(same.abs() > 0.99999, "{yaw} {pitch} {roll}: {same}");
         }
+        // Turned with the rifle its right side is up when that is turned to the left.
+        let side = q_rotate(ahead(turn([0.0, 0.0, 1.0], -40.0), 0.5), [1.0, 0.0, 0.0]);
+        assert!((side[1] - 0.5f32.sin()).abs() < 1e-4, "{side:?}");
         // Straight down it stays with the head.
         let down = turn([1.0, 0.0, 0.0], -89.0);
-        assert_eq!(ahead(down).x, down.x);
+        assert_eq!(ahead(down, 0.0).x, down.x);
     }
 
     #[test]

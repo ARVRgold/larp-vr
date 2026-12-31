@@ -77,11 +77,11 @@ fn group(row: VrRow) -> usize {
         ReconstructionFramework | AlternateOutput | NativeOutput | OfxrMode | FgBackend | FgHalfLock | OfaResolution | AerCabinSr
         | AerMotionRecovery | NativeDeferLists | LateTick | FreePairs | CameraPrediction | HeadLead | LateWarp | AfwNear | AfwNearVeh
         | HybridFill | HybridReflect | SharedMotion | WaterDepth => 1,
-        TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | VirtualStock | ManualReload
-        | RevolverReload | WeaponRecoil | RifleScope | ScopeZoom | ScopeDamping | WeaponDamping | ShotgunPump | RifleBolt | ReloadArrows | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
+        TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | LeftHandAims | VirtualStock | ManualReload
+        | RevolverReload | WeaponRecoil | RifleScope | ScopeUpright | ScopeZoom | ScopeDamping | WeaponDamping | ShotgunPump | RifleBolt | ReloadArrows | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
         | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | GunThreat | PeopleStagger | HandClimb | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
-        ButtonLayout | HandSteering | PhoneHand | DpadMod | PhoneControls | PhoneSize | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives | BikeLean => 3,
+        ButtonLayout | HandSteering | HandFlying | PhoneHand | DpadMod | PhoneControls | PhoneSize | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives | BikeLean => 3,
         HudScale | HudFollow | AimHud3d | MenuScreen | MenuInWorld | CutsceneView | EdgeFade => 4,
         ConsoleProfile | AdaptiveLod | AdaptiveCrowd | RayTracing | RtPerEye | RtHistoryFix | RtReflHistory | HairSync | FoveatedDlss
         | CheekyPeriphDlaa | DlssNr | DlssNrStyle | Vrs | CarMirrors => 5,
@@ -115,7 +115,7 @@ fn large(s: &State) -> Vec<Big> {
         big(Item::Vr(VrRow::HudScale), "Map and HUD position", ["Smaller brings the map and messages closer to", "the middle, where they are easier to read."]),
         big(Item::Vr(VrRow::BodyModel), "Arms and body", ["Whether you see arms only, or arms", "and a body when you look down."]),
         big(Item::Vr(VrRow::ButtonLayout), "Button layout", BUTTON_LAYOUT),
-        big(Item::Tools, "Test tools", ["A sniper rifle, a plane, endless ammunition", "and more, to try things out."]),
+        big(Item::Tools, "Test tools", ["Every gun, a plane, endless ammunition", "and more, to try things out."]),
     ]);
     all
 }

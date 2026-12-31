@@ -27,9 +27,6 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 static ORIG: AtomicUsize = AtomicUsize::new(0);
 static LOGGED_FIRST_6DOF: AtomicBool = AtomicBool::new(false);
 static LOGGED_FIRST_AER: AtomicBool = AtomicBool::new(false);
-static AIM_ANCHOR_BASIS: Mutex<Option<[[f32; 4]; 3]>> = Mutex::new(None);
-static AIM_RECENTER_GEN: AtomicU32 = AtomicU32::new(0);
-static AIM_PREV_GTA_YAW: Mutex<Option<f32>> = Mutex::new(None);
 #[derive(Clone, Copy)]
 struct FpAnchor {
     anchor_yaw: f32,
@@ -37,6 +34,29 @@ struct FpAnchor {
     recenter_gen: u32,
 }
 static FP_ANCHOR: Mutex<Option<FpAnchor>> = Mutex::new(None);
+
+/// The view's yaw on foot in first person: exactly the head's, from where the player looked when it
+/// began. `turns`: whether the view goes along with the title's camera now, from how far that has
+/// turned and how far the view is from it. `start`: where it begins if no weapon was out before.
+fn foot_yaw(gta_yaw: f32, hd: &larp_gpu::vr::HeadDriveState, turns: impl Fn(f32, f32) -> bool, start: Option<f32>) -> f32 {
+    let mut guard = FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+    let now = match *guard {
+        Some(mut prev) if prev.recenter_gen == hd.recenter_gen && wrap_pi(gta_yaw - prev.prev_gta_yaw).abs() < 1.2 => {
+            let dg = wrap_pi(gta_yaw - prev.prev_gta_yaw);
+            if turns(dg, wrap_pi(prev.anchor_yaw + hd.yaw - gta_yaw)) {
+                prev.anchor_yaw = wrap_pi(prev.anchor_yaw + dg);
+            }
+            prev.prev_gta_yaw = gta_yaw;
+            prev
+        }
+        _ => {
+            let resume = LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()).take();
+            FpAnchor { anchor_yaw: wrap_pi(resume.or(start).unwrap_or(gta_yaw) - hd.yaw), prev_gta_yaw: gta_yaw, recenter_gen: hd.recenter_gen }
+        }
+    };
+    *guard = Some(now);
+    wrap_pi(now.anchor_yaw + hd.yaw)
+}
 /// Yaw and pitch of the view last drawn in first person, and when.
 static LAST_VIEW: std::sync::Mutex<Option<(f32, f32, std::time::Instant)>> = std::sync::Mutex::new(None);
 
@@ -608,14 +628,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             }
             (cur_hd, cur_off, vehicle_aim)
         };
-        // A held trigger can re-enter decoupled aim in the same display tick.
-        // Rebase at the same camera generation as the Synced left/right pair.
-        if larp_gpu::vr::level_recenter() && AIM_RECENTER_GEN.swap(hd.recenter_gen, Ordering::Relaxed) != hd.recenter_gen {
-            *AIM_ANCHOR_BASIS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            *AIM_PREV_GTA_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            // `LAST_DECOUPLED_YAW` stays: with a weapon out the title's camera looks along its
-            // barrel, and the new centre is where the player looks.
-        }
+        larp_gpu::vr::camera_from(&hd);
         let settle = {
             let mut s = SETTLE.lock().unwrap_or_else(|e| e.into_inner());
             if !in_vehicle {
@@ -666,58 +679,24 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             ])
         };
         let mut base_forward = None;
-        if let Some((dyaw, dpitch)) = larp_gpu::vr::view_decouple_state() {
-            *FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if larp_gpu::vr::view_decoupled() {
             larp_gpu::vr::set_cam_residual(0.0, 0.0);
             // Capture the title's real weapon-aim forward vector BEFORE locking `f[0..3]` to the
             // decoupled head view, so our 3D VR aiming reticle tracks the exact bullet ray!
             let aim_fwd = f[1];
             let gta_yaw = aim_fwd[1].atan2(aim_fwd[0]);
-            let anchor = {
-                let mut g = AIM_ANCHOR_BASIS.lock().unwrap_or_else(|e| e.into_inner());
-                let mut py = AIM_PREV_GTA_YAW.lock().unwrap_or_else(|e| e.into_inner());
-                let basis = g.get_or_insert_with(|| {
-                    *py = Some(gta_yaw);
-                    if is_third_person {
-                        tp_in_place_basis(f).unwrap_or([f[0], f[1], f[2]])
-                    } else if let Some((yaw, pitch)) = last_view() {
-                        level_basis(f, yaw, pitch)
-                    } else {
-                        [f[0], f[1], f[2]]
-                    }
-                });
-                if let Some(prev) = *py {
-                    let dy = wrap_pi(gta_yaw - prev);
-                    if hd.right_stick_active && dy.abs() < 1.2 && dy.abs() > 1e-5 {
-                        let (s, c) = dy.sin_cos();
-                        basis[0] = rot_z(basis[0], c, s);
-                        basis[1] = rot_z(basis[1], c, s);
-                        basis[2] = rot_z(basis[2], c, s);
-                    }
+            if is_third_person || in_vehicle {
+                *FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                if let Some(basis) = tp_in_place_basis(f) {
+                    f[..3].copy_from_slice(&basis);
                 }
-                *py = Some(gta_yaw);
-                *basis
-            };
-            let right = anchor[0];
-            let fwd = anchor[1];
-            let up = anchor[2];
-            let (sp, cp) = dpitch.sin_cos();
-            let fwd1 = [
-                fwd[0] * cp + up[0] * sp,
-                fwd[1] * cp + up[1] * sp,
-                fwd[2] * cp + up[2] * sp,
-                fwd[3],
-            ];
-            let up1 = [
-                up[0] * cp - fwd[0] * sp,
-                up[1] * cp - fwd[1] * sp,
-                up[2] * cp - fwd[2] * sp,
-                up[3],
-            ];
-            let (sy, cy) = dyaw.sin_cos();
-            f[0] = rot_z(right, cy, sy);
-            f[1] = rot_z(fwd1, cy, sy);
-            f[2] = rot_z(up1, cy, sy);
+            } else {
+                // The same head as in the picture's tag, and the same way as without a weapon: the
+                // view must not move by a hair when one is drawn.
+                let yaw = foot_yaw(gta_yaw, &hd, |_, _| hd.right_stick_active, last_view().map(|(yaw, _)| yaw));
+                let basis = level_basis(f, yaw, hd.pitch.clamp(-1.45, 1.45));
+                f[..3].copy_from_slice(&basis);
+            }
             let head_yaw = f[1][1].atan2(f[1][0]);
             if !is_third_person {
                 *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = Some(head_yaw);
@@ -727,25 +706,14 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             // Keep left-stick locomotion aligned with the player's HEAD rather than gun aim.
             larp_gpu::vr::set_move_yaw_offset(wrap_pi(head_yaw - gta_yaw));
 
-            // Project the title's real aim ray into the head view's `(right, up, fwd)` tangent space.
+            // The title's real aim, seen from the head's view.
             let dot3 = |a: [f32; 4], b: [f32; 4]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
             let ax = dot3(aim_fwd, f[0]);
             let ay = dot3(aim_fwd, f[2]);
             let az = dot3(aim_fwd, f[1]);
-            if az > 0.15 {
-                let tx = (ax / az).clamp(-2.0, 2.0);
-                let ty = (ay / az).clamp(-2.0, 2.0);
-                larp_gpu::vr::set_aim_reticle(Some((tx, ty)));
-            } else {
-                larp_gpu::vr::set_aim_reticle(None);
-            }
+            larp_gpu::vr::set_title_aim(Some([ax, az, ay]));
         } else {
-            let mut g = AIM_ANCHOR_BASIS.lock().unwrap_or_else(|e| e.into_inner());
-            if g.is_some() {
-                *g = None;
-            }
-            *AIM_PREV_GTA_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            larp_gpu::vr::set_aim_reticle(None);
+            larp_gpu::vr::set_title_aim(None);
             larp_gpu::vr::set_move_yaw_offset(0.0);
 
             if is_third_person || in_vehicle {
@@ -791,42 +759,19 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 let look_locked = crate::mouselook::look_locked() || away;
                 let target_yaw = {
                     static WAS_AWAY: AtomicBool = AtomicBool::new(false);
-                    let mut guard = FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
                     if WAS_AWAY.swap(away, Ordering::Relaxed) != away {
-                        *guard = None;
+                        *FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
                         *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     }
-                    let a = match *guard {
-                        Some(mut prev)
-                            if prev.recenter_gen == hd.recenter_gen
-                                && wrap_pi(gta_yaw - prev.prev_gta_yaw).abs() < 1.2 =>
-                        {
-                            let dg = wrap_pi(gta_yaw - prev.prev_gta_yaw);
-                            let cur_drawn = wrap_pi(prev.anchor_yaw + hd.yaw);
-                            let cur_div = wrap_pi(cur_drawn - gta_yaw);
-                            // Advance anchor when the player uses right-stick, when the title
-                            // locks look input (e.g. melee grapple/counter/stagger), or when
-                            // a forced body spin is actively rotating `gta_yaw` away from our
-                            // view past ~75 deg. Natural 1:1 head look (`hd.yaw`) is never clamped.
-                            let forced_spin_away = cur_div.abs() > 1.30 && (dg * cur_div) < -1e-4;
-                            if hd.right_stick_active || look_locked || forced_spin_away {
-                                prev.anchor_yaw = wrap_pi(prev.anchor_yaw + dg);
-                            }
-                            prev.prev_gta_yaw = gta_yaw;
-                            prev
-                        }
-                        _ => {
-                            let resume = LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()).take();
-                            let drawn_yaw = resume.unwrap_or(gta_yaw);
-                            FpAnchor {
-                                anchor_yaw: wrap_pi(drawn_yaw - hd.yaw),
-                                prev_gta_yaw: gta_yaw,
-                                recenter_gen: hd.recenter_gen,
-                            }
-                        }
-                    };
-                    *guard = Some(a);
-                    wrap_pi(a.anchor_yaw + hd.yaw)
+                    // It goes along when the player uses the right stick, when the title locks look
+                    // input (e.g. melee grapple/counter/stagger), or when a forced body spin is
+                    // actively rotating `gta_yaw` away from our view past ~75 deg. Natural 1:1 head
+                    // look (`hd.yaw`) is never clamped.
+                    let turns = |turned: f32, off: f32| hd.right_stick_active || look_locked || (off.abs() > 1.30 && turned * off < -1e-4);
+                    let yaw = foot_yaw(gta_yaw, &hd, turns, None);
+                    // The view a weapon left behind has been taken over.
+                    *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    yaw
                 };
                 let target_pitch = hd.pitch.clamp(-1.45, 1.45);
                 let basis = level_basis(f, target_yaw, target_pitch);
@@ -1009,8 +954,6 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         if g.is_some() {
             *g = None;
         }
-        *AIM_ANCHOR_BASIS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *AIM_PREV_GTA_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *SYNCED_PASS0_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
         larp_gpu::vr::set_move_yaw_offset(0.0);
@@ -1045,8 +988,6 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         if g.is_some() {
             *g = None;
         }
-        *AIM_ANCHOR_BASIS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *AIM_PREV_GTA_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *SYNCED_PASS0_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
         larp_gpu::vr::set_move_yaw_offset(0.0);

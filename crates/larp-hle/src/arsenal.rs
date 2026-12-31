@@ -200,6 +200,13 @@ pub(super) fn group(base: usize, hash: u32) -> Option<(u32, u32)> {
     Some((group, kind))
 }
 
+/// Whether the title has it among what is fired, not among blades, clubs and what is thrown.
+pub(super) fn shoots(base: usize, hash: u32) -> bool {
+    /// Pistols, revolvers, submachine guns, rifles, machine guns, shotguns, sniper rifles, launchers, stun guns.
+    const FIRED: [u32; 9] = [0x18D5_FA97, 0xBE5B_8969, 0xC6E9_A5C5, 0x39D5_C192, 0x451B_04BC, 0x3343_1399, 0xB7BB_D827, 0xA27A_4F9F, 0x2926_8262];
+    base != 0 && known(base) && group(base, hash).is_some_and(|(group, _)| FIRED.contains(&group))
+}
+
 /// The item of that name that belongs to the character who is played, not to the other one. With the
 /// other's pistol in the hand the title's weapon wheel says that there is none.
 pub(super) fn own(base: usize, inventory: usize, hash: u32) -> Option<usize> {
@@ -210,7 +217,7 @@ pub(super) fn own(base: usize, inventory: usize, hash: u32) -> Option<usize> {
     Some(find(inventory + 0x190, &hash, &slot, &mode)).filter(|&item| item >= 65536)
 }
 
-fn in_hand(base: usize, player: usize) -> u32 {
+pub(super) fn in_hand(base: usize, player: usize) -> u32 {
     let mut held = 0u32;
     let args = grab::Args::default().entity(grab::handle(base, player)).slot(&raw mut held as u64).slot(0).yes(false);
     // SAFETY: checked by `known`; the command writes the hash and says whether there is one.

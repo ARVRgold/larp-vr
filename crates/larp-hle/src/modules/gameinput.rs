@@ -32,6 +32,7 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 mod fists;
+mod flight;
 mod feedback;
 mod haptics;
 mod grips;
@@ -3114,11 +3115,22 @@ mod host {
         ], now);
         let scope = crate::arm_ik::scope::claim(closed[0] && place == Place::Foot && !phone && !crate::arm_ik::gunplay::left_hand_busy(), trig_dz(vr.left_trigger), vr.left_y);
         let closed = [closed[0] && !scope.grip, closed[1]];
+        // An aircraft has nothing else for the grips: they are the hands' own controls.
+        let (flies, closed) = crate::arm_ik::atwheel::flies(closed, place == Place::Air && larp_gpu::vr::hand_flying() != 0, now);
+        let craft = match place {
+            Place::Menu => None,
+            Place::Air => Some(Some(if crate::vehicle::in_helicopter() { larp_gpu::vr::Craft::Helicopter } else { larp_gpu::vr::Craft::Plane })),
+            _ => Some(None),
+        };
+        larp_gpu::vr::set_hand_flies(craft, flies);
+        let fly_both = flies == [true, true];
         let wheel_in_both = at_wheel == [true, true];
-        let both = if wheel_in_both { vr.x } else { grips.both(closed, strict) };
+        // With both hands on an aircraft's controls the four keys are this mod's: nobody jumps out by
+        // mistake.
+        let both = fly_both || if wheel_in_both { vr.x } else { grips.both(closed, strict) };
         let chord = both && pressed.iter().any(|&p| p);
         let held = grips.step(closed, chord, now);
-        super::GRIPS_APART.store(strict && (wheel_in_both || !grips.both([true, true], true)), Ordering::Relaxed);
+        super::GRIPS_APART.store(strict && !fly_both && (wheel_in_both || !grips.both([true, true], true)), Ordering::Relaxed);
         super::ON_THE_WHEEL.store(wheel_in_both, Ordering::Relaxed);
         drop(grips);
         let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -3237,7 +3249,13 @@ mod host {
         }
         let pointed = menumouse::vr_pointer(larp_gpu::vr::map_pointer_uv(), trig_dz(vr.right_trigger), right_y);
         buttons |= pointed.buttons;
-        let triggers = [brake, gas];
+        let mut triggers = [brake, gas];
+        static PEDALS: Mutex<super::flight::Pedals> = Mutex::new(super::flight::Pedals::new());
+        if place == Place::Air && !air_pad {
+            let flown = PEDALS.lock().unwrap_or_else(|e| e.into_inner()).step(larp_gpu::vr::hand_flight(), [left_x, left_y], triggers);
+            buttons |= flown.buttons;
+            ([left_x, left_y], triggers) = (flown.stick, flown.triggers);
+        }
         let mut fists = FISTS.lock().unwrap_or_else(|e| e.into_inner());
         let [left_trigger, right_trigger] = if fist_mode {
             fists.pass(triggers, now)
@@ -3277,6 +3295,7 @@ mod host {
         super::GRIPS_APART.store(false, Ordering::Relaxed);
         super::ON_THE_WHEEL.store(false, Ordering::Relaxed);
         crate::arm_ik::atwheel::claim([false; 2], false, [false; 2], std::time::Instant::now());
+        larp_gpu::vr::set_hand_flies(Some(None), [false; 2]);
         larp_gpu::vr::set_hand_steers([false; 2], true);
         larp_game::prompts::on_the_other_hand(0);
         let mut buttons = 0u32;

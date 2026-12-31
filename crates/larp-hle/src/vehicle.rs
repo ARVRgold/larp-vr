@@ -402,6 +402,12 @@ pub(crate) fn on_two_wheels() -> bool {
     ON_TWO_WHEELS.load(Ordering::Relaxed)
 }
 
+/// What [`seat`] last found the player in is a helicopter: other aircraft have wings, or gas.
+static HELICOPTER: AtomicBool = AtomicBool::new(false);
+pub(crate) fn in_helicopter() -> bool {
+    HELICOPTER.load(Ordering::Relaxed)
+}
+
 /// The vehicle [`seat`] last found the player in; 0 for none.
 static VEHICLE: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn vehicle() -> Option<usize> {
@@ -444,6 +450,7 @@ pub fn seat() -> Seat {
         }
     };
     ON_TWO_WHEELS.store(matches!(veh_type, Some(7 | 8)), Ordering::Relaxed);
+    HELICOPTER.store(veh_type == Some(5), Ordering::Relaxed);
     let code = seat as u8;
     if LAST.swap(code, Ordering::Relaxed) != code {
         tracing::debug!(?seat, ?veh_type, wheelchair, "vehicle controls: seat changed");

@@ -349,6 +349,14 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         key("Y", "Get out", pad::Y, "Stops and gets out."),
     ]);
     let mut air = flying();
+    if vr::hand_flying() != 0 {
+        air.splice(0..0, [
+            key("Hold right grip, tilt your hand", "Take the stick", pad::RIGHT_GRIP, "Squeeze it wherever your hand is comfortable: that is the middle. Tilt your hand forward to dive, back to climb, to a side to roll there. Let go and the stick is straight again."),
+            key("Hold left grip, move your hand", "Take the power", pad::LEFT_GRIP, "In a helicopter up climbs, down sinks, and letting go hovers. In a plane forward is faster and back is slower or brakes, and the throttle stays where you leave it."),
+            key("Left stick, right grip held", "Turn the nose", pad::LEFT_STICK | pad::RIGHT_GRIP, "The pedals: left and right turn the nose. Forward and back are the power until your left hand takes it."),
+            key("Right trigger, both grips held", "Shoot", pad::RIGHT_TRIGGER | BOTH, "With both hands on the controls the trigger fires, if the aircraft has weapons."),
+        ]);
+    }
     if !no_dpad() {
         let (dpad, lit) = dpad();
         air.push(key(dpad, "D-pad", lit, "In an aircraft the D-pad is on the button chosen under D-Pad Modifier."));
@@ -893,7 +901,7 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
             want = Some((practice.at, practice.done.is_some(), blocked));
             panel = (want != lesson.drawn).then(|| practice.panel(blocked));
         }
-    } else if vr::controls_learned() == 0 && !lesson.told {
+    } else if vr::controls_learned() == 0 && (n.menu || !lesson.told) {
         if n.menu {
             lesson.new = None;
             vr::set_controls_learned(1);

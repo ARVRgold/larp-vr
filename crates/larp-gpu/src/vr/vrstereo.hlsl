@@ -116,20 +116,36 @@ float scope_stroke(float2 p, float2 a, float2 b)
     return length(p - a - d * saturate(dot(p - a, d) / dot(d, d)));
 }
 
-// How far `p` is from a digit of up to seven strokes, 0.57 wide and 1 high.
-float scope_digit(float2 p, uint n)
+// How far `p` is from a sign of up to seven strokes, 0.57 wide and 1 high.
+float scope_sign(float2 p, uint strokes)
 {
-    static const uint STROKES[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
     static const float4 ENDS[7] = {
         float4(0.0, 1.0, 0.57, 1.0), float4(0.57, 0.5, 0.57, 1.0), float4(0.57, 0.0, 0.57, 0.5), float4(0.0, 0.0, 0.57, 0.0),
         float4(0.0, 0.0, 0.0, 0.5), float4(0.0, 0.5, 0.0, 1.0), float4(0.0, 0.5, 0.57, 0.5)
     };
-    uint strokes = STROKES[n % 10u];
     float off = 9.0;
     for (uint i = 0u; i < 7u; i++)
         if ((strokes & (1u << i)) != 0u)
             off = min(off, scope_stroke(p, ENDS[i].xy, ENDS[i].zw));
     return off;
+}
+
+float scope_digit(float2 p, uint n)
+{
+    static const uint STROKES[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+    return scope_sign(p, STROKES[n % 10u]);
+}
+
+// How far `p` is from the picture of what changes the zoom: the left grip, LG in the title's own
+// hints, and a stick that goes up and down. 2.6 wide, 1 high.
+float scope_keys(float2 p)
+{
+    float d = min(scope_sign(p, 0x38), scope_sign(p - float2(0.82, 0.0), 0x3D));
+    p -= float2(2.12, 0.5);
+    d = min(d, abs(length(p) - 0.30));
+    p.y = abs(p.y);
+    // A little triangle above it and one below.
+    return min(d, max(p.y - 0.80, abs(p.x) * 0.87 + (p.y - 0.80) * 0.5) + (p.y < 0.52 ? 1.0 : 0.0));
 }
 
 // A rifle's scope over the picture. `at`: from the middle of its window to the rim at 1, right and
@@ -173,6 +189,9 @@ float3 through_scope(float3 c, float2 at, float px, uint zoom)
         d = min(d, min(scope_stroke(p, float2(0.0, 0.21), float2(0.46, 0.67)), scope_stroke(p, float2(0.0, 0.67), float2(0.46, 0.21))));
         c += 0.8 * saturate(0.5 - (d - 0.055) * 0.119 / px);
     }
+    // What changes it, as low on the right.
+    if (from > 1.0 && at.x > 0.70 && at.x < 1.15 && at.y > 0.50 && at.y < 0.80)
+        c += 0.55 * saturate(0.5 - (scope_keys((float2(at.x, -at.y) - float2(0.830, -0.690)) / 0.100) - 0.055) * 0.100 / px);
     return c;
 }
 

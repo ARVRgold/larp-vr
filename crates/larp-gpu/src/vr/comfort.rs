@@ -24,6 +24,9 @@ option!(ADAPTIVE_CROWD, adaptive_crowd, set_adaptive_crowd, 3);
 option!(VIRTUAL_STOCK, virtual_stock, set_virtual_stock, 3);
 // How the left hand takes a weapon: 0 left trigger near it, 1 automatic when near.
 option!(TWO_HAND_GRAB, two_hand_grab, set_two_hand_grab, 1);
+// The left hand's share in where a weapon held with both hands points (percent): at 0 the right hand
+// turns it alone, at 100 it points from the right hand to the left. Through a scope it is always 0.
+option!(LEFT_HAND_AIMS, left_hand_aims, set_left_hand_aims, 100, 50);
 // Weapon magazines, slides and finger poses by hand.
 // 1 a magazine near its well is drawn to it and goes home by itself, 2 only the hand moves it, 3 as 1
 // but the new one waits under the weapon and goes in when it is lifted.
@@ -62,6 +65,9 @@ option!(BODY_TURN, body_turn, set_body_turn, 2, 1);
 // else along the rifle, 1 with the scope at the eye, 2 with the left grip closed on the rifle, 3 with
 // either. Only with [`one_job_per_hand`] and in Native Stereo.
 option!(RIFLE_SCOPE, rifle_scope, set_rifle_scope, 3, 3);
+// Its horizon and its lines: 0 turn with the rifle, 1 stay upright. The same at the eye and in the
+// middle of the view.
+option!(SCOPE_UPRIGHT, scope_upright, set_scope_upright, 1, 1);
 // Its two enlargements: 0 those of the title's own scope on that rifle, 1 3x and 6x, 2 4x and 8x,
 // 3 6x and 12x, 4 8x and 16x.
 option!(SCOPE_ZOOM, scope_zoom, set_scope_zoom, 4);
@@ -151,6 +157,15 @@ pub fn hand_steering() -> u32 {
 /// The first builds with this kept 1 to 3: a far, a middle and a short way.
 pub fn set_hand_steering(n: u32) {
     HAND_STEERING.store(match n { 0 => 0, 1 => 70, 2 => 100, 3 => 150, n => n.clamp(40, 200) }, Relaxed)
+}
+/// Flying by moving the hands while their grips are held: 0 off, else how much a move steers, in
+/// percent. Only with [`one_job_per_hand`].
+static HAND_FLYING: AtomicU32 = AtomicU32::new(100);
+pub fn hand_flying() -> u32 {
+    HAND_FLYING.load(Relaxed)
+}
+pub fn set_hand_flying(n: u32) {
+    HAND_FLYING.store(if n == 0 { 0 } else { n.clamp(40, 200) }, Relaxed)
 }
 // With [`one_job_per_hand`], the hand that has the phone: 0 the left one, with its grip and stick
 // and its X and Y; 1 the right one, as the title has it, with B to take it out, the right stick to

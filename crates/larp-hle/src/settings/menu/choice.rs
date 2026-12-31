@@ -130,6 +130,11 @@ fn heavy(s: &State, item: Item) -> bool {
     }
 }
 
+/// Whether its choices are things to be had, one of which is asked for.
+fn asks(item: Item) -> bool {
+    matches!(item, Item::Vr(VrRow::Test(tool)) if !tool.guns().is_empty())
+}
+
 /// Whether the running game keeps the value it started with.
 pub(super) fn restarts(s: &State, item: Item) -> bool {
     match item {
@@ -163,6 +168,9 @@ pub(super) fn act(s: &mut State, item: Item, act: u32) {
                 give(s, item, at);
             }
         }
+        if act & BACK != 0 && asks(item) {
+            s.menu.choices.waits = None;
+        }
         if act & (CONFIRM | BACK) != 0 {
             finish(s);
         }
@@ -177,7 +185,10 @@ pub(super) fn choose(s: &mut State, item: Item, to: usize) {
     let now = Instant::now();
     let held = s.menu.choices.stepped.replace(now).is_some_and(|last| now.saturating_duration_since(last) < HELD);
     // The headset's own light settings are to be seen while they change.
-    let wait = if heavy(s, item) {
+    let wait = if asks(item) {
+        // Looked at is not taken: that is given with the choosing's end.
+        Duration::from_secs(86_400)
+    } else if heavy(s, item) {
         RESTS
     } else if held && !matches!(item, Item::Vr(_)) {
         HELD
@@ -315,6 +326,9 @@ pub(super) fn said(s: &State) -> Option<(String, Tone)> {
         None if waits => text(s, item, current(s, item)),
         None => return None,
     };
+    if waits && asks(item) {
+        return Some(("Confirm to get it.".into(), Tone::Later));
+    }
     let (what, tone) = if waits {
         ("In a moment.", Tone::Later)
     } else if restarts(s, item) {

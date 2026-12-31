@@ -59,8 +59,8 @@ pub(crate) fn look(vehicle: Option<usize>, moved: V) {
     let lean = aside.filter(|a| a.1.is_finite()).map(|(vehicle, aside)| {
         let now = Instant::now();
         let fresh = Seat { vehicle, straight: aside, last: aside, when: now };
-        let seat = seat.insert(seat.filter(|s| s.vehicle == vehicle && now.saturating_duration_since(s.when) < Duration::from_secs(2)).unwrap_or(fresh));
-        (seat.step(aside, now), now)
+        let kept = seat.filter(|s| s.vehicle == vehicle && now.saturating_duration_since(s.when) < Duration::from_secs(2));
+        (seat.insert(kept.unwrap_or(fresh)).step(aside, now), now)
     });
     if lean.is_none() {
         *seat = None;

@@ -55,6 +55,13 @@ fn eye(rear: V, axes: [V; 3], middle: V, view: [V; 3]) -> Eye {
     Eye { behind, beside: [right, up], turned: dot(view[1], axes[1]).clamp(-1.0, 1.0).acos().to_degrees() }
 }
 
+/// How far `up` is turned to the left from `level`, seen along `ahead` (radians).
+fn tilt(ahead: V, up: V, level: V) -> f32 {
+    let right = |up| unit(cross(ahead, up));
+    let Some((is, was)) = right(up).zip(right(level)) else { return 0.0 };
+    dot(is, cross(was, ahead)).atan2(dot(is, was))
+}
+
 /// Whether the scope is at the eye. Once it is, it takes more to leave it.
 fn at_eye(e: &Eye, was: bool) -> bool {
     let (room, beside, turned) = if was { (-0.10..0.45, 0.12, 40.0) } else { (-0.04..0.32, 0.065, 25.0) };
@@ -231,8 +238,11 @@ pub(super) fn look(cam: Matrix, held: bool) {
             // As the title has it for this rifle, or the player's choice for all.
             let zooms = (vr::scope_zoom() as usize).checked_sub(1).and_then(|n| ZOOMS.get(n)).copied().unwrap_or(own);
             let (zoom, window) = (zooms[usize::from(s.closer)], WINDOW[usize::from(!s.ahead)]);
-            // In the middle of the view its horizon is level, however the rifle is tilted.
-            let up = if s.ahead && ahead[2].abs() < 0.98 { [0.0, 0.0, 1.0] } else { up };
+            // Its horizon and its lines are level, however the rifle is tilted to the side, or all
+            // of it turns with the rifle.
+            let level = if ahead[2].abs() < 0.98 { [0.0, 0.0, 1.0] } else { up };
+            let up = if vr::scope_upright() != 0 { level } else { up };
+            let tilt = tilt(ahead, up, level);
             let far = Kick::FAR[0] * if held { 1.0 } else { Kick::FAR[1] } * gunplay::recoil_strength() * 6.0 / zoom;
             if !was {
                 s.kick = Kick { shots: gunplay::shots(), ..Default::default() };
@@ -240,6 +250,7 @@ pub(super) fn look(cam: Matrix, held: bool) {
             let kick = s.kick.step(gunplay::shots(), far, now);
             if let Some(right) = unit(cross(ahead, up)) {
                 let up = cross(right, ahead);
+                let (aim, over) = (ahead, up);
                 let turned = |a: V, b: V, deg: f32| {
                     let (sin, cos) = deg.to_radians().sin_cos();
                     [add(scale(a, cos), scale(b, sin)), sub(scale(b, cos), scale(a, sin))]
@@ -248,9 +259,10 @@ pub(super) fn look(cam: Matrix, held: bool) {
                 let [ahead, left] = turned(ahead, scale(right, -1.0), kick[1]);
                 let right = scale(left, -1.0);
                 // Room to move before it goes dark, only at the eye: held away it always shows all.
-                let far = e.beside[0].hypot(e.beside[1]);
+                let beside = eye(rear, [cross(aim, over), aim, over], world(cam[3]), view).beside;
+                let far = beside[0].hypot(beside[1]);
                 let dark = if s.raised && !s.ahead { ((far - 0.025) / 0.075).clamp(0.0, 1.0) / far.max(1e-4) } else { 0.0 };
-                let lens = vr::ScopeLens { half: window, zoom, beside: e.beside.map(|v| v * dark), ahead: s.ahead };
+                let lens = vr::ScopeLens { half: window, zoom, beside: beside.map(|v| v * dark), ahead: s.ahead, tilt };
                 s.view = Some(View { at, axes: [right, ahead, up], fov: 2.0 * (window / zoom).atan().to_degrees(), lens });
                 s.line = Some((at, [ahead, scale(right, -1.0), up], now));
             }
@@ -305,6 +317,15 @@ mod tests {
         // What just does not open it does not close it either.
         let low = eye([0.03, 0.12, -0.09], LEVEL, [0.0; 3], LEVEL);
         assert!(!at_eye(&low, false) && at_eye(&low, true));
+    }
+
+    #[test]
+    fn a_rifle_turned_to_the_left_tilts_the_picture_to_the_left() {
+        let (s, c) = 0.4f32.sin_cos();
+        // Looking along +Y with +X at the right: turned to the left its top goes to -X.
+        assert!((tilt(LEVEL[1], [-s, 0.0, c], LEVEL[2]) - 0.4).abs() < 1e-5);
+        assert!((tilt(LEVEL[1], [s, 0.0, c], LEVEL[2]) + 0.4).abs() < 1e-5);
+        assert_eq!(tilt(LEVEL[1], LEVEL[2], LEVEL[2]), 0.0);
     }
 
     #[test]

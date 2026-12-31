@@ -644,7 +644,7 @@ impl Reload {
         let takes = pressed && self.out && i.at_belt && i.left.is_some() && self.loaded < room && i.total > self.loaded
             && (m.tips() || self.loaded == 0 || !at_drum);
         if pressed && self.out && at_drum && !takes && (self.loaded > 0 || m.tips()) && !matches!(self.mag, Mag::Hand | Mag::Rail(_)) {
-            self.on_slide = Some(Pull { from: [lift.unwrap_or(0.0), 0.0, 0.0], began: self.open, now: self.open, far: 1.0 });
+            self.on_slide = Some(Pull { from: [lift.unwrap_or(0.0), 0.0, 0.0], began: self.open, now: self.open, far: 1.0, back: false });
         } else if !squeeze {
             // A cylinder closes when it is let go; barrels when they were lifted most of the way.
             close |= self.on_slide.take().is_some_and(|p| self.out && (!m.tips() || p.now < 0.65));
@@ -757,7 +757,7 @@ impl Reload {
         });
         let reach = i.left.map(|(p, _)| length(p));
         if let (true, None, Some(reach)) = (near, self.on_slide, reach) {
-            self.on_slide = Some(Pull { from: [reach, 0.0, 0.0], began: 0.0, now: 0.0, far: 0.0 });
+            self.on_slide = Some(Pull { from: [reach, 0.0, 0.0], began: 0.0, now: 0.0, far: 0.0, back: false });
             self.touched = true;
         }
         if let Some(pull) = &mut self.on_slide {
@@ -997,6 +997,8 @@ struct Gun {
     handle: u32,
     model: u32,
     hash: Option<u32>,
+    /// It has a barrel, as the title sees it: also what is not in this project's list.
+    shoots: bool,
     mech: Option<Mech>,
     parts: Option<Parts>,
     /// The muzzle on the weapon.
@@ -1230,7 +1232,7 @@ pub(super) fn finger_at(handle: u32) -> V {
 /// itself.
 pub(super) fn is_gun(handle: u32) -> bool {
     let gun = GUN.lock().unwrap_or_else(|e| e.into_inner());
-    gun.as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash).is_none_or(|h| spec(h).is_some())
+    gun.as_ref().filter(|g| g.handle == handle).is_none_or(|g| g.hash.is_none_or(|h| spec(h).is_some()) || g.shoots)
 }
 
 /// A weapon known to be a gun, by its name in the title. [`is_gun`] also takes what is not known yet.
@@ -1248,7 +1250,7 @@ pub(super) fn is_pistol(handle: u32) -> bool {
 /// A blade or a club: one of the title's weapons, without a barrel or rounds.
 pub(super) fn is_melee(handle: u32) -> bool {
     let known = GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash);
-    known.is_some_and(|h| spec(h).is_none()) && ammo(handle).is_none()
+    known.is_some_and(|h| spec(h).is_none()) && ammo(handle).is_none() && !is_gun(handle)
 }
 
 // ---- Recoil ----
@@ -1423,12 +1425,12 @@ pub(super) fn note_muzzle(player: usize, carried: Option<&Carried>, right: Optio
         }
     });
     let eye = world(cam[3]);
-    let line = barrel.zip(basis(cam)).and_then(|(b, view)| {
+    let line = basis(cam).and_then(|view| {
         if by_barrel() {
-            return Some((b.at, b.ahead, view));
+            return barrel.map(|b| (b.at, b.ahead, view));
         }
-        let (x, y) = vr::aim_reticle()?;
-        Some((sub(eye, moved), add(add(scale(view[0], x), view[1]), scale(view[2], y)), view))
+        let [x, ahead, y] = vr::title_aim()?;
+        Some((sub(eye, moved), add(add(scale(view[0], x), scale(view[1], ahead)), scale(view[2], y)), view))
     });
     vr::set_aim_line(line.map(|(from, way, view)| (view.map(|a| dot(a, sub(from, eye))), view.map(|a| dot(a, way)))));
     aim::set(line.map(|(from, way, _)| (from, way)));
@@ -1523,7 +1525,8 @@ pub(super) fn note(player: usize, entity: usize, handle: u32, model: u32) {
                 "vr: gunplay weapon model={model:08x} hash={hash:08x?} name={} ammo={:?} mech={mech:.3?} muzzle={muzzle:.3?} finger={finger:.3?} scope={rear:.3?} parts={}",
                 spec.map_or("unknown", |s| s.name), ammo(handle), parts.is_some(),
             ));
-            Gun { entity, handle, model, hash, mech, parts, muzzle, finger, rear }
+            let shoots = hash.is_some_and(|h| spec.is_some() || arsenal::shoots(BASE.load(Acquire), h));
+            Gun { entity, handle, model, hash, shoots, mech, parts, muzzle, finger, rear }
         });
         if let Some(old) = GUN.lock().unwrap_or_else(|e| e.into_inner()).replace(gun) {
             past.push(old);
@@ -1694,6 +1697,14 @@ static LEFT_BUSY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 pub fn left_hand_busy() -> bool {
     let at = LEFT_BUSY.load(Acquire);
     at != 0 && super::now_ms().saturating_sub(at) < 150
+}
+
+/// How far behind its place on the weapon the left hand may take it (m). A pump that is worked by hand
+/// is only where it is.
+pub(super) fn reach_back(handle: u32) -> f32 {
+    let gun = GUN.lock().unwrap_or_else(|e| e.into_inner());
+    let pump = vr::shotgun_pump() != 0 && gun.as_ref().filter(|g| g.handle == handle).and_then(|g| g.mech.as_ref()).is_some_and(|m| m.tube);
+    if pump { 0.03 } else { 0.22 }
 }
 
 static PUMPED: AtomicUsize = AtomicUsize::new(0);

@@ -17,6 +17,8 @@ pub mod proton;
 mod session_test;
 mod kerosene_overlay;
 mod steering;
+mod flying;
+pub use flying::{Craft, HandFlight, hand_flight, set_hand_flies};
 pub use steering::{hand_steer, set_hand_steers};
 mod stereo;
 mod display_roll;
@@ -48,7 +50,7 @@ mod wheel_pointer;
 mod marks;
 pub use marks::{MARKS, show_arrow, show_marks};
 pub use wheel_pointer::wheel_pointed;
-pub use crosshair::{crosshair_choice, set_aim_distance, set_aim_line, set_crosshair_choice};
+pub use crosshair::{camera_from, crosshair_choice, set_aim_distance, set_aim_line, set_crosshair_choice, title_aim};
 mod weapon_calib;
 pub use weapon_calib::{note_weapon_in_hand, note_tool, note_gun, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
 mod center;
@@ -58,7 +60,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{bike_lean, set_bike_lean, people_stagger, set_people_stagger, crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, bolt_by_hand, set_bolt_by_hand, reload_arrows, set_reload_arrows, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
+pub use comfort::{hand_flying, set_hand_flying, scope_upright, set_scope_upright, left_hand_aims, set_left_hand_aims, bike_lean, set_bike_lean, people_stagger, set_people_stagger, crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, bolt_by_hand, set_bolt_by_hand, reload_arrows, set_reload_arrows, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
 mod pd;
 mod holster;
 pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
@@ -354,66 +356,34 @@ pub fn set_gamepad_right_stick_active(active: bool) {
 static SIX_DOF_OFFSET_01MM: [AtomicI32; 3] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)];
 /// Virtual left-stick `(x, y)` in `1e-4` units emitted by true roomscale follow-step walking.
 static ROOM_STEP_STICK_1E4: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
-/// Closed-loop decoupled gun-aim state: while `GUN_AIM_DECOUPLED` is true, `vrcam` locks the drawn
-/// camera to its anchor orientation rotated only by the user's real head `(yaw, pitch)` delta,
-/// so right-hand gun aiming NEVER moves the head camera!
+/// Closed-loop decoupled gun-aim state: while `GUN_AIM_DECOUPLED` is true, `vrcam` takes the drawn
+/// camera from the user's real head alone, so right-hand gun aiming NEVER moves the head camera!
 static GUN_AIM_DECOUPLED: AtomicBool = AtomicBool::new(false);
-static VIEW_DECOUPLE_YAW_URAD: AtomicI32 = AtomicI32::new(0);
-static VIEW_DECOUPLE_PITCH_URAD: AtomicI32 = AtomicI32::new(0);
 /// Yaw difference `wrap_pi(head_yaw - aim_yaw)` (microradians) published by `vrcam.rs`
 /// while decoupled so `gameinput.rs` keeps left-stick movement head-oriented.
 static MOVE_YAW_OFFSET_URAD: AtomicI32 = AtomicI32::new(0);
 /// Normalized `[u, v]` (0..=1 from top-left) where the right VR controller points
 /// on the floating menu/map screen, plus timestamp for staleness checks.
 static MAP_POINTER_UV: Mutex<Option<([f32; 2], std::time::Instant)>> = Mutex::new(None);
-/// Projected `(tx, ty)` tangent coordinates (`* 1e6`) of the title's real weapon aim ray inside the
-/// decoupled head view, rendered as a 3D holographic aiming reticle in `vrstereo.hlsl`.
-static AIM_RETICLE_ACTIVE: AtomicBool = AtomicBool::new(false);
-static AIM_RETICLE_TX_1E6: AtomicI32 = AtomicI32::new(0);
-static AIM_RETICLE_TY_1E6: AtomicI32 = AtomicI32::new(0);
 
-// The same model-space projection previously used by the visual marker.
-static VISUAL_ATTACHMENT: Mutex<Option<(std::time::Instant,[f32;3])>> = Mutex::new(None);
+/// Where the weapon in the hand points: in the camera's axes (right, ahead, up), and in the room.
+static VISUAL_ATTACHMENT: Mutex<Option<(std::time::Instant,[f32;3],Option<[f32;3]>)>> = Mutex::new(None);
 pub fn set_visual_attachment(axis:Option<[f32;3]>) {
     *VISUAL_ATTACHMENT.lock().unwrap_or_else(|e|e.into_inner()) =
-        axis.map(|a|(std::time::Instant::now(),a));
+        axis.map(|a|(std::time::Instant::now(),a,crosshair::in_room(a)));
 }
-
-pub fn attachment_axis() -> Option<[f32;3]> {
+fn attachment() -> Option<([f32;3],Option<[f32;3]>)> {
     (*VISUAL_ATTACHMENT.lock().unwrap_or_else(|e|e.into_inner()))
-        .filter(|(at,_)|at.elapsed()<std::time::Duration::from_millis(160))
-        .map(|(_,axis)|axis)
+        .filter(|(at,..)|at.elapsed()<std::time::Duration::from_millis(160))
+        .map(|(_,axis,room)|(axis,room))
 }
-
-
-fn look_target(axis:Option<[f32;3]>, raw:[f32;3]) -> Option<[f32;2]> {
-    match axis {
-        Some([r,f,u]) => (f>0.15).then(||[(r/f).atan(),(u/f).atan()]),
-        None => (raw[2]< -0.5).then(||[(raw[0]/-raw[2]).atan(),(raw[1]/-raw[2]).atan()])
-    }
+pub fn attachment_axis() -> Option<[f32;3]> {
+    attachment().map(|(axis,_)|axis)
 }
 
 fn marker_flags(show:bool, sampled:bool, attached:bool) -> u32 {
     if !show { 0 } else if sampled { F_RETICLE | F_HIDE_UI_CENTER }
     else if attached { F_HIDE_UI_CENTER } else { 0 }
-}
-
-#[test]
-fn visible_model_overrides_high_right_controller() {
-    let raw = [6.,5.,-10.];
-    let normal = look_target(None,raw).unwrap();
-    assert!(normal[0]>0.5 && normal[1]>0.4);
-    assert_eq!(look_target(Some([0.,1.,0.]),raw),Some([0.,0.]));
-    let mut camera = normal;
-    for _ in 0..12 {
-        let goal=look_target(Some([-0.2,0.8,-0.1]),raw).unwrap();
-        for i in 0..2 {
-            camera[i]+=((goal[i]-camera[i])*0.5).clamp(-0.25,0.25);
-        }
-    }
-    assert!((camera[0].tan()+0.25).abs()<0.001);
-    assert!((camera[1].tan()+0.125).abs()<0.001);
-    assert_eq!(look_target(Some([0.,-1.,0.]),raw),None);
 }
 
 #[test]
@@ -425,25 +395,14 @@ fn display_requires_game_sample_and_keeps_idle_mask() {
     assert_eq!(marker_flags(true,false,false),0);
 }
 
-/// Where the title aims, in the camera last drawn: tangents to the right and up.
-pub fn aim_reticle() -> Option<(f32, f32)> {
-    AIM_RETICLE_ACTIVE.load(Ordering::Acquire).then(||
-        (AIM_RETICLE_TX_1E6.load(Ordering::Relaxed) as f32 * 1e-6, AIM_RETICLE_TY_1E6.load(Ordering::Relaxed) as f32 * 1e-6))
-}
-pub fn set_aim_reticle(pos: Option<(f32, f32)>) {
-    match pos {
-        Some((tx, ty)) if tx.is_finite() && ty.is_finite() => {
-            AIM_RETICLE_TX_1E6.store((tx * 1e6).round().clamp(-3_000_000.0, 3_000_000.0) as i32, Ordering::Relaxed);
-            AIM_RETICLE_TY_1E6.store((ty * 1e6).round().clamp(-3_000_000.0, 3_000_000.0) as i32, Ordering::Relaxed);
-            AIM_RETICLE_ACTIVE.store(true, Ordering::Release);
-            AIM_RETICLE_SEQ.fetch_add(1, Ordering::Release);
-        }
-        _ => {
-            AIM_RETICLE_ACTIVE.store(false, Ordering::Release);
-        }
+/// Where the title aims, from its camera to the right, ahead and up. None while the head aims.
+pub fn set_title_aim(way: Option<[f32; 3]>) {
+    crosshair::set_title_aim(way);
+    if way.is_some() {
+        AIM_RETICLE_SEQ.fetch_add(1, Ordering::Release);
     }
 }
-/// Bumped on every game aim sample (`set_aim_reticle`), so motion aim corrects once per sample.
+/// Bumped on every game aim sample (`set_title_aim`), so motion aim corrects once per sample.
 static AIM_RETICLE_SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// Latest OpenXR head orientation quaternion (published every VR tick so `vrcam::propagate_cam_frame_hook`
@@ -1585,6 +1544,7 @@ pub fn save_settings() {
          hybrid_settle = {}\n\
          virtual_stock = {}\n\
          two_hand_grab = {}\n\
+         left_hand_aims = {}\n\
          manual_reload = {}\n\
          weapon_fingers = {}\n\
          hand_fingers = {}\n\
@@ -1621,6 +1581,7 @@ pub fn save_settings() {
          phone_controls = {}\n\
          button_layout = {}\n\
          hand_steering = {}\n\
+         hand_flying = {}\n\
          cutscene_view = {}\n\
          film_blur = {}\n\
          car_mirrors = {}\n\
@@ -1633,6 +1594,7 @@ pub fn save_settings() {
          reload_arrows = {}\n\
          menu_in_world = {}\n\
          rifle_scope = {}\n\
+         scope_upright = {}\n\
          scope_zoom = {}\n\
          scope_damping = {}\n\
          weapon_damping = {}\n\
@@ -1714,6 +1676,7 @@ pub fn save_settings() {
         hybrid_settle(),
         virtual_stock(),
         two_hand_grab(),
+        left_hand_aims(),
         manual_reload(),
         weapon_fingers(),
         hand_fingers(),
@@ -1750,6 +1713,7 @@ pub fn save_settings() {
         phone_controls(),
         button_layout(),
         hand_steering(),
+        hand_flying(),
         cutscene_view(),
         film_blur(),
         car_mirrors(),
@@ -1762,6 +1726,7 @@ pub fn save_settings() {
         reload_arrows(),
         menu_in_world(),
         rifle_scope(),
+        scope_upright(),
         scope_zoom(),
         scope_damping(),
         weapon_damping(),
@@ -1902,6 +1867,7 @@ fn load_saved_settings() {
             "hybrid_settle" => if let Ok(n) = val.parse::<u32>() { set_hybrid_settle(n); loaded += 1; },
             "virtual_stock" => if let Ok(n) = val.parse::<u32>() { set_virtual_stock(n); loaded += 1; },
             "two_hand_grab" => if let Ok(n) = val.parse::<u32>() { set_two_hand_grab(n); loaded += 1; },
+            "left_hand_aims" => if let Ok(n) = val.parse::<u32>() { set_left_hand_aims(n); loaded += 1; },
             "manual_reload" => if let Ok(n) = val.parse::<u32>() { set_manual_reload(n); loaded += 1; },
             "weapon_fingers" => if let Ok(n) = val.parse::<u32>() { set_weapon_fingers(n); loaded += 1; },
             "hand_fingers" => if let Ok(n) = val.parse::<u32>() { set_hand_fingers(n); loaded += 1; },
@@ -1939,6 +1905,7 @@ fn load_saved_settings() {
             "cutscene_view" => if let Ok(n) = val.parse::<u32>() { set_cutscene_view(n); loaded += 1; },
             "car_mirrors" => if let Ok(n) = val.parse::<u32>() { set_car_mirrors(n); loaded += 1; },
             "film_blur" => if let Ok(n) = val.parse::<u32>() { set_film_blur(n); loaded += 1; },
+            "hand_flying" => if let Ok(n) = val.parse::<u32>() { set_hand_flying(n); loaded += 1; },
             "hand_steering" => if let Ok(n) = val.parse::<u32>() { set_hand_steering(n); loaded += 1; },
             "phone_hand" => if let Ok(n) = val.parse::<u32>() { set_phone_hand(n); loaded += 1; },
             "phone_larger" => if let Ok(n) = val.parse::<u32>() { set_phone_larger(n); loaded += 1; },
@@ -1950,6 +1917,7 @@ fn load_saved_settings() {
             "reload_arrows" => if let Ok(n) = val.parse::<u32>() { set_reload_arrows(n); loaded += 1; },
             "menu_in_world" => if let Ok(n) = val.parse::<u32>() { set_menu_in_world(n); loaded += 1; },
             "rifle_scope" => if let Ok(n) = val.parse::<u32>() { set_rifle_scope(n); loaded += 1; },
+            "scope_upright" => if let Ok(n) = val.parse::<u32>() { set_scope_upright(n); loaded += 1; },
             "scope_zoom" => if let Ok(n) = val.parse::<u32>() { set_scope_zoom(n); loaded += 1; },
             "scope_damping" => if let Ok(n) = val.parse::<u32>() { set_scope_damping(n); loaded += 1; },
             "weapon_damping" => if let Ok(n) = val.parse::<u32>() { set_weapon_damping(n); loaded += 1; },
@@ -2841,14 +2809,9 @@ pub fn six_dof_offset() -> [f32; 3] {
         SIX_DOF_OFFSET_01MM[2].load(Ordering::Relaxed) as f32 * 1e-4,
     ]
 }
-pub fn view_decouple_state() -> Option<(f32, f32)> {
-    if !head_tracking_live() || !motion_controls() || !GUN_AIM_DECOUPLED.load(Ordering::Acquire) {
-        return None;
-    }
-    Some((
-        VIEW_DECOUPLE_YAW_URAD.load(Ordering::Relaxed) as f32 * 1e-6,
-        VIEW_DECOUPLE_PITCH_URAD.load(Ordering::Relaxed) as f32 * 1e-6,
-    ))
+/// Whether the title's camera goes with the weapon in the hand, and the view with the head alone.
+pub fn view_decoupled() -> bool {
+    head_tracking_live() && motion_controls() && GUN_AIM_DECOUPLED.load(Ordering::Acquire)
 }
 /// On foot in first person the right stick's click is not the title's "look behind", which only
 /// turns the view against the head there. It drops the magazine instead (`larp-hle` gunplay).
@@ -4269,15 +4232,16 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut ref_pos: Option<[f32; 3]> = None;
     let mut hold_pos: [f32; 3] = [0.0; 3];
     let mut last_ypr: Option<(f32, f32)> = None;
-    let mut aim_anchor_head_yp: Option<(f32, f32)> = None;
     let mut was_head_on = false;
     let mut swing_melee = SwingMelee::new();
     let mut reach = holster::Reach::default();
     let mut wheel = steering::Wheel::default();
+    let mut flight = flying::Controls::default();
     let mut seat_q = XrQuaternionf::IDENTITY;
     // Motion aim: when LT went down (`elapsed_ms`), and the last game aim sample used.
     let mut aim_start_ms: Option<u64> = None;
     let mut last_reticle_seq: u32 = 0;
+    let mut aim_track = crosshair::Track::default();
     // Right stick turn, latched with hysteresis so a thumb resting on a VR stick never flickers it
     // (a flicker lets the first-person anchor absorb the body catch-up: the view drifts in yaw).
     let mut stick_latched = false;
@@ -4536,6 +4500,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             r_amp = r_amp.max(reach.step(hand, head_q, now_ms));
             let buzz = wheel.step([cs.left_grip, cs.right_grip].map(|grip| cs.active && grip && !menu_open), hands, seat_q, now_ms);
             (l_amp, r_amp) = (l_amp.max(buzz[0]), r_amp.max(buzz[1]));
+            let buzz = flight.step([cs.left_grip, cs.right_grip].map(|grip| cs.active && grip && !menu_open), [cs.left_trigger, cs.right_trigger], cs.grips, seat_q, now_ms);
+            (l_amp, r_amp) = (l_amp.max(buzz[0]), r_amp.max(buzz[1]));
             if cs.active && !menu_open {
                 (l_amp, r_amp) = (l_amp.max(pulsing(0)), r_amp.max(pulsing(1)));
             }
@@ -4588,12 +4554,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 filt_cam_q = None;
                 last_ypr = None;
                 aim_start_ms = None;
-                aim_anchor_head_yp = None;
                 aim_shift_cur = 0.0;
                 GUN_AIM_DECOUPLED.store(false, Ordering::Release);
-                AIM_RETICLE_ACTIVE.store(false, Ordering::Release);
-                VIEW_DECOUPLE_YAW_URAD.store(0, Ordering::Relaxed);
-                VIEW_DECOUPLE_PITCH_URAD.store(0, Ordering::Relaxed);
+                crosshair::set_title_aim(None);
                 clear_head_delta();
                 for a in &SIX_DOF_OFFSET_01MM { a.store(0, Ordering::Relaxed); }
                 for a in &ROOM_STEP_STICK_1E4 { a.store(0, Ordering::Relaxed); }
@@ -4711,10 +4674,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 }
                 last_ypr = None;
                 aim_start_ms = None;
-                aim_anchor_head_yp = None;
                 GUN_AIM_DECOUPLED.store(false, Ordering::Release);
-                VIEW_DECOUPLE_YAW_URAD.store(0, Ordering::Relaxed);
-                VIEW_DECOUPLE_PITCH_URAD.store(0, Ordering::Relaxed);
                 clear_head_delta();
                 if let Ok(mut h) = POSE_HISTORY.lock() {
                     h.clear();
@@ -4942,54 +4902,39 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let seq = AIM_RETICLE_SEQ.load(Ordering::Acquire);
                 if now_ms.saturating_sub(started) >= 100
                     && seq != last_reticle_seq
-                    && AIM_RETICLE_ACTIVE.load(Ordering::Acquire)
+                    && let Some(have) = crosshair::title_aim_in_room()
                 {
                     last_reticle_seq = seq;
-                    let (_, _, cam_roll) = quat_to_ypr(cam_head_q);
-                    let view_q = q_norm(q_mul(cam_head_q, q_from_z_roll(-cam_roll)));
-                    let inv = q_conj(view_q);
-                    let hand = if cs.right_pos_valid && frame.position_valid {
-                        q_rotate(
-                            inv,
-                            [cs.right_pos.x - head_pos[0], cs.right_pos.y - head_pos[1], cs.right_pos.z - head_pos[2]],
-                        )
-                    } else {
-                        [0.0; 3]
+                    // Both in the room: seen from the head, each of its turns would shake the aim.
+                    let want = match attachment().filter(|_| cs.active) {
+                        // Off to the side or behind, like a hand that hangs down: the title keeps its aim.
+                        Some((axis, room)) => room.filter(|_| axis[1] > 0.15),
+                        None => {
+                            const AIM_DIST_M: f32 = 12.0;
+                            let hand = if cs.right_pos_valid && frame.position_valid {
+                                [cs.right_pos.x - head_pos[0], cs.right_pos.y - head_pos[1], cs.right_pos.z - head_pos[2]]
+                            } else {
+                                [0.0; 3]
+                            };
+                            let dir = q_rotate(q_norm(cs.right_aim_quat), [0.0, 0.0, -1.0]);
+                            Some(std::array::from_fn(|i| hand[i] + dir[i] * AIM_DIST_M))
+                        }
                     };
-                    let dir = q_rotate(inv, q_rotate(q_norm(cs.right_aim_quat), [0.0, 0.0, -1.0]));
-                    const AIM_DIST_M: f32 = 12.0;
-                    let target = [
-                        hand[0] + dir[0] * AIM_DIST_M,
-                        hand[1] + dir[1] * AIM_DIST_M,
-                        hand[2] + dir[2] * AIM_DIST_M,
-                    ];
-                    let axis = if larp_arms() && !third_person_active() && cs.active {
-                        attachment_axis()
-                    } else { None };
-                    if let Some([want_r,want_u]) = look_target(axis,target) {
-                        let have_r = (AIM_RETICLE_TX_1E6.load(Ordering::Relaxed) as f32 * 1e-6).atan();
-                        let have_u = (AIM_RETICLE_TY_1E6.load(Ordering::Relaxed) as f32 * 1e-6).atan();
-                        let err_r = want_r - have_r;
-                        let err_u = want_u - have_u;
-                        if axis.is_some() && seq % 30 == 0 {
-                            vr_log(&format!("vr: model camera error degrees=({:.2},{:.2})",err_r.to_degrees(),err_u.to_degrees()));
+                    if let Some([left, up]) = want.and_then(|want| crosshair::turn(have, want)) {
+                        if seq % 30 == 0 {
+                            vr_log(&format!("vr: model camera error degrees=({:.2},{:.2})", -left.to_degrees(), up.to_degrees()));
                         }
                         // Half the error per game sample: settles in a few frames without overshoot
                         // (the next sample may still predate this turn).
                         const AIM_LOOP_GAIN: f32 = 0.5;
-                        if err_r.abs() > 0.0015 {
-                            d_aim_y = (-err_r * AIM_LOOP_GAIN).clamp(-0.25, 0.25);
+                        if left.abs() > 0.0015 {
+                            d_aim_y = (left * AIM_LOOP_GAIN).clamp(-0.25, 0.25);
                         }
-                        if err_u.abs() > 0.0015 {
-                            d_aim_p = (err_u * AIM_LOOP_GAIN).clamp(-0.25, 0.25);
+                        if up.abs() > 0.0015 {
+                            d_aim_p = (up * AIM_LOOP_GAIN).clamp(-0.25, 0.25);
                         }
                     }
                 }
-                let (hy0, hp0) = *aim_anchor_head_yp.get_or_insert((yaw, pitch));
-                let rel_hy = wrap_pi(yaw - hy0);
-                let rel_hp = (pitch - hp0).clamp(-1.35, 1.35);
-                VIEW_DECOUPLE_YAW_URAD.store((rel_hy * 1e6).round() as i32, Ordering::Relaxed);
-                VIEW_DECOUPLE_PITCH_URAD.store((rel_hp * 1e6).round() as i32, Ordering::Relaxed);
                 GUN_AIM_DECOUPLED.store(true, Ordering::Release);
                 if GAMEPAD_RIGHT_STICK_ACTIVE.load(Ordering::Relaxed) {
                     (0.0, d_aim_p * gain)
@@ -5003,30 +4948,21 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 // free to orbit. When aiming (`tp_aiming`), we fall through to direct aim-aligned
                 // camera tracking so the title's reticle and bullet trajectory match 100%!
                 aim_start_ms = None;
-                aim_anchor_head_yp = None;
                 GUN_AIM_DECOUPLED.store(false, Ordering::Release);
-                AIM_RETICLE_ACTIVE.store(false, Ordering::Release);
-                VIEW_DECOUPLE_YAW_URAD.store(0, Ordering::Relaxed);
-                VIEW_DECOUPLE_PITCH_URAD.store(0, Ordering::Relaxed);
+                crosshair::set_title_aim(None);
                 (0.0, 0.0)
             } else if tp_aiming || vehicle_aim {
                 aim_start_ms = None;
-                aim_anchor_head_yp = None;
                 GUN_AIM_DECOUPLED.store(false, Ordering::Release);
-                AIM_RETICLE_ACTIVE.store(false, Ordering::Release);
-                VIEW_DECOUPLE_YAW_URAD.store(0, Ordering::Relaxed);
-                VIEW_DECOUPLE_PITCH_URAD.store(0, Ordering::Relaxed);
+                crosshair::set_title_aim(None);
                 (dy_head * gain, dp_head * gain)
             } else {
                 // First-Person VR: `vrcam` locks `camFrame[0..3]` directly to exact 1:1 OpenXR
                 // `(anchor_yaw + hd.yaw, hd.pitch)` (native VR zero-lag turning) and publishes
                 // the closed-loop body-catchup residual to `mousehook` via `set_cam_residual`.
                 aim_start_ms = None;
-                aim_anchor_head_yp = None;
                 GUN_AIM_DECOUPLED.store(false, Ordering::Release);
-                AIM_RETICLE_ACTIVE.store(false, Ordering::Release);
-                VIEW_DECOUPLE_YAW_URAD.store(0, Ordering::Relaxed);
-                VIEW_DECOUPLE_PITCH_URAD.store(0, Ordering::Relaxed);
+                crosshair::set_title_aim(None);
                 (0.0, 0.0)
             };
             // One-shot horizon pitch leveling right after VR Recenter (never runs during normal
@@ -5123,10 +5059,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         } else {
             last_ypr = Some((yaw, pitch));
             aim_start_ms = None;
-            aim_anchor_head_yp = None;
             GUN_AIM_DECOUPLED.store(false, Ordering::Release);
-            VIEW_DECOUPLE_YAW_URAD.store(0, Ordering::Relaxed);
-            VIEW_DECOUPLE_PITCH_URAD.store(0, Ordering::Relaxed);
             for a in &SIX_DOF_OFFSET_01MM {
                 a.store(0, Ordering::Relaxed);
             }
@@ -5309,7 +5242,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         let mut native_aim = HeadAim::NONE;
         let mut picture_tilt = 0.0;
         let mut picture_lens = None;
-        let mut picture_ahead = false;
+        let mut picture_ahead = None;
         let mut native_guides = [None, None];
         let mut alternate_pass = None;
         let mut alternate_guide = None;
@@ -5709,7 +5642,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             }
             // Through a rifle's scope the picture is as narrow as its lens, and does not go with the head.
             let lens = picture_lens.filter(|_| head_on && !overlay_open && modes.display == 0 && color_r.is_some());
-            picture_ahead = lens.is_some_and(|l| l.ahead);
+            picture_ahead = lens.filter(|l| l.ahead).map(|l| l.tilt);
             let late_guides = (late_warp() != 0 && lens.is_none() && native_input.is_some() && color_r.is_some() && head_on
                 && !overlay_open && frame.orientation_valid && frame.position_valid)
                 .then(|| late_warp::Guides::of(&native_guides)).flatten();
@@ -5885,7 +5818,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let unarmed_fists = larp_arms() && !third_person_active() && attachment_axis().is_none();
             let sampled = match barrel_in_vehicle {
                 Some(at) => at.is_some(),
-                None => !unarmed_fists && AIM_RETICLE_ACTIVE.load(Ordering::Acquire),
+                None => !unarmed_fists && title_aim().is_some(),
             };
             let attached = larp_arms() && !third_person_active() && cs.active
                 && attachment_axis().is_some();
@@ -6097,21 +6030,27 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             }
             *MAP_POINTER_UV.lock().unwrap_or_else(|e| e.into_inner()) =
                 map_hit_uv.map(|uv| (uv, std::time::Instant::now()));
-            let (reticle_tx, reticle_ty) = if flags & F_RETICLE == 0 {
-                (0., 0.)
-            } else if let Some(at) = barrel_in_vehicle.flatten() {
-                at
-            } else {
-                (AIM_RETICLE_TX_1E6.load(Ordering::Relaxed) as f32 * 1e-6,
-                 AIM_RETICLE_TY_1E6.load(Ordering::Relaxed) as f32 * 1e-6)
+            // The crosshair of the picture that is shown: seen from the head it is shown to, and where
+            // the shot went when it was drawn. An in-between picture gets its own below.
+            let by_picture = native_input.is_some();
+            if let Some(pass) = native_input {
+                aim_track.pair(pass.serial, native_aim.line(space));
+            }
+            let crosshair_at = |line: Option<crosshair::Line>, drawn: XrQuaternionf| {
+                let [a, b] = [0, 1].map(|i| frame.views[i].pose.position);
+                let head = if late_guides.is_some() { head_q } else { drawn };
+                // Without real eyes the display warp turns the picture to the side, and the crosshair with it.
+                let roll = if use_aer { 0.0 } else { quat_to_ypr(q_mul(q_conj(active_ref), head)).2 };
+                crosshair::place(line, [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5], q_mul(head, q_from_z_roll(-roll)))
             };
-            let (reticle_tx, reticle_ty, reticle_depth) = crosshair::place((reticle_tx, reticle_ty));
-            // The controller feedback loop uses the level camera. Rotate
-            // only its display marker into the rendered eye basis.
-            let (reticle_tx, reticle_ty) = if use_aer && flags & F_RETICLE != 0 {
-                let [x, y, _] = display_roll::eye_axes([reticle_tx, reticle_ty, 0.], active_ref, atw_render_q);
-                (x, y)
-            } else { (reticle_tx, reticle_ty) };
+            let line = if by_picture { aim_track.line(None) } else { crosshair::line() };
+            let (reticle_tx, reticle_ty, reticle_depth) = match crosshair_at(line, atw_render_q).filter(|_| flags & F_RETICLE != 0) {
+                Some(at) => at,
+                None => {
+                    flags &= !F_RETICLE;
+                    (0.0, 0.0, 1.0)
+                }
+            };
             static PREV_MARKER: AtomicU32 = AtomicU32::new(0);
             let source = u32::from(flags & F_RETICLE != 0);
             if PREV_MARKER.swap(source, Ordering::Relaxed) != source {
@@ -6243,8 +6182,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     flags |= F_HANDS;
                 }
             }
+            let with_depth = |hand_l: u32, depth: f32| hand_l & 0xffff | f16_bits(crosshair::packed(depth)) << 16;
             if flags & F_RETICLE != 0 {
-                hand_l[1] = hand_l[1] & 0xffff | f16_bits(crosshair::packed(reticle_depth)) << 16;
+                hand_l[1] = with_depth(hand_l[1], reticle_depth);
             }
             // Suppress sub-0.17 deg IMU roll jitter on repeated game frames so `StereoResources`
             // hits its cached eye textures and skips redundant 72/90Hz `CS_Splat` + `CS_Warp`!
@@ -6473,6 +6413,11 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     if let Some(pair) = &generated {
                         left = &pair[0];
                         right = Some(&pair[1]);
+                    }
+                    if midpoint && c.flags & F_RETICLE != 0
+                        && let Some((x, y, depth)) = crosshair_at(aim_track.line(Some(midpoint_t)), alternate_poses.map_or(atw_render_q, |p| p[0]))
+                    {
+                        (c.reticle_tx, c.reticle_ty, c.hand_l[1]) = (x, y, with_depth(c.hand_l[1], depth));
                     }
                     c.asw_stale_eye = 2;
                     c.asw_qr = [0., 0., 0., 1.];
@@ -6980,7 +6925,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             );
             // A late-warped pair was redrawn for this very pose.
             let poses = if late_shift.is_some() { [head_q; 2] } else { poses };
-            let poses = if picture_ahead { [scope::ahead(head_q); 2] } else { poses };
+            let poses = picture_ahead.map_or(poses, |tilt| [scope::ahead(head_q, tilt); 2]);
             render_poses[0].orientation = poses[0];
             render_poses[1].orientation = poses[1];
         }

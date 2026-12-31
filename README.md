@@ -17,6 +17,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - *Phone:* in the left hand, on the left grip and stick, whose click selects as A does, B goes back, and holding the right grip still opens the weapon wheel. Or in the right hand, opened with B.
 - *Map:* the left grip and stick choose what it shows, such as weapons, clothes or food.
 - **In a car, on a motorcycle or in a boat** your hands are free. Close a grip at the wheel or the handlebar and that hand holds it, turns with it and steers. Push a free hand onto the middle of the wheel to honk. Closed anywhere else, the left one is the phone and the right one the weapon. The left stick drives and steers too, so the right trigger can shoot. On a motorcycle, leaning to the side steers as well (*Lean to Steer*). The view turns to the front when you get in.
+- **In a plane or a helicopter** the grips are the controls, wherever your hands are. Right grip: the stick, by tilting your hand. Left grip: the collective of a helicopter, up and down, or the throttle of a plane, forward and back, which stays where you leave it. The left stick then turns the nose, and with both hands on the controls the right trigger shoots. Without a grip the usual buttons fly (*Flying By Hand*).
 - **This menu hangs in the world:** the game stays around you while you change a setting, so you see at once what it does. It stays where you opened it and comes after you when you look away (*This Menu*). The first time it opens by itself and tells you how to close it.
 - **Weapon wheel:** point at a weapon with a laser from your hand, or use the stick.
 - *Holsters:* each weapon has its own place: pistols at the hips, long guns behind the shoulders, knives and grenades at the chest. Close the right grip there to draw one or put it away. *Last Weapon* has the right hip and shoulder only.
@@ -57,7 +58,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - *Monitor Picture* shows the right eye on the desktop smoothly, for about 6 % of the frame rate, or twice a second.
 
 **Try things out**
-- *Test Tools* bring weapons, a car, a boat or a plane, and more. The vehicles come from the game's own cheats, which mark the save.
+- *Test Tools* bring every weapon of the game by its name, a car, a boat or a plane, and more. The vehicles come from the game's own cheats, which mark the save.
 
 **Start**
 - The stereo shader is compiled once, not at every start, and the headset shows how far the shaders are.
@@ -100,13 +101,13 @@ A standalone PCVR (**OpenXR 1.0 + DirectX 12**) stereoscopic VR mod built on **[
 These controls come from [Rivas1985's LarpCity VR 0.9.340 beta](https://github.com/Rivas1985/larp-vr/tree/larpcity-vr-0.9.340). Both renderers include the same controls. Enable 6DoF motion controls before trying them.
 
 ### Weapons in your hands
-- **Two-hand grip.** Hold the left trigger near the fore-end: the left hand takes the weapon's own support point and steers the barrel. Virtual Stock steadies the aim.
+- **Two-hand grip.** Hold the left trigger near the fore-end: the left hand takes the weapon where it is, also well behind the usual place on a long gun, and steers the barrel. *Left Hand Aiming* says how much of the aim is the left hand's, down to none. Virtual Stock steadies the aim.
 - **Manual reload.** Click the right stick to drop the magazine or open the weapon. Take a new load at your belt with the left trigger, push it in, and draw the slide if the chamber is empty.
   - **Revolvers:** all rounds together, or one by one (*Revolver Reload*).
   - **Pump shotguns:** shells one by one, and you work the pump after each shot (*Shotgun Pump*).
   - **Break-open shotguns:** lift the barrels with your left hand to close them.
   - **Bolt-action rifles:** pull the bolt back to drop the empty magazine, and once more behind the new one. If you like, after each shot too (*Rifle Bolt*). Semi-automatic rifles have a slide like the others.
-- **Rifle scopes** point where the rifle does, not where your head looks. Raise the scope to your eye, or close the left grip on the front of the rifle (*Rifle Scope*). It enlarges as much as in the game for that rifle; hold the left grip and push the left stick up for the closer view, or choose other steps (*Scope Zoom*). Needs One Job Per Hand and Native Stereo.
+- **Rifle scopes** point where the rifle does, not where your head looks. Raise the scope to your eye, or close the left grip on the front of the rifle (*Rifle Scope*). It enlarges as much as in the game for that rifle; hold the left grip and push the left stick up for the closer view, as the little picture beside the scope says, or choose other steps (*Scope Zoom*). Its cross stays upright, or turns with the rifle (*Scope Crosshair*). Needs One Job Per Hand and Native Stereo.
 - **Shots leave the barrel**, so you can aim with the iron sights. The red crosshair sits on what you aim at, for both eyes; under *Crosshair* you can make it larger, smaller or turn it off.
 - **Damping** holds back the trembling of your hands in every gun, and follows at once when you turn it quickly (*Weapon Damping*; *Scope Damping* while you look through a scope).
 - **Recoil** in your hands, steadier with both (*Weapon Recoil*: Off, Light, Medium, Strong).

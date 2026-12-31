@@ -90,6 +90,15 @@ pub fn claim(grips: [bool; 2], at_wheel: bool, free: [bool; 2], now: Instant) ->
     (holds, rest)
 }
 
+/// Which hands have the controls of an aircraft (`on`), and the grips for everything else: a tap is
+/// still the title's button. They are taken wherever the hand is, by a grip that closes in the seat.
+pub fn flies(grips: [bool; 2], on: bool, now: Instant) -> ([bool; 2], [bool; 2]) {
+    static MINE: Mutex<[Mine; 2]> = Mutex::new([Mine::NONE; 2]);
+    let mut mine = MINE.lock().unwrap_or_else(|e| e.into_inner());
+    let both: [(bool, bool); 2] = std::array::from_fn(|k| mine[k].step(grips[k], on, on, true, now));
+    (both.map(|b| b.0), both.map(|b| b.1))
+}
+
 /// Whether a hand has the wheel.
 pub fn holds() -> bool {
     HOLDS.iter().any(|on| on.load(Acquire))
