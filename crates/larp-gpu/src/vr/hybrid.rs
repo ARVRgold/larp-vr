@@ -210,7 +210,7 @@ impl Hybrid {
                 list.SetComputeRoot32BitConstants(0, 32, params.as_ptr().cast(), 0);
                 for (stage, pipeline) in state.stages.iter().enumerate() {
                     if stage < 2 {
-                        let (cpu, gpu) = sh.alloc_table();
+                        let (cpu, gpu, _) = sh.alloc_table();
                         let handle = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
                             ptr: cpu + (i * sh.step) as usize,
                         };

@@ -40,6 +40,8 @@ pub mod bump;
 pub mod climb;
 #[path = "swim.rs"]
 pub mod swim;
+#[path = "late.rs"]
+mod late;
 #[path = "chute.rs"]
 pub mod chute;
 #[path = "gesture.rs"]
@@ -212,7 +214,7 @@ const AHEAD: V = [0.0, 1.0, 0.0];
 
 /// `moved` is how far the headset took the camera from the title's own place.
 fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
-    let hands = vr::grip_samples()?;
+    let (hands, room) = vr::grip_samples_and_room()?;
     let player = read::<usize>(base.checked_add(PLAYER_SLOT)?)?;
     let instance = read::<usize>(player.checked_add(0x28)?)?;
     if instance < 65536 || player < 65536 {
@@ -221,6 +223,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     let body = read::<Matrix>(player.checked_add(0x40)?)?;
     let mut targets = hands.map(|h| h.and_then(|g| convert(cam, body, g)));
     let seen = targets.iter().any(Option::is_some);
+    let held_there = targets;
     atwheel::hands(&mut targets, player, body_size(player), body);
     let stance = basis(body).map(|axes| Stance { axes });
     let carried = (*HOLD.lock().unwrap_or_else(|e| e.into_inner())).filter(|c| c.still(player));
@@ -228,6 +231,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     let head = axes.map(|axes| axes.map(|a| dot(a, sub(world(cam[3]), world(body[3])))));
     let down = axes.map_or([0.0, 0.0, -1.0], |axes| axes.map(|a| -a[2]));
     let busy = gunplay::step(player, &mut targets, carried.as_ref(), head, down);
+    let placed = targets;
     let supported = apply_two_hand(&mut targets, carried.filter(|c| !busy && !vr::in_vehicle() && gunplay::is_gun(c.handle)).map(|c| {
         let back = scale(qrot(c.hold.turn, [1.0, 0.0, 0.0]), gunplay::pumped());
         Hold { support: sub(c.hold.support, back), back: gunplay::reach_back(c.handle), ..c.hold }
@@ -247,6 +251,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     gunplay::note_muzzle(player, carried.as_ref(), targets[1], body, cam, moved);
     gunplay::cue(body, cam);
     scope::look(cam, supported);
+    late::note(late::Hands { room, held: held_there, placed, shown: targets, supported, busy }, carried.as_ref(), body, cam);
     // The aim follows the weapon in the hand also while the title does not draw it.
     if let Some((c, right)) = carried.zip(targets[1]).filter(|(c, _)| c.drawn.elapsed() > Duration::from_millis(60)) {
         let muzzle = qrot(right.rotation, qrot(c.hold.turn, [1.0, 0.0, 0.0]));
@@ -1120,6 +1125,7 @@ fn plan_with_fists(
         let mut wrist = Wrist {
             chain: old,
             from: old[2],
+            elbow: new[1],
             to: new[2],
             goal: goal.wrist,
             rotation: goal.rotation,
@@ -2465,6 +2471,7 @@ mod tests {
             goal: [0.; 3],
             chain: [[0.; 3]; 3],
             from: [0.2, 0.4, 1.2],
+            elbow: [0.; 3],
             to: [0.1, 0.5, 1.3],
             delta: [0., 0., 0., 1.],
             rotation: [0., 0., 0., 1.],
@@ -2507,6 +2514,7 @@ mod tests {
             goal: [0.; 3],
             chain: [[0.; 3]; 3],
             from: [0., 0., 1.],
+            elbow: [0.; 3],
             to: [0.1, 0., 1.2],
             rotation: [0., 0., 0., 1.],
             delta: qfrom_columns([0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]),
@@ -3024,6 +3032,7 @@ mod tests {
 struct Wrist {
     chain: [V; 3],
     from: V,
+    elbow: V,
     to: V,
     /// Where the controller had it; `to` differs only out of the arm's reach.
     goal: V,
@@ -3587,7 +3596,7 @@ impl Wrist {
     /// The same for the body as drawn, `size` times its skeleton.
     fn drawn(self, size: f32) -> Self {
         let at = |v: V| scale(v, size);
-        Self { chain: self.chain.map(at), from: at(self.from), to: at(self.to), goal: at(self.goal), ..self }
+        Self { chain: self.chain.map(at), from: at(self.from), elbow: at(self.elbow), to: at(self.to), goal: at(self.goal), ..self }
     }
 
     // Re-evaluate the same reach-limited pose as the skinning pass.
@@ -3614,6 +3623,7 @@ impl Wrist {
             chain: [[0.0; 3]; 3],
             // Far from any prop, so nothing is measured or learned against it.
             from: [0.0, 0.0, -100.0],
+            elbow: sub(goal.wrist, qrot(goal.rotation, [0.26, 0.0, 0.0])),
             to: goal.wrist,
             goal: goal.wrist,
             rotation: goal.rotation,

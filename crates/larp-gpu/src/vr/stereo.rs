@@ -15,7 +15,9 @@ mod kernels;
 use kernels::Kernels;
 const SOURCE: &str = include_str!("vrstereo.hlsl");
 /// Compiled when the first picture was due, FXC kept the headset dark for more than ten seconds.
-static KERNELS: Kernels<5> = Kernels::new("Stereo", SOURCE, ["CS_Aim", "CS_Splat", "CS_Warp", "CS_Clear", "CS_HudQuad"]);
+static KERNELS: Kernels<9> = Kernels::new("Stereo", SOURCE, [
+    "CS_Aim", "CS_Splat", "CS_Warp", "CS_Clear", "CS_HudQuad", "CS_Tiles", "CS_TilesWide", "CS_WarpLate", "CS_WarpHands",
+]);
 
 /// Compiles (or loads) the warp's bytecode before the headset thread needs it.
 pub(crate) fn prewarm() {
@@ -26,7 +28,10 @@ pub(crate) fn prewarm() {
 const CONSTANTS: u32 = 63;
 const SRVS: u32 = 9;
 const UAVS: u32 = 4;
-const TABLE: u32 = SRVS + UAVS;
+/// Late Hands' numbers.
+const CBVS: u32 = 1;
+const HANDS: usize = (super::late_hands::WORDS * 4).next_multiple_of(256);
+const TABLE: u32 = SRVS + UAVS + CBVS;
 const TABLES: u32 = 32;
 
 pub(crate) const F_PREDICT:u32=1<<15;
@@ -84,6 +89,9 @@ pub(crate) const F_VEIL: u32 = 1 << 23;
 /// The picture is a rifle scope's (`scope.rs`): `reticle_tx` and `reticle_ty` hold how far the eye is
 /// beside it, and `hand_l[0]` how much it enlarges. Only with `F_AER`, never together with `F_AFW` / `near_mm` (bits 17..31).
 pub(crate) const F_SCOPE: u32 = 1 << 24;
+pub(crate) const F_LATE_HANDS: u32 = 1 << 25;
+/// What CS_WarpLate and CS_WarpHands are made for: these switches off and those on.
+const LATE_ONLY: [u32; 2] = [F_FLAT | F_AFW | F_PREDICT | F_HYBRID | F_D3D_PRIOR, F_AER | F_LATE | F_DEPTH_INVERTED];
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -156,10 +164,15 @@ struct Shared {
     pso_warp: ID3D12PipelineState,
     pso_clear: ID3D12PipelineState,
     pso_hud_quad: ID3D12PipelineState,
+    pso_tiles: [ID3D12PipelineState; 2],
+    pso_late: [ID3D12PipelineState; 2],
     views: ID3D12DescriptorHeap,
     cpu: usize,
     gpu: u64,
     step: u32,
+    /// Stays mapped at `hands_at`.
+    _hands: ID3D12Resource,
+    hands_at: usize,
     next: AtomicU32,
 }
 
@@ -173,16 +186,17 @@ fn shared(device: &ID3D12Device) -> Result<&'static Shared, String> {
 
 impl Shared {
     fn new(device: &ID3D12Device) -> Result<Self, String> {
-        let range = |kind, count, at| D3D12_DESCRIPTOR_RANGE {
+        let range = |kind, count, register, at| D3D12_DESCRIPTOR_RANGE {
             RangeType: kind,
             NumDescriptors: count,
-            BaseShaderRegister: 0,
+            BaseShaderRegister: register,
             RegisterSpace: 0,
             OffsetInDescriptorsFromTableStart: at,
         };
         let ranges = [
-            range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, SRVS, 0),
-            range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, UAVS, SRVS),
+            range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, SRVS, 0, 0),
+            range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, UAVS, 0, SRVS),
+            range(D3D12_DESCRIPTOR_RANGE_TYPE_CBV, CBVS, 1, SRVS + UAVS),
         ];
         let params = [
             crate::host::root_param_constants(0, CONSTANTS),
@@ -250,12 +264,14 @@ impl Shared {
             })
         };
 
-        let [aim, splat, warp, clear, hud_quad] = KERNELS.bytecode()?;
+        let [aim, splat, warp, clear, hud_quad, tiles, wide, late, hands] = KERNELS.bytecode()?;
         let pso_aim = make_pso(aim, "CS_Aim")?;
         let pso_splat = make_pso(splat, "CS_Splat")?;
         let pso_warp = make_pso(warp, "CS_Warp")?;
         let pso_clear = make_pso(clear, "CS_Clear")?;
         let pso_hud_quad = make_pso(hud_quad, "CS_HudQuad")?;
+        let pso_late = [make_pso(late, "CS_WarpLate")?, make_pso(hands, "CS_WarpHands")?];
+        let pso_tiles = [make_pso(tiles, "CS_Tiles")?, make_pso(wide, "CS_TilesWide")?];
 
         let (cpu, gpu, step) = unsafe {
             (
@@ -264,14 +280,57 @@ impl Shared {
                 device.GetDescriptorHandleIncrementSize(kind),
             )
         };
-        Ok(Self { root, pso_aim, pso_splat, pso_warp, pso_clear, pso_hud_quad, views, cpu, gpu, step, next: AtomicU32::new(0) })
+        // One part for each table.
+        let hands = upload_buffer(device, HANDS * TABLES as usize)?;
+        let mut hands_at = std::ptr::null_mut();
+        // SAFETY: an upload buffer may stay mapped as long as it lives, and every table has room for the view.
+        unsafe {
+            hands.Map(0, None, Some(&mut hands_at)).map_err(|e| format!("vr stereo hands: {e}"))?;
+            for n in 0..TABLES as usize {
+                let view = D3D12_CONSTANT_BUFFER_VIEW_DESC {
+                    BufferLocation: hands.GetGPUVirtualAddress() + (n * HANDS) as u64,
+                    SizeInBytes: HANDS as u32,
+                };
+                let slot = (n as u32 * TABLE + SRVS + UAVS) * step;
+                device.CreateConstantBufferView(Some(&view), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + slot as usize });
+            }
+        }
+        Ok(Self {
+            root, pso_aim, pso_splat, pso_warp, pso_clear, pso_hud_quad, pso_tiles, pso_late, views, cpu, gpu, step,
+            _hands: hands, hands_at: hands_at as usize, next: AtomicU32::new(0),
+        })
     }
 
-    fn alloc_table(&self) -> (usize, u64) {
+    fn alloc_table(&self) -> (usize, u64, usize) {
         let idx = self.next.fetch_add(1, Relaxed) % TABLES;
         let off = idx as usize * TABLE as usize * self.step as usize;
-        (self.cpu + off, self.gpu + off as u64)
+        (self.cpu + off, self.gpu + off as u64, self.hands_at + idx as usize * HANDS)
     }
+}
+
+fn upload_buffer(device: &ID3D12Device, bytes: usize) -> Result<ID3D12Resource, String> {
+    let mut out = None;
+    unsafe {
+        device.CreateCommittedResource(
+            &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
+            D3D12_HEAP_FLAG_NONE,
+            &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes as u64,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            },
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            None,
+            &mut out,
+        )
+    }
+    .map_err(|e| format!("vr stereo upload buffer: {e}"))?;
+    out.ok_or_else(|| "vr stereo upload buffer missing".into())
 }
 
 /// Depth SRV format compatible with a depth texture's underlying format.
@@ -320,6 +379,11 @@ pub(crate) struct StereoResources {
     needs_clear: bool,
     last_splat_key: Option<(u64, u32, u32, u32, u32, u32, u32, u32, u32)>,
     last_warp_key: Option<(u64, u64, [u32; CONSTANTS as usize])>,
+    /// For the next picture only (Late Hands).
+    pub(super) late_hands: Option<super::late_hands::Late>,
+    /// Which pair of pictures the depth belongs to. 0: not known.
+    pub(super) pair_drawn: u64,
+    last_tiles: Option<(u64, u32, u32)>,
 }
 
 unsafe impl Send for StereoResources {}
@@ -446,6 +510,9 @@ impl StereoResources {
             needs_clear: true,
             last_splat_key: None,
             last_warp_key: None,
+            late_hands: None,
+            pair_drawn: 0,
+            last_tiles: None,
         })
     }
 
@@ -474,6 +541,11 @@ impl StereoResources {
     ) -> Result<bool, String> {
         // Compute bit-exact constant snapshot (ignoring `tag_hi`) for full-warp cache check.
         constants.tag_hi = 0;
+        let late_only = constants.flags & (LATE_ONLY[0] | LATE_ONLY[1]) == LATE_ONLY[1];
+        let late_hands = self.late_hands.take().filter(|_| late_only);
+        if late_hands.is_some() {
+            constants.flags |= F_LATE_HANDS;
+        }
         let mut const_words = [0u32; CONSTANTS as usize];
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -482,7 +554,7 @@ impl StereoResources {
                 CONSTANTS as usize,
             );
         }
-        let warp_key = (frame_id, depth_seq, const_words);
+        let warp_key = (frame_id, depth_seq ^ late_hands.as_ref().map_or(0, |h| h.sum()), const_words);
         if frame_id != 0 && self.last_warp_key.as_ref() == Some(&warp_key) {
             // Exact cache hit: game frame & shader parameters are unchanged!
             // Skip `CS_Clear`, `CS_Splat`, and `CS_Warp` completely and copy cached eyes directly.
@@ -529,7 +601,7 @@ impl StereoResources {
         }
         constants.tag_hi = (self.tag as u32) << 16;
 
-        let (cpu_base, gpu_base) = sh.alloc_table();
+        let (cpu_base, gpu_base, hands_at) = sh.alloc_table();
         let slot = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu_base + (i * sh.step) as usize };
 
         let src_desc = unsafe { src_color.GetDesc() };
@@ -699,7 +771,25 @@ impl StereoResources {
 
             let marks = if constants.flags & (F_HANDS | F_RETICLE) == F_HANDS { super::marks::words(constants.hand_l) } else { Vec::new() };
             if !marks.is_empty() {
-                self.put_marks(list, &marks)?;
+                self.put(list, 2, &marks[..marks.len().min(2 * super::MARKS)])?;
+            }
+            if let Some(hands) = &late_hands {
+                // SAFETY: that part of the buffer is this table's, and as long.
+                std::ptr::copy_nonoverlapping(hands.words.as_ptr(), hands_at as *mut u32, hands.words.len().min(HANDS / 4));
+            }
+            // The nearest depth in tiles, once for each pair.
+            let tiles_key = (self.pair_drawn, constants.rw, constants.rh);
+            if constants.flags & F_LATE != 0 && depth.is_some() && (self.pair_drawn == 0 || self.last_tiles != Some(tiles_key)) {
+                (self.last_tiles, self.last_splat_key) = (Some(tiles_key), None);
+                list.ResourceBarrier(&[transition(&self.dmap, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+                for pso in &sh.pso_tiles {
+                    list.SetPipelineState(pso);
+                    list.Dispatch((2 * constants.rw.div_ceil(16)).div_ceil(8), constants.rh.div_ceil(16).div_ceil(8), 1);
+                    list.ResourceBarrier(&[uav_barrier()]);
+                }
+                list.ResourceBarrier(&[transition(&self.dmap, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+            } else if run_splat {
+                self.last_tiles = None;
             }
 
             // Phase 1: Stereo warp into persistent cached eye UAV textures, then copy to OpenXR swapchain.
@@ -707,8 +797,11 @@ impl StereoResources {
                 transition(cl, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
                 transition(cr, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
             ]);
-            list.SetPipelineState(&sh.pso_warp);
-            list.Dispatch((2 * self.eye_w).div_ceil(8), self.eye_h.div_ceil(8), 1);
+            let passes = if !late_only { std::slice::from_ref(&sh.pso_warp) } else { &sh.pso_late[..1 + usize::from(late_hands.is_some())] };
+            for pso in passes {
+                list.SetPipelineState(pso);
+                list.Dispatch((2 * self.eye_w).div_ceil(8), self.eye_h.div_ceil(8), 1);
+            }
             list.ResourceBarrier(&[
                 transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
                 transition(cr, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
@@ -726,14 +819,14 @@ impl StereoResources {
         Ok(false)
     }
 
-    /// Writes the marks behind everything else in `land`.
-    fn put_marks(&self, list: &ID3D12GraphicsCommandList, words: &[u32]) -> Result<(), String> {
+    /// Writes the marks `at` words behind everything else in `land`.
+    fn put(&self, list: &ID3D12GraphicsCommandList, at: usize, words: &[u32]) -> Result<(), String> {
         use windows::core::Interface;
         let list2: ID3D12GraphicsCommandList2 = list.cast().map_err(|e| format!("vr marks: {e}"))?;
         // SAFETY: the buffer has room for them, and rests as a UAV.
         unsafe {
-            let first = self.land.GetGPUVirtualAddress() + u64::from(2 * self.eye_w * self.eye_h + 2) * 4;
-            let writes: Vec<_> = words.iter().take(2 * super::MARKS).enumerate()
+            let first = self.land.GetGPUVirtualAddress() + (u64::from(2 * self.eye_w * self.eye_h) + at as u64) * 4;
+            let writes: Vec<_> = words.iter().enumerate()
                 .map(|(i, &Value)| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER { Dest: first + i as u64 * 4, Value }).collect();
             list.ResourceBarrier(&[transition(&self.land, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST)]);
             list2.WriteBufferImmediate(writes.len() as u32, writes.as_ptr(), None);
@@ -802,7 +895,7 @@ impl StereoResources {
         }
         let stage = &self.hud_stage.as_ref().unwrap().0;
 
-        let (cpu_base, gpu_base) = sh.alloc_table();
+        let (cpu_base, gpu_base, _) = sh.alloc_table();
         let slot = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu_base + (i * sh.step) as usize };
         let dummy_srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -909,6 +1002,8 @@ mod tests {
             (windows::core::s!("CS_Warp"), "CS_Warp"),
             (windows::core::s!("CS_Clear"), "CS_Clear"),
             (windows::core::s!("CS_HudQuad"), "CS_HudQuad"),
+            (windows::core::s!("CS_Tiles"), "CS_Tiles"),
+            (windows::core::s!("CS_TilesWide"), "CS_TilesWide"),
         ] {
             let bc = crate::host::compile(SOURCE, entry, windows::core::s!("cs_5_1"))
                 .unwrap_or_else(|e| panic!("vrstereo.hlsl {name} failed to compile: {e}"));

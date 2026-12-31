@@ -54,14 +54,18 @@ impl<const N: usize> Kernels<N> {
         }
     }
 
-    /// Every kernel on a thread of its own.
+    /// Every kernel on a thread of its own. Its source knows which one it is for: `FOR_` and its name.
     fn compile(&self) -> Result<[Vec<u8>; N], String> {
         let mut out = [const { Vec::new() }; N];
+        // To try a changed one without building the tests anew.
+        let tried = std::env::var(format!("LARP_TEST_{}_HLSL", self.name.to_uppercase())).ok().filter(|_| cfg!(test));
+        let tried = tried.map(|path| std::fs::read_to_string(path).unwrap());
+        let source = tried.as_deref().unwrap_or(self.source);
         std::thread::scope(|scope| {
             let jobs = self.entries.map(|name| {
                 scope.spawn(move || {
                     let entry = std::ffi::CString::new(name).unwrap();
-                    crate::host::compile(self.source, PCSTR(entry.as_ptr().cast()), s!("cs_5_1"))
+                    crate::host::compile(&format!("#define FOR_{name}\n#line 1\n{source}"), PCSTR(entry.as_ptr().cast()), s!("cs_5_1"))
                         .map_err(|e| format!("{} shader {name}: {e}", self.name))
                 })
             });
@@ -84,7 +88,7 @@ impl<const N: usize> Kernels<N> {
         }
         let mut h = std::hash::DefaultHasher::new();
         // The last part is for what `store` writes and how `compile` is called.
-        (self.source, self.entries, "cs_5_1", 1).hash(&mut h);
+        (self.source, self.entries, "cs_5_1", 2).hash(&mut h);
         let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("larp").join("cache");
         Some(dir.join(format!("{}{:016x}.bin", self.prefix(), h.finish())))
     }

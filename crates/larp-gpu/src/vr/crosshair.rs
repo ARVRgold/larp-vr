@@ -35,6 +35,11 @@ pub fn camera_from(hd: &HeadDriveState) {
     *CAMERA.lock().unwrap_or_else(|e| e.into_inner()) = hd.aim.eye(hd.local_epoch).or_else(marks::eyes).map(|at| (at, level));
 }
 
+/// Where that camera is in the room.
+pub(super) fn camera_place() -> Option<V> {
+    CAMERA.lock().unwrap_or_else(|e| e.into_inner()).map(|(at, _)| at)
+}
+
 /// The head's turn in the room that the title's camera was last placed by, without its tilt to the side.
 pub fn camera_level() -> Option<[f32; 4]> {
     let (_, q) = (*CAMERA.lock().unwrap_or_else(|e| e.into_inner()))?;
@@ -71,6 +76,11 @@ impl Line {
         let long = way.iter().map(|v| v * v).sum::<f32>().sqrt();
         (from.iter().chain(&way).all(|v| v.is_finite()) && from.iter().all(|v| v.abs() < 2.0) && long > 1e-3)
             .then(|| Self { from: std::array::from_fn(|i| at[i] + far[i]), way: turned(level, way.map(|x| x / long)) })
+    }
+    /// Along with the hand that aims.
+    pub(super) fn with(self, late: &super::late_hands::Moves) -> Self {
+        let (from, way) = late.aim((self.from, self.way));
+        Self { from, way }
     }
     fn between(a: Self, b: Self, t: f32) -> Self {
         let mix = |a: V, b: V| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);

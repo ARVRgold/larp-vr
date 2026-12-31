@@ -22,6 +22,8 @@ option!(ADAPTIVE_LOD, adaptive_lod, set_adaptive_lod, 2);
 option!(ADAPTIVE_CROWD, adaptive_crowd, set_adaptive_crowd, 3);
 // Virtual stock for two-handed weapons: 0 off, 1 low, 2 medium, 3 high.
 option!(VIRTUAL_STOCK, virtual_stock, set_virtual_stock, 3);
+// Late Hands: with Late Head Warp hands and weapons are moved to where the controllers are now.
+option!(LATE_HANDS, late_hands, set_late_hands, 1, 1);
 // How the left hand takes a weapon: 0 left trigger near it, 1 automatic when near.
 option!(TWO_HAND_GRAB, two_hand_grab, set_two_hand_grab, 1);
 // The left hand's share in where a weapon held with both hands points (percent): at 0 the right hand

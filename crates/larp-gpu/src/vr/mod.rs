@@ -41,6 +41,8 @@ pub use scope::ScopeLens;
 mod pose_lead;
 pub use pose_lead::{HeadAim, head_lead, set_head_lead};
 pub mod late_warp;
+mod late_hands;
+pub use late_hands::{Crate, Goes, LateHand, note_late_hands};
 pub use late_warp::{late_warp, set_late_warp};
 mod view_tilt;
 pub use view_tilt::{set_view_tilt, view_tilt, view_tilt_rad, view_tilt_size};
@@ -62,7 +64,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{hand_chute, set_hand_chute, plane_lean, set_plane_lean, vehicle_lean, set_vehicle_lean, flight_hint, set_flight_hint, hand_flying, set_hand_flying, scope_upright, set_scope_upright, left_hand_aims, set_left_hand_aims, bike_lean, set_bike_lean, people_stagger, set_people_stagger, crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, load_manual_reload, reload_on, reload_style, set_reload_style, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, hand_blades, set_hand_blades, hand_throws, set_hand_throws, knife_grip, set_knife_grip, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_swim, set_hand_swim, hand_gestures, set_hand_gestures, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors, mirror_normals, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, phone_touch, set_phone_touch, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, bolt_by_hand, set_bolt_by_hand, reload_arrows, set_reload_arrows, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
+pub use comfort::{late_hands, set_late_hands, hand_chute, set_hand_chute, plane_lean, set_plane_lean, vehicle_lean, set_vehicle_lean, flight_hint, set_flight_hint, hand_flying, set_hand_flying, scope_upright, set_scope_upright, left_hand_aims, set_left_hand_aims, bike_lean, set_bike_lean, people_stagger, set_people_stagger, crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, load_manual_reload, reload_on, reload_style, set_reload_style, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, hand_blades, set_hand_blades, hand_throws, set_hand_throws, knife_grip, set_knife_grip, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_swim, set_hand_swim, hand_gestures, set_hand_gestures, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors, mirror_normals, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, phone_touch, set_phone_touch, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, bolt_by_hand, set_bolt_by_hand, reload_arrows, set_reload_arrows, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
 mod pd;
 mod holster;
 pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
@@ -1539,6 +1541,7 @@ pub fn save_settings() {
          camera_prediction = {}\n\
          head_lead = {}\n\
          late_warp = {}\n\
+         late_hands = {}\n\
          view_tilt = {}\n\
          afw_near = {}\n\
          afw_near_veh = {}\n\
@@ -1682,6 +1685,7 @@ pub fn save_settings() {
         camera_prediction(),
         head_lead(),
         late_warp(),
+        late_hands(),
         view_tilt(),
         afw_near(),
         afw_near_veh(),
@@ -1887,6 +1891,7 @@ pub fn take_settings(text: &str) {
             "camera_prediction" => if let Ok(n) = val.parse::<u32>() { set_camera_prediction(n); loaded += 1; },
             "head_lead" => if let Ok(n) = val.parse::<u32>() { set_head_lead(n); loaded += 1; },
             "late_warp" => if let Ok(n) = val.parse::<u32>() { set_late_warp(n); loaded += 1; },
+            "late_hands" => if let Ok(n) = val.parse::<u32>() { set_late_hands(n); loaded += 1; },
             "view_tilt" => if let Ok(n) = val.parse::<u32>() { set_view_tilt(n); loaded += 1; },
             "afw_near" => if let Ok(n) = val.parse::<u32>() { set_afw_near(n); loaded += 1; },
             "afw_near_veh" => if let Ok(n) = val.parse::<u32>() { set_afw_near_veh(n); loaded += 1; },
@@ -4344,6 +4349,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut filt_cam_q: Option<XrQuaternionf> = None;
     let mut lead = pose_lead::Lead::default();
     let mut late_track = late_warp::Track::default();
+    let mut hand_track = late_hands::Track::default();
+    let mut pair_drawn = 0u64;
     // Whether the last pair could be redrawn: its upscaler left its depth.
     let mut late_warped = false;
     let mut late_report = late_warp::Report::default();
@@ -5680,6 +5687,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             }
             if let Some(pass) = native_input {
                 late_track.pair(pass.serial, native_aim.eye(space));
+                hand_track.pair(pass.serial, native_aim.hands(space));
+                pair_drawn = pass.serial;
             }
             // Through a rifle's scope the picture is as narrow as its lens, and does not go with the head.
             let lens = picture_lens.filter(|_| head_on && !overlay_open && modes.display == 0 && color_r.is_some());
@@ -6077,6 +6086,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             if let Some(pass) = native_input {
                 aim_track.pair(pass.serial, native_aim.line(space));
             }
+            let hands_now = cs.grips.map(|g| g.map(|g| ([g.position.x, g.position.y, g.position.z], g.orientation)));
+            let late_moves = (late_hands() != 0 && late_guides.is_some()).then(|| hand_track.moves(hands_now)).flatten();
             let crosshair_at = |line: Option<crosshair::Line>, drawn: XrQuaternionf| {
                 let [a, b] = [0, 1].map(|i| frame.views[i].pose.position);
                 let head = if late_guides.is_some() { head_q } else { drawn };
@@ -6085,6 +6096,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 crosshair::place(line, [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5], q_mul(head, q_from_z_roll(-roll)))
             };
             let line = if by_picture { aim_track.line(None) } else { crosshair::line() };
+            // Late Hands: along with the weapon, whichever picture is on show.
+            let line = line.map(|line| late_moves.as_ref().map_or(line, |m| line.with(m)));
             let (reticle_tx, reticle_ty, reticle_depth) = match crosshair_at(line, atw_render_q).filter(|_| flags & F_RETICLE != 0) {
                 Some(at) => at,
                 None => {
@@ -6456,6 +6469,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                         right = Some(&pair[1]);
                     }
                     if midpoint && c.flags & F_RETICLE != 0
+                        && late_moves.is_none()
                         && let Some((x, y, depth)) = crosshair_at(aim_track.line(Some(midpoint_t)), alternate_poses.map_or(atw_render_q, |p| p[0]))
                     {
                         (c.reticle_tx, c.reticle_ty, c.hand_l[1]) = (x, y, with_depth(c.hand_l[1], depth));
@@ -6660,8 +6674,17 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     let scale = world_scale();
                     let shift = late_warp::Shift::new(drawn, (head_q, raw_head_pos), spacing, scale);
                     shift.apply(&mut c, guides, drawn, (atw_render_q, late_track.drawn_from(None)), midpoint, spacing, scale);
+                    if let (Some(moves), Some(p)) = (&late_moves, drawn.1) {
+                        stereo.late_hands = hand_track.late(moves, &late_hands::Picture {
+                            head: (drawn.0, p), tilt: view_tilt::of(&c), scale, spacing, eyes: [c.asw_l, c.asw_r], view: [c.tw, c.th],
+                            between: midpoint.then_some(midpoint_t),
+                        });
+                    }
                     late_shift = Some(shift);
                 }
+                stereo.pair_drawn = if native_input.is_some() { pair_drawn } else { 0 };
+                // The hands and what they leave behind come from what was really drawn.
+                let real_eyes = real_eyes.or_else(|| color_r.as_ref().filter(|_| stereo.late_hands.is_some()).map(|r| [&color, r]));
                 let late_depth = late_guides.as_ref().map(|g| g.depth.each_ref().map(|d| d.as_ref()));
                 let hit = stereo.record(
                     &device,
@@ -7440,6 +7463,10 @@ pub struct GripSample {
 }
 static IK_LIVE: AtomicBool=AtomicBool::new(false);
 static IK_POSES: Mutex<Option<(std::time::Instant,[Option<GripSample>;2],XrQuaternionf)>>=Mutex::new(None);
+/// A controller in the room: its place and its turn.
+pub type RoomPose=([f32;3],[f32;4]);
+/// Those the poses above were made of.
+static IK_ROOM: Mutex<[Option<RoomPose>;2]>=Mutex::new([None;2]);
 
 fn wrist_tilt(side: usize) -> XrQuaternionf {
     let half_p = 0.5 * (wrist_pitch_deg() as f32).to_radians();
@@ -7471,18 +7498,31 @@ fn update_grips(cs:&VrControllerState,center:[f32;3],head:XrQuaternionf,live:boo
         Some(GripSample{offset:offset.map(|x| x*world_scale()),
             forward:q_rotate(q,[0.,0.,-1.]),up:q_rotate(q,[0.,1.,0.])})
     });
-    *IK_POSES.lock().unwrap_or_else(|e|e.into_inner())=active.then_some((std::time::Instant::now(),hands,level));
+    let room=cs.grips.map(|g|g.map(|g|{let (p,q)=(g.position,g.orientation); ([p.x,p.y,p.z],[q.x,q.y,q.z,q.w])}));
+    let mut poses=IK_POSES.lock().unwrap_or_else(|e|e.into_inner());
+    *IK_ROOM.lock().unwrap_or_else(|e|e.into_inner())=room;
+    *poses=active.then_some((std::time::Instant::now(),hands,level));
+    drop(poses);
     IK_LIVE.store(active,Ordering::Release);
 }
 
 /// The hands as the title's camera sees them. They may be newer than the head it was placed by: the
 /// turn in between is the head's, not theirs.
 pub fn grip_samples()->Option<[Option<GripSample>;2]>{
-    let (_,hands)=grip_sample_frame()?;
-    let level=IK_POSES.lock().unwrap_or_else(|e|e.into_inner()).as_ref().map(|(_,_,q)|*q)?;
-    let Some([x,y,z,w])=crosshair::camera_level() else {return Some(hands)};
+    grip_samples_and_room().map(|(hands,_)|hands)
+}
+/// Besides the controllers in the room that they were made of.
+pub fn grip_samples_and_room()->Option<([Option<GripSample>;2],[Option<RoomPose>;2])>{
+    let (hands,level,room)={
+        let poses=IK_POSES.lock().unwrap_or_else(|e|e.into_inner());
+        let (when,hands,level)=(*poses)?;
+        if when.elapsed()>=Duration::from_millis(100) || !hands.iter().any(Option::is_some) {return None;}
+        (hands,level,*IK_ROOM.lock().unwrap_or_else(|e|e.into_inner()))
+    };
+    let Some([x,y,z,w])=crosshair::camera_level() else {return Some((hands,room))};
     let turn=q_norm(q_mul(q_conj(XrQuaternionf{x,y,z,w}),level));
-    Some(hands.map(|hand|hand.map(|g|GripSample{offset:q_rotate(turn,g.offset),forward:q_rotate(turn,g.forward),up:q_rotate(turn,g.up)})))
+    let hands=hands.map(|hand|hand.map(|g|GripSample{offset:q_rotate(turn,g.offset),forward:q_rotate(turn,g.forward),up:q_rotate(turn,g.up)}));
+    Some((hands,room))
 }
 
 pub fn grip_sample_frame()->Option<(std::time::Instant,[Option<GripSample>;2])>{

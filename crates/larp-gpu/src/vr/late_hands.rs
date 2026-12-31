@@ -1,0 +1,667 @@
+//! Late Hands (`late_hands`): with Late Head Warp the hands and what they hold are shown where the
+//! controllers are now, not where they were when the picture was drawn.
+//!
+//! The arm code says for each camera which controller poses it drew the hands for and which boxes
+//! they, the weapon and the forearms fill. That travels with the picture. At every refresh the
+//! shader looks through the boxes, moved along with the controllers since, into the drawn depth,
+//! and where a hand has left it carries on what is around it. The forearm bends from the elbow,
+//! which stays where the picture shows it.
+use super::crosshair;
+use super::view_tilt;
+use super::{XrQuaternionf, q_conj, q_mul, q_norm, q_rotate, q_to_mat3, world_scale};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+type V = [f32; 3];
+type Q = XrQuaternionf;
+
+/// A box in the axes of the wrist (ahead, up, right; m): its middle, its axes and half its size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crate {
+    pub at: V,
+    pub axes: [V; 3],
+    pub half: V,
+}
+
+/// Whom a hand goes with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    /// Its own controller.
+    Free,
+    /// The other hand: it is on the weapon there.
+    WithOther,
+}
+
+/// What the arm code drew, in the axes of the title's camera (right, ahead, up; the title's metres).
+#[derive(Clone, Copy, Debug)]
+pub struct LateHand {
+    /// The controller it was read from, in the room.
+    pub grip: (V, [f32; 4]),
+    pub wrist: V,
+    /// Ahead, up and right of the wrist.
+    pub axes: [V; 3],
+    pub elbow: V,
+    pub hand: Crate,
+    pub thing: Option<Crate>,
+    pub goes: Goes,
+    /// It aims: the trembling of the hand is held back.
+    pub calm: bool,
+}
+
+/// A place and a turn: columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pose {
+    at: V,
+    m: [V; 3],
+}
+fn dot(a: V, b: V) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn add(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+fn sub(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn times(a: V, k: f32) -> V {
+    a.map(|x| x * k)
+}
+fn cross(a: V, b: V) -> V {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn length(a: V) -> f32 {
+    dot(a, a).sqrt()
+}
+impl Pose {
+    const STILL: Self = Self { at: [0.0; 3], m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] };
+    fn of(at: V, q: Q) -> Self {
+        let m = q_to_mat3(q);
+        Self { at, m: std::array::from_fn(|c| [m[c], m[3 + c], m[6 + c]]) }
+    }
+    fn way(&self, v: V) -> V {
+        std::array::from_fn(|i| self.m[0][i] * v[0] + self.m[1][i] * v[1] + self.m[2][i] * v[2])
+    }
+    fn put(&self, v: V) -> V {
+        add(self.at, self.way(v))
+    }
+    fn then(&self, first: &Self) -> Self {
+        Self { at: self.put(first.at), m: first.m.map(|c| self.way(c)) }
+    }
+    fn back(&self) -> Self {
+        let m: [V; 3] = std::array::from_fn(|c| std::array::from_fn(|r| self.m[r][c]));
+        let turned = Self { at: [0.0; 3], m };
+        Self { at: times(turned.way(self.at), -1.0), m }
+    }
+    fn turn(&self) -> Q {
+        // The largest of the four parts is worked out first.
+        let [x, y, z] = self.m;
+        let (a, b, c) = (x[0], y[1], z[2]);
+        let q = if a + b + c > 0.0 {
+            Q { w: 1.0 + a + b + c, x: y[2] - z[1], y: z[0] - x[2], z: x[1] - y[0] }
+        } else if a > b && a > c {
+            Q { x: 1.0 + a - b - c, w: y[2] - z[1], y: x[1] + y[0], z: z[0] + x[2] }
+        } else if b > c {
+            Q { y: 1.0 + b - a - c, w: z[0] - x[2], x: x[1] + y[0], z: y[2] + z[1] }
+        } else {
+            Q { z: 1.0 + c - a - b, w: x[1] - y[0], x: z[0] + x[2], y: y[2] + z[1] }
+        };
+        q_norm(q)
+    }
+    fn between(a: &Self, b: &Self, t: f32) -> Self {
+        let at = std::array::from_fn(|i| a.at[i] + (b.at[i] - a.at[i]) * t);
+        Self::of(at, super::q_nlerp(a.turn(), b.turn(), t))
+    }
+}
+
+/// The same in the room (real metres).
+#[derive(Clone, Copy, Debug)]
+struct Drawn {
+    grip: Pose,
+    wrist: Pose,
+    elbow: V,
+    /// Of the hand and of what it holds, in the wrist's axes.
+    boxes: [Option<Crate>; 2],
+    goes: Goes,
+    calm: bool,
+}
+/// Left and right. Travels with the pose tag of its camera.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Hands([Option<Drawn>; 2]);
+impl Hands {
+    pub(super) const NONE: Self = Self([None; 2]);
+}
+
+const FRESH: Duration = Duration::from_millis(100);
+static NOTED: Mutex<Option<(Instant, Hands)>> = Mutex::new(None);
+
+/// Called once per camera of the title, after its hands were worked out and before its tag is made.
+pub fn note_late_hands(hands: [Option<LateHand>; 2]) {
+    let scale = world_scale().max(0.1);
+    let known = hands.map(|h| {
+        let h = h?;
+        let room = |v: V| crosshair::in_room(v);
+        let place = |v: V| crosshair::camera_place().zip(room(times(v, 1.0 / scale))).map(|(at, v)| add(at, v));
+        let (at, [x, y, z, w]) = h.grip;
+        let m = [room(h.axes[0])?, room(h.axes[1])?, room(h.axes[2])?];
+        let small = |b: Crate| Crate { at: times(b.at, 1.0 / scale), half: times(b.half, 1.0 / scale), ..b };
+        let drawn = Drawn {
+            grip: Pose::of(at, Q { x, y, z, w }),
+            wrist: Pose { at: place(h.wrist)?, m },
+            elbow: place(h.elbow)?,
+            boxes: [Some(small(h.hand)), h.thing.map(small)],
+            goes: h.goes,
+            calm: h.calm,
+        };
+        let sane = m.iter().all(|v| (length(*v) - 1.0).abs() < 0.02) && length(sub(drawn.wrist.at, drawn.grip.at)) < 0.4;
+        sane.then_some(drawn)
+    });
+    *NOTED.lock().unwrap_or_else(|e| e.into_inner()) = known.iter().any(Option::is_some).then(|| (Instant::now(), Hands(known)));
+}
+pub(super) fn noted() -> Hands {
+    NOTED.lock().unwrap_or_else(|e| e.into_inner()).filter(|(at, _)| at.elapsed() < FRESH).map_or(Hands::NONE, |(_, h)| h)
+}
+
+/// The hands of the pair of pictures that is shown and of the one before it.
+#[derive(Default)]
+pub(super) struct Track {
+    now: Option<(u64, Hands)>,
+    before: Hands,
+}
+impl Track {
+    pub(super) fn pair(&mut self, serial: u64, hands: Hands) {
+        if self.now.is_some_and(|(s, _)| s == serial) {
+            return;
+        }
+        self.before = self.now.filter(|(s, _)| s.checked_add(1) == Some(serial)).map_or(Hands::NONE, |(_, h)| h);
+        self.now = Some((serial, hands));
+    }
+}
+
+/// A hand cannot get further than this in one pipeline delay (m, radians). Past it the picture
+/// stays behind, but does not tear.
+const FAR: f32 = 0.45;
+const TURNS: f32 = 1.2;
+/// So much of a movement of the hand that aims is left out: it trembles by about that.
+const TREMBLE: (f32, f32) = (0.0015, 0.007);
+/// The forearm's half width, and how far the boxes reach past what they hold (m).
+const ARM: f32 = 0.085;
+/// Less than this nobody sees (m, radians).
+const NOTHING: (f32, f32) = (0.0004, 0.0008);
+
+/// Leaves the first `dead` out, softly.
+fn past(x: f32, dead: f32) -> f32 {
+    x.hypot(dead) - dead
+}
+
+/// How the controller moved since the picture was drawn, in the room.
+fn moved(h: &Drawn, now: &Pose) -> Pose {
+    let way = sub(now.at, h.grip.at);
+    let turn = q_norm(q_mul(now.turn(), q_conj(h.grip.turn())));
+    let turn = if turn.w < 0.0 { Q { x: -turn.x, y: -turn.y, z: -turn.z, w: -turn.w } } else { turn };
+    let axis = [turn.x, turn.y, turn.z];
+    let (s, l) = (length(axis), length(way));
+    let angle = 2.0 * s.atan2(turn.w);
+    let (dead, dead_turn) = if h.calm { TREMBLE } else { (0.0, 0.0) };
+    let far = past(l, dead).min(FAR);
+    let by = past(angle, dead_turn).min(TURNS);
+    let way = if l > 1e-6 { times(way, far / l) } else { [0.0; 3] };
+    let q = if s > 1e-6 {
+        let (sin, cos) = (by * 0.5).sin_cos();
+        let v = times(axis, sin / s);
+        Q { x: v[0], y: v[1], z: v[2], w: cos }
+    } else {
+        Q { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    };
+    // About the controller.
+    let r = Pose::of([0.0; 3], q);
+    Pose { at: sub(add(h.grip.at, way), r.way(h.grip.at)), m: r.m }
+}
+
+/// Both hands' movement. One that is on the weapon in the other goes with that, and one close to it
+/// more and more: it works the slide or the magazine there.
+fn movements(hands: &Hands, now: [Option<Pose>; 2]) -> [Option<Pose>; 2] {
+    let own: [Option<Pose>; 2] = std::array::from_fn(|k| hands.0[k].zip(now[k]).map(|(h, now)| moved(&h, &now)));
+    let mut out = own;
+    for k in 0..2 {
+        let (Some(h), Some(mine)) = (hands.0[k], own[k]) else {
+            // Nothing of its own, but on the other's weapon.
+            if hands.0[k].is_some_and(|h| h.goes == Goes::WithOther) {
+                out[k] = own[1 - k];
+            }
+            continue;
+        };
+        let Some((other, theirs)) = hands.0[1 - k].zip(own[1 - k]) else { continue };
+        let with = match h.goes {
+            Goes::WithOther => 1.0,
+            Goes::Free if other.goes == Goes::Free && !h.calm => other.boxes[1].map_or(0.0, |b| {
+                let palm = h.wrist.put([0.08, 0.0, 0.0]);
+                1.0 - (outside(&b, other.wrist.back().put(palm)) / 0.10).clamp(0.0, 1.0)
+            }),
+            Goes::Free => 0.0,
+        };
+        if with > 0.0 {
+            // About its own wrist, or the parts of the two turns would add up.
+            let (a, b) = (mine.then(&h.wrist), theirs.then(&h.wrist));
+            out[k] = Some(Pose::between(&a, &b, with).then(&h.wrist.back()));
+        }
+    }
+    out
+}
+/// How far a place in the same axes is outside a box.
+fn outside(b: &Crate, at: V) -> f32 {
+    let d = sub(at, b.at);
+    length(std::array::from_fn(|i| (dot(d, b.axes[i]).abs() - b.half[i]).max(0.0)))
+}
+
+/// Room for the shader's numbers.
+pub(super) const WORDS: usize = 2 * HAND;
+/// Four words a row, as laid out in `vrstereo.hlsl`.
+const HAND: usize = 4 * 58;
+const ELBOW_ROW: usize = 9;
+const BEND_ROWS: usize = 10;
+const CUBE_ROWS: usize = 14;
+const EDGE_ROWS: usize = 50;
+const SHIFT_ROWS: usize = 56;
+
+/// The room as the shader has it: from the head that drew the picture, in its camera's axes.
+struct Seen {
+    turn: Pose,
+    from: V,
+    scale: f32,
+}
+impl Seen {
+    fn new((q, p): (Q, V), tilt: f32, scale: f32) -> Self {
+        let back = q_conj(q_norm(q));
+        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| view_tilt::to_camera(q_rotate(back, v), tilt));
+        Self { turn: Pose { at: [0.0; 3], m: axes }, from: p, scale }
+    }
+    fn place(&self, v: V) -> V {
+        times(self.turn.way(sub(v, self.from)), self.scale)
+    }
+    /// A movement in the room.
+    fn moves(&self, m: &Pose) -> Pose {
+        let at = self.place(m.put(self.from));
+        let turned = self.turn.then(&Pose { at: [0.0; 3], m: m.m }).then(&self.turn.back());
+        Pose { at, m: turned.m }
+    }
+}
+
+/// Rows of the map that takes a box, `b` in the axes of `on`, to the cube from -1 to 1.
+fn cube(b: &Crate, on: &Pose, seen: &Seen) -> [[f32; 4]; 3] {
+    let middle = seen.place(on.put(b.at));
+    std::array::from_fn(|i| {
+        let way = seen.turn.way(on.way(b.axes[i]));
+        let k = 1.0 / (b.half[i] * seen.scale).max(1e-4);
+        let r = times(way, k);
+        [r[0], r[1], r[2], -dot(r, middle)]
+    })
+}
+/// Its corners.
+fn corners(b: &Crate, on: &Pose, seen: &Seen) -> [V; 8] {
+    std::array::from_fn(|n| {
+        let at = (0..3).fold(b.at, |p, i| add(p, times(b.axes[i], b.half[i] * if n >> i & 1 == 0 { -1.0 } else { 1.0 })));
+        seen.place(on.put(at))
+    })
+}
+/// The forearm: a box from so far behind the elbow to just past the wrist, in the room.
+fn forearm(elbow: V, wrist: V, behind: f32) -> Option<Crate> {
+    let way = sub(wrist, elbow);
+    let long = length(way);
+    if !(0.05..0.6).contains(&long) {
+        return None;
+    }
+    let ahead = times(way, 1.0 / long);
+    let side = cross(ahead, if ahead[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] });
+    let side = times(side, 1.0 / length(side));
+    let half = 0.5 * (long + behind + 0.02);
+    Some(Crate { at: add(elbow, times(ahead, half - behind)), axes: [ahead, side, cross(ahead, side)], half: [half, ARM, ARM] })
+}
+fn rows(m: &Pose) -> [[f32; 4]; 3] {
+    std::array::from_fn(|r| [m.m[0][r], m.m[1][r], m.m[2][r], m.at[r]])
+}
+
+/// How each hand moved since the pair of pictures was drawn, in the room.
+pub(super) struct Moves {
+    hands: [Option<Pose>; 2],
+    /// The one that aims.
+    aims: Option<Pose>,
+}
+impl Moves {
+    /// A shot's line that goes with the weapon: its start and its way, in the room.
+    pub(super) fn aim(&self, (from, way): (V, V)) -> (V, V) {
+        self.aims.map_or((from, way), |m| (m.put(from), m.way(way)))
+    }
+}
+
+/// What the shader needs for one refresh.
+pub(super) struct Late {
+    pub words: Vec<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Picture {
+    /// The head that drew it.
+    pub head: (Q, V),
+    pub tilt: f32,
+    pub scale: f32,
+    /// Between the eyes (the title's metres).
+    pub spacing: f32,
+    /// Where each eye is now, seen from where it was (`late_warp::Shift`).
+    pub eyes: [V; 2],
+    /// The tangents to its edges, to the side and up.
+    pub view: [f32; 2],
+    /// An in-between picture: how far it is from the pair before to this one.
+    pub between: Option<f32>,
+}
+
+impl Track {
+    /// `grips`: the controllers now, in the room.
+    pub(super) fn moves(&self, grips: [Option<(V, Q)>; 2]) -> Option<Moves> {
+        let (_, hands) = self.now?;
+        let moves = movements(&hands, grips.map(|g| g.map(|(at, q)| Pose::of(at, q))));
+        let aims = hands.0[1].filter(|h| h.calm).and(moves[1]);
+        moves.iter().any(Option::is_some).then_some(Moves { hands: moves, aims })
+    }
+    pub(super) fn late(&self, moves: &Moves, shown: &Picture) -> Option<Late> {
+        let (_, hands) = self.now?;
+        let moves = moves.hands;
+        let seen = Seen::new(shown.head, shown.tilt, shown.scale);
+        let mut words = vec![0u32; WORDS];
+        let mut any = false;
+        for k in 0..2 {
+            let (Some(h), Some(d)) = (hands.0[k], moves[k]) else { continue };
+            // An in-between picture is made up of two, and has it halfway as well.
+            let old = shown.between.zip(self.before.0[k]).filter(|(_, b)| length(sub(b.wrist.at, h.wrist.at)) < FAR);
+            let drawn = old.map_or([h.wrist; 3], |(t, b)| [h.wrist, Pose::between(&b.wrist, &h.wrist, t), b.wrist]);
+            let now = d.then(&h.wrist);
+            // Seen from the wrist.
+            let rest = |p: &Pose| {
+                let p = h.wrist.back().then(p);
+                let q = p.turn();
+                length(p.at) < NOTHING.0 && 2.0 * length([q.x, q.y, q.z]) < NOTHING.1
+            };
+            if rest(&now) && rest(&drawn[2]) {
+                continue;
+            }
+            any = true;
+            let word = &mut words[k * HAND..(k + 1) * HAND];
+            let mut put = |row: usize, v: &[f32]| v.iter().enumerate().for_each(|(i, x)| word[4 * row + i] = x.to_bits());
+            let from = |p: &Pose| h.wrist.then(&p.back());
+            for (n, m) in [d.back(), from(&drawn[1]), from(&drawn[2])].iter().enumerate() {
+                put(3 * n, rows(&seen.moves(m)).as_flattened());
+            }
+            let elbow = seen.place(h.elbow);
+            put(ELBOW_ROW, &elbow);
+            // The rest of the arm is as the picture has it: halfway in one between two.
+            let past = old.map_or(h.elbow, |(_, b)| b.elbow);
+            let shown_elbow = old.map_or(h.elbow, |(t, b)| add(times(b.elbow, 1.0 - t), times(h.elbow, t)));
+            let places = [(now, shown_elbow), (drawn[0], h.elbow), (drawn[1], shown_elbow), (drawn[2], past)];
+            for (n, (p, elbow)) in places.iter().enumerate() {
+                let way = sub(seen.place(p.at), seen.place(*elbow));
+                put(BEND_ROWS + n, &times(way, 1.0 / dot(way, way).max(1e-4)));
+            }
+            put(SHIFT_ROWS, &sub(elbow, seen.place(shown_elbow)));
+            put(SHIFT_ROWS + 1, &sub(elbow, seen.place(past)));
+            let seats = [-0.5, 0.5].map(|s| [s * shown.spacing, 0.0, 0.0]);
+            let mut fill = |n: usize, boxes: [Option<(Crate, Pose)>; 4]| {
+                let [Some(a), Some(b), Some(c), Some(d)] = boxes else { return 0u32 };
+                let all = [a, b, c, d];
+                for (i, (b, on)) in all.iter().enumerate() {
+                    put(CUBE_ROWS + 12 * n + 3 * i, cube(b, on, &seen).as_flattened());
+                }
+                let all = all.map(|(b, on)| corners(&b, &on, &seen));
+                for (e, seat) in seats.into_iter().enumerate() {
+                    put(EDGE_ROWS + 2 * n + e, &around(&all, [add(seat, shown.eyes[e]), seat]));
+                }
+                1 << n
+            };
+            // Where the forearm was ends square to where it pointed. What of that is past the end
+            // of where it points now would be missing, so now it reaches further past the elbow,
+            // which stays where it is.
+            let arms: [_; 4] = std::array::from_fn(|n| {
+                let (p, elbow) = places[n];
+                forearm(elbow, p.at, if n == 0 { 0.08 } else { 0.02 }).map(|b| (b, Pose::STILL))
+            });
+            let mut boxes = fill(0, arms);
+            for n in 0..2 {
+                boxes |= fill(1 + n, places.map(|(p, _)| h.boxes[n].map(|b| (b, p))));
+            }
+            let cut = |from: V, to: V| {
+                let [left, right] = seats.map(|seat| cut_off(sub(from, seat), sub(to, seat), shown.view));
+                left + 8.0 * right
+            };
+            let wrist = seen.place(h.wrist.at);
+            // A long weapon's ends, the stock first.
+            let long = h.boxes[1].filter(|b| b.half[0] > 0.15).map_or(0.0, |b| {
+                let end = |by: f32| cut(seen.place(h.wrist.put(add(b.at, times(b.axes[0], by * b.half[0])))), wrist);
+                let stock = end(-1.0);
+                if stock > 0.0 { stock } else { end(1.0) }
+            });
+            let arm = cut(elbow, wrist);
+            // In the rows' last words.
+            let places = if old.is_some() { 3.0 } else { 1.0 };
+            for (row, x) in [(ELBOW_ROW, arm), (BEND_ROWS, long), (BEND_ROWS + 1, boxes as f32), (BEND_ROWS + 2, places)] {
+                word[4 * row + 3] = x.to_bits();
+            }
+        }
+        any.then_some(Late { words })
+    }
+}
+/// The edge of the picture that cuts the forearm off on its way to the elbow: 1 the bottom, 2 the
+/// top, 3 the left, 4 the right, 0 none.
+fn cut_off(elbow: V, wrist: V, view: [f32; 2]) -> f32 {
+    /// About as thick as it is.
+    const THICK: f32 = 0.06;
+    const STEPS: usize = 40;
+    let past = |s: f32| {
+        let v = add(elbow, times(sub(wrist, elbow), s));
+        let over = [-v[1] + view[1] * v[2], v[1] + view[1] * v[2], -v[0] + view[0] * v[2], v[0] + view[0] * v[2]];
+        let (edge, by) = over.into_iter().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, -1.0));
+        (by > -THICK).then_some(1.0 + edge as f32)
+    };
+    // If the wrist is past it as well, there is nothing to carry on.
+    (0..=STEPS).rev().find_map(|n| past(n as f32 / STEPS as f32).map(|e| (n, e))).filter(|(n, _)| *n < 34).map_or(0.0, |(_, e)| e)
+}
+/// The least and the greatest tangents to the right and down that the boxes, by their corners, are
+/// seen under from any of the eyes.
+fn around(boxes: &[[V; 8]], eyes: [V; 2]) -> [f32; 4] {
+    /// Nothing nearer is looked at.
+    const NEAR: f32 = -0.06;
+    let mut out = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let mut take = |v: V| {
+        for (i, t) in [v[0] / -v[2], -v[1] / -v[2]].into_iter().enumerate() {
+            out[i] = out[i].min(t - 0.02);
+            out[2 + i] = out[2 + i].max(t + 0.02);
+        }
+    };
+    for (eye, corners) in eyes.iter().flat_map(|e| boxes.iter().map(move |b| (e, b))) {
+        let at = corners.map(|p| sub(p, *eye));
+        for (n, a) in at.iter().enumerate() {
+            if a[2] <= NEAR {
+                take(*a);
+            }
+            // Cut off where an edge comes too near.
+            for b in (0..3).filter(|i| n >> i & 1 == 0).map(|i| at[n | 1 << i]) {
+                if (a[2] <= NEAR) != (b[2] <= NEAR) {
+                    take(add(*a, times(sub(b, *a), (NEAR - a[2]) / (b[2] - a[2]))));
+                }
+            }
+        }
+    }
+    out
+}
+
+impl Late {
+    /// Changes with what is shown.
+    pub(super) fn sum(&self) -> u64 {
+        self.words.iter().fold(0xcbf2_9ce4_8422_2325, |h, w| (h ^ u64::from(*w)).wrapping_mul(0x100_0000_01b3))
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    const AXES: [V; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    const HAND: Crate = Crate { at: [0.09, 0.0, 0.0], axes: AXES, half: [0.09, 0.045, 0.02] };
+    const PISTOL: Crate = Crate { at: [0.17, 0.07, 0.0], axes: AXES, half: [0.10, 0.025, 0.014] };
+    /// Its stock reaches back to beside the eye.
+    const RIFLE: Crate = Crate { at: [0.12, 0.06, 0.0], axes: AXES, half: [0.42, 0.05, 0.02] };
+    const ELBOW: V = [0.24, -0.38, -0.10];
+    const NARROW: f32 = 0.055;
+
+    /// A right hand with a pistol or a rifle, for the pictures.
+    #[derive(Clone, Copy)]
+    pub(in super::super) struct Wrist(Pose, bool);
+    #[derive(Clone, Copy)]
+    pub(in super::super) struct Map(Pose);
+    impl Map {
+        pub(in super::super) fn back(&self, v: V) -> V {
+            self.0.back().put(v)
+        }
+        pub(in super::super) fn turned_back(&self, v: V) -> V {
+            self.0.back().way(v)
+        }
+    }
+    impl Wrist {
+        /// The wrist's place and its yaw, pitch and roll (degrees).
+        pub(in super::super) fn new(at: V, turn: V) -> Self {
+            let q = |d: f32, axis: V| {
+                let (s, w) = (d.to_radians() * 0.5).sin_cos();
+                Q { x: axis[0] * s, y: axis[1] * s, z: axis[2] * s, w }
+            };
+            let q = q_mul(q_mul(q(turn[0], AXES[1]), q(turn[1], AXES[0])), q(turn[2], AXES[2]));
+            // Ahead, up, right.
+            let m = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]].map(|v| q_rotate(q, v));
+            Self(Pose { at, m }, false)
+        }
+        pub(in super::super) fn rifle(self, yes: bool) -> Self {
+            Self(self.0, yes)
+        }
+        fn thing(&self) -> Crate {
+            if self.1 { RIFLE } else { PISTOL }
+        }
+        pub(in super::super) fn between(a: &Self, b: &Self, t: f32) -> Self {
+            Self(Pose::between(&a.0, &b.0, t), a.1)
+        }
+        /// The controller sits a little ahead of the wrist.
+        pub(in super::super) fn grip(&self) -> (V, Q) {
+            (self.0.put([0.07, 0.01, 0.0]), self.0.turn())
+        }
+        fn elbow(&self) -> V {
+            [ELBOW[0].copysign(self.0.at[0]), ELBOW[1], ELBOW[2]]
+        }
+        pub(in super::super) fn with(&self, left: &Self) -> Hands {
+            Hands([left.hands().0[1], self.hands().0[1]])
+        }
+        pub(in super::super) fn hands(&self) -> Hands {
+            let (at, q) = self.grip();
+            let wider = |b: Crate| Crate { half: b.half.map(|x| x + 0.02), ..b };
+            // A magazine's length down.
+            let tall = |b: Crate| if self.1 { Crate { at: add(b.at, [0.0, -0.08, 0.0]), half: [b.half[0], b.half[1] + 0.08, b.half[2] + 0.03], ..b } } else { b };
+            Hands([None, Some(Drawn {
+                grip: Pose::of(at, q), wrist: self.0, elbow: self.elbow(),
+                boxes: [Some(wider(HAND)), Some(wider(tall(self.thing())))], goes: Goes::Free, calm: false,
+            })])
+        }
+        /// The forearm, the hand and the pistol: from their own axes into the room, and half their size.
+        pub(in super::super) fn boxes(&self) -> [(Map, V); 3] {
+            let arm = forearm(self.elbow(), self.0.at, 0.02).unwrap();
+            let on = |b: Crate, p: &Pose| (Map(Pose { at: p.put(b.at), m: b.axes.map(|v| p.way(v)) }), b.half);
+            [on(Crate { half: [arm.half[0], NARROW, NARROW], ..arm }, &Pose::STILL), on(HAND, &self.0), on(self.thing(), &self.0)]
+        }
+    }
+    fn close(a: V, b: V, by: f32) {
+        assert!(length(sub(a, b)) < by, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_pose_and_its_way_back_cancel_out() {
+        let w = Wrist::new([0.3, 1.2, -0.4], [40.0, -25.0, 70.0]).0;
+        close(w.back().put(w.put([0.1, 0.2, 0.3])), [0.1, 0.2, 0.3], 1e-5);
+        close(w.then(&w.back()).put([1.0, 2.0, 3.0]), [1.0, 2.0, 3.0], 1e-4);
+        let q = Pose::of(w.at, w.turn());
+        close(q.put([0.1, 0.2, 0.3]), w.put([0.1, 0.2, 0.3]), 1e-5);
+    }
+
+    #[test]
+    fn a_forearm_is_cut_off_at_the_edge_of_the_picture() {
+        let at = |elbow| cut_off(elbow, [0.1, -0.1, -0.4], [1.4, 1.3]);
+        assert_eq!(at([0.12, -0.12, -0.2]), 0.0);
+        assert_eq!(at([0.12, -0.35, -0.2]), 1.0);
+        assert_eq!(at([0.4, -0.12, -0.2]), 4.0);
+        // Behind the eye.
+        assert_eq!(at([0.2, -0.3, 0.1]), 1.0);
+        // The wrist is hardly in it either.
+        assert_eq!(cut_off([0.1, -0.7, -0.2], [0.1, -0.5, -0.4], [1.4, 1.3]), 0.0);
+    }
+
+    #[test]
+    fn a_box_beside_the_eye_does_not_fill_the_view() {
+        let seen = Seen::new((Q { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, [0.0; 3]), 0.0, 1.0);
+        let on = |at, half| around(&[corners(&Crate { at, axes: AXES, half }, &Pose::STILL, &seen)], [[0.0; 3]; 2]);
+        let ahead = on([0.0, 0.0, -1.0], [0.1; 3]);
+        assert!(ahead.iter().zip([-0.131, -0.131, 0.131, 0.131]).all(|(a, b)| (a - b).abs() < 0.001), "{ahead:?}");
+        // Low on the right, from half a metre ahead to behind the eye.
+        let low = on([0.2, -0.3, -0.2], [0.05, 0.05, 0.3]);
+        assert!(low[0] > 0.25 && low[1] > 0.45 && low[2] > 4.0 && low[3] > 5.0, "{low:?}");
+        // All behind.
+        let none = on([0.0, 0.0, 0.5], [0.1; 3]);
+        assert!(none[0] > none[2]);
+    }
+
+    #[test]
+    fn a_hand_goes_with_its_controller() {
+        let (was, now) = (Wrist::new([0.1, 1.2, -0.4], [0.0; 3]), Wrist::new([0.2, 1.3, -0.5], [30.0, 10.0, 0.0]));
+        let mut track = Track::default();
+        track.pair(4, was.hands());
+        assert!(track.moves([None, None]).is_none());
+        let m = track.moves([None, Some(now.grip())]).unwrap().hands[1].unwrap();
+        close(m.put(was.0.put([0.2, 0.05, 0.0])), now.0.put([0.2, 0.05, 0.0]), 1e-4);
+        // A jump of the tracking does not take it out of sight, and does not turn it away.
+        let far = Wrist::new([2.0, 1.2, -0.4], [0.0; 3]);
+        let m = track.moves([None, Some(far.grip())]).unwrap().hands[1].unwrap();
+        close(m.put(was.0.at), add(was.0.at, [FAR, 0.0, 0.0]), 1e-3);
+    }
+
+    #[test]
+    fn the_hand_that_aims_does_not_tremble_and_takes_the_shot_along() {
+        let was = Wrist::new([0.1, 1.2, -0.4], [0.0; 3]);
+        let mut hands = was.hands();
+        hands.0[1].as_mut().unwrap().calm = true;
+        let mut track = Track::default();
+        track.pair(1, hands);
+        let after = |deg: f32| {
+            let moves = track.moves([None, Some(Wrist::new([0.1, 1.2, -0.4], [deg, 0.0, 0.0]).grip())]).unwrap();
+            let (_, way) = moves.aim(([0.1, 1.3, -0.6], [0.0, 0.0, -1.0]));
+            (-way[0]).atan2(-way[2]).to_degrees()
+        };
+        assert!(after(0.15) < 0.04 && after(20.0) > 19.5, "{} {}", after(0.15), after(20.0));
+    }
+
+    #[test]
+    fn the_left_hand_on_the_weapon_goes_with_the_right() {
+        let (right, now) = (Wrist::new([0.1, 1.2, -0.4], [0.0; 3]), Wrist::new([0.1, 1.3, -0.4], [15.0, 0.0, 0.0]));
+        let mut hands = right.hands();
+        let left = Wrist::new([0.08, 1.2, -0.7], [0.0; 3]);
+        let mut drawn = left.hands().0[1].unwrap();
+        (drawn.goes, drawn.boxes[1]) = (Goes::WithOther, None);
+        hands.0[0] = Some(drawn);
+        let mut track = Track::default();
+        track.pair(1, hands);
+        // Whether its own controller is seen or not.
+        for own in [None, Some(left.grip())] {
+            let moves = track.moves([own, Some(now.grip())]).unwrap();
+            let [Some(l), Some(r)] = moves.hands else { panic!() };
+            close(l.put(left.0.at), r.put(left.0.at), 1e-3);
+        }
+        // Free and well away from the weapon it goes its own way.
+        let away = Wrist::new([-0.4, 1.1, -0.3], [0.0; 3]);
+        let mut free = away.hands().0[1].unwrap();
+        free.boxes[1] = None;
+        hands.0[0] = Some(free);
+        track.pair(2, hands);
+        let moves = track.moves([Some(away.grip()), Some(now.grip())]).unwrap();
+        close(moves.hands[0].unwrap().put(away.0.at), away.0.at, 1e-4);
+    }
+}

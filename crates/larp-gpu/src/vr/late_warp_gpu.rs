@@ -2,6 +2,7 @@
 //! to another has to look like the scene drawn from the other.
 use super::*;
 use crate::host::transition;
+use crate::vr::late_hands;
 
 use stereo::{StereoConstants, StereoResources};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
@@ -224,6 +225,10 @@ fn pack(c: [f32; 3]) -> u32 {
 }
 /// `view`: left, right, up, down tangents. Calls back with the pixel's color, view depth and id.
 fn draw(h: &Head, e: usize, size: [u32; 2], view: [f32; 4]) -> Vec<(u32, f32, u8)> {
+    draw_of(h, e, size, view, scene)
+}
+fn draw_of(h: &Head, e: usize, size: [u32; 2], view: [f32; 4], scene: impl Fn([f32; 3], [f32; 3]) -> (f32, [f32; 3], u8) + Sync) -> Vec<(u32, f32, u8)> {
+    let scene = &scene;
     let o = h.eye(e);
     let mut out = vec![(0, 0.0, 0); (size[0] * size[1]) as usize];
     let rows = size[1].div_ceil(8);
@@ -469,11 +474,25 @@ fn bench_late_warp() {
     let color = gpu.texture(src, DXGI_FORMAT_R8G8B8A8_UNORM, read);
     let full = [T[0], T[0], T[1], T[1]];
     let h = head(0.0, 0.0, [0.0; 3]);
+    use late_hands::tests::Wrist;
+    let was = Wrist::new([0.12, -0.16, -0.38], [8.0, 6.0, 0.0]);
+    let left = Wrist::new([-0.15, -0.20, -0.36], [-8.0, 6.0, 0.0]);
+    let [pistol, rifle] = [false, true].map(|rifle| {
+    let was = was.rifle(rifle);
     let depth = [0, 1].map(|e| {
-        let px: Vec<u32> = draw(&h, e, render, full).iter().map(|p| (NEAR / p.1).to_bits()).collect();
+        let both = |o, d| {
+            let (a, b) = (armed(o, d, &was), armed(o, d, &left));
+            if a.0 < b.0 { a } else { b }
+        };
+        let px: Vec<u32> = draw_of(&h, e, render, full, both).iter().map(|p| (NEAR / p.1).to_bits()).collect();
         gpu.upload(render, DXGI_FORMAT_R32_FLOAT, &px)
     });
     let guides = Guides { depth, render, near: NEAR, far: 10_000.0, inverted: true };
+    let mut track = late_hands::Track::default();
+    track.pair(1, Wrist::new([0.09, -0.16, -0.38], [8.0, 6.0, 0.0]).rifle(rifle).with(&Wrist::new([-0.18, -0.20, -0.36], [-8.0, 6.0, 0.0])));
+    track.pair(2, was.with(&left));
+    (guides, track)
+    });
     let mut heap = None;
     unsafe {
         gpu.device.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 }, &mut heap).unwrap();
@@ -487,15 +506,25 @@ fn bench_late_warp() {
     let mut base = constants();
     [base.src_w, base.src_h, base.eye_w, base.eye_h] = [src[0], src[1], eye[0], eye[1]];
     base.sharp = 0.4;
-    for (name, step) in [("off", None), ("still", Some(0.0)), ("3 mm", Some(0.003)), ("1 cm", Some(0.01)), ("3 cm", Some(0.03)), ("10 cm", Some(0.10f32)), ("3 cm, generated", Some(-0.03))] {
-        let between = name.ends_with("generated");
+    for (name, step) in [("off", None), ("still", Some(0.0)), ("3 mm", Some(0.003)), ("1 cm", Some(0.01)), ("3 cm", Some(0.03)), ("10 cm", Some(0.10f32)), ("3 cm, generated", Some(-0.03)), ("1 cm, hand 1 cm", Some(0.01)), ("1 cm, hand 7 cm", Some(0.01)), ("generated, hand 7 cm", Some(-0.01)), ("1 cm, rifle, hand 7 cm", Some(0.01))] {
+        let between = name.contains("generated");
+        let (guides, track) = if name.contains("rifle") { &rifle } else { &pistol };
         let mut c = base;
         [c.rw, c.rh] = render;
         if let Some(m) = step {
-            Shift::new((h.q, Some(h.p)), (h.q, [m, 0.0, 0.0]), IPD, 1.0).apply(&mut c, &guides, (h.q, Some(h.p)), (h.q, Some(h.p)), between, IPD, 1.0);
+            Shift::new((h.q, Some(h.p)), (h.q, [m, 0.0, 0.0]), IPD, 1.0).apply(&mut c, guides, (h.q, Some(h.p)), (h.q, Some(h.p)), between, IPD, 1.0);
         }
+        let moved = name.split_once("hand ").and_then(|(_, by)| {
+            let by = if by == "1 cm" { 0.01 } else { 0.07 };
+            let now = [Wrist::new([-0.15 + by, -0.20, -0.36], [-8.0, 6.0, 0.0]), Wrist::new([0.12 + by, -0.16, -0.38], [8.0, 6.0, 0.0])];
+            let moves = track.moves(now.map(|w| Some(w.grip()))).unwrap();
+            track.late(&moves, &late_hands::Picture {
+                head: (h.q, h.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T, between: between.then_some(0.5),
+            })
+        });
         let mut ms = Vec::new();
         for _ in 0..60 {
+            warp.late_hands = moved.as_ref().map(|m| late_hands::Late { words: m.words.clone() });
             gpu.run(|list| unsafe {
                 list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
                 warp.record(&gpu.device, list, &color, Some(&color), Some(&guides.depth[0]), None, Some(&guides.depth[1]), None, None,
@@ -512,6 +541,114 @@ fn bench_late_warp() {
             }
         }
         ms.sort_by(f64::total_cmp);
-        println!("BENCH both eyes, {name:<15}: {:.3} ms", ms[30]);
+        println!("BENCH both eyes, {name:<20}: {:.3} ms", ms[30]);
+    }
+}
+
+/// A hand with a pistol and its forearm at `on`, in front of the room: boxes, so that their sides
+/// show whether they turned.
+fn armed(o: [f32; 3], dir: [f32; 3], on: &late_hands::tests::Wrist) -> (f32, [f32; 3], u8) {
+    let mut best = scene(o, dir);
+    for (n, (map, half)) in on.boxes().into_iter().enumerate() {
+        // Into the box's own axes.
+        let (at, way) = (map.back(o), map.turned_back(dir));
+        let (mut near, mut far, mut side) = (0.02f32, best.0, 0usize);
+        for i in 0..3 {
+            let w = if way[i].abs() < 1e-7 { 1e-7 } else { way[i] };
+            let (a, b) = ((-half[i] - at[i]) / w, (half[i] - at[i]) / w);
+            if a.min(b) > near { (near, side) = (a.min(b), i); }
+            far = far.min(a.max(b));
+        }
+        if near < far && near > 0.02 {
+            let p: [f32; 3] = std::array::from_fn(|i| at[i] + way[i] * near);
+            let wave = 0.12 * ((p[0] * 90.0).sin() + (p[1] * 90.0).sin() + (p[2] * 90.0).cos());
+            let base = [[0.8, 0.55, 0.4], [0.85, 0.6, 0.45], [0.25, 0.3, 0.4]][n];
+            best = (near, base.map(|v: f32| (v + 0.08 * side as f32 + wave * 0.5).clamp(0.02, 0.98)), 9);
+        }
+    }
+    best
+}
+
+/// Late Hands against the picture it stands in for: hands drawn at one place and shown at another.
+#[test]
+#[ignore = "requires D3D12"]
+fn the_hand_is_shown_where_the_controller_is_now() {
+    use late_hands::tests::Wrist;
+    let gpu = Gpu::new();
+    let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let from = head(4.0, -3.0, [0.0; 3]);
+    for (rifle, tilt) in [(false, 0.0f32), (false, 5.5), (true, 0.0)] {
+        let thing = if rifle { "rifle-" } else { "" };
+        let [was, before] = if rifle {
+            // All of the stock is in the picture, close by.
+            [Wrist::new([0.05, -0.14, -0.44], [4.0, 2.0, 0.0]), Wrist::new([0.01, -0.15, -0.44], [8.0, 0.0, 0.0])]
+        } else {
+            [Wrist::new([0.12, -0.16, -0.38], [8.0, 6.0, 0.0]), Wrist::new([0.08, -0.17, -0.38], [12.0, 3.0, 0.0])]
+        }.map(|w| w.rifle(rifle));
+        let camera = from.down(tilt);
+        let full = [T[0], T[0], T[1], T[1]];
+        let shot = |on: &Wrist| {
+            let color = [0, 1].map(|e| {
+                let px: Vec<u32> = draw_of(&camera, e, SRC, full, |o, d| armed(o, d, on)).iter().map(|p| p.0).collect();
+                gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &px)
+            });
+            let depth = [0, 1].map(|e| {
+                let px: Vec<u32> = draw_of(&camera, e, RENDER, full, |o, d| armed(o, d, on)).iter().map(|p| (NEAR / p.1).to_bits()).collect();
+                gpu.upload(RENDER, DXGI_FORMAT_R32_FLOAT, &px)
+            });
+            Pair { color, guides: Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true } }
+        };
+        let pair = shot(&was);
+        // As the frame generators do it with a hand they lose: half the one, half the other.
+        let made_up = [0, 1].map(|e| {
+            let [a, b] = [&before, &was].map(|on| draw_of(&camera, e, SRC, full, |o, d| armed(o, d, on)));
+            let half = |a: u32, b: u32| (0..4).fold(0, |c, i| c | ((((a >> (8 * i)) & 255) + ((b >> (8 * i)) & 255)) / 2) << (8 * i));
+            let px: Vec<u32> = a.iter().zip(&b).map(|(a, b)| half(a.0, b.0)).collect();
+            gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &px)
+        });
+        for (name, now, at) in [
+            ("aside", Wrist::new([0.17, -0.16, -0.38], [8.0, 6.0, 0.0]), from),
+            ("swung", Wrist::new([0.02, -0.10, -0.42], [22.0, 14.0, 5.0]), from),
+            ("raised_and_stepped", Wrist::new([0.10, -0.08, -0.36], [2.0, 0.0, -8.0]), head(9.0, -6.0, [0.03, 0.01, -0.02])),
+            ("between", Wrist::new([0.17, -0.13, -0.38], [5.0, 8.0, 0.0]), from),
+        ] {
+            let (between, now) = (name == "between", now.rifle(rifle));
+            let picture = if between { &made_up } else { &pair.color };
+            let mut track = late_hands::Track::default();
+            track.pair(1, before.hands());
+            track.pair(2, was.hands());
+            let mut c = constants();
+            view_tilt::mark(&mut c, tilt.to_radians());
+            let shift = Shift::new((from.q, Some(from.p)), (at.q, at.p), IPD, 1.0);
+            shift.apply(&mut c, &pair.guides, (from.q, Some(from.p)), (from.q, Some(from.p)), between, IPD, 1.0);
+            let shown = late_hands::Picture {
+                head: (from.q, from.p), tilt: tilt.to_radians(), scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T,
+                between: between.then_some(0.5),
+            };
+            let mut errors = [[(0.0, 0.0); 2]; 2];
+            for (k, on) in [false, true].into_iter().enumerate() {
+                let moves = track.moves([None, Some(now.grip())]).unwrap();
+                warp.late_hands = on.then(|| track.late(&moves, &shown).unwrap());
+                gpu.run(|list| {
+                    warp.record(&gpu.device, list, &picture[0], Some(&picture[1]), Some(&pair.guides.depth[0]), None,
+                        Some(&pair.guides.depth[1]), None, Some([&pair.color[0], &pair.color[1]]), [&targets[0], &targets[1]], c, 0, 0).unwrap()
+                });
+                for e in 0..2 {
+                    let want = draw_of(&at, e, EYE, eye_view(e), |o, d| armed(o, d, &now));
+                    let got = gpu.read(&targets[e], EYE);
+                    errors[k][e] = compare(&got, &want, e, &camera, &at);
+                    save(&format!("hand-{thing}{name}-{tilt}-{}-{}", ["old", "late"][k], ["L", "R"][e]), got.into_iter());
+                    save(&format!("hand-{thing}{name}-truth-{}", ["L", "R"][e]), want.iter().map(|p| p.0));
+                }
+            }
+            for e in 0..2 {
+                println!("{thing}{name:<20} tilt {tilt} eye {e}: drawn mean {:.2} wrong {:.2}%   late mean {:.2} wrong {:.2}%",
+                    errors[0][e].0, errors[0][e].1, errors[1][e].0, errors[1][e].1);
+            }
+            for e in 0..2 {
+                assert!(errors[1][e].1 < errors[0][e].1 * if name.starts_with("raised") { 1.25 } else { 0.6 }, "{thing}{name} tilt {tilt} eye {e}");
+            }
+        }
     }
 }

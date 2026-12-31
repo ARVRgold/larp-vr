@@ -34,7 +34,10 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Your fingers** do what yours do on the controllers: point, thumb up, open hand, fist. With a gun the index finger lies along it until you touch the trigger.
 - **Pistols** are drawn a little larger (*Pistol Size*), and a flick of the wrist spins them on your finger until you squeeze the grip (*Spin Pistols*).
 - **Guns lie in the hand** the way the game's own animation holds them. *Gun Grip* brings back the earlier hold.
-- **Binoculars, knives and other tools** also sit as the game holds them.
+- **Knives** point forward out of the fist and cut whatever the blade passes, without the trigger (*Knife Grip*, *Real Blades*).
+- **Grenades and bottles** fly the way your hand swings: hold the right trigger, swing, let go (*Real Throws*).
+- **Parachute by hand:** close a grip and pull down to open it. Then each closed hand holds a line: pull the left one to turn left, the right one to turn right, both to brake.
+- **Binoculars and other tools** also sit as the game holds them.
 - **The wrist watch stays on the wrist**, with its dial and strap.
 - Hands meet the controllers for tall and short characters, the shirt stays in place when a hand comes near, elbows stay on their own side, clothes follow the body, and the player shows again after a scope or binoculars.
 
@@ -49,6 +52,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - *Low Input Delay* reads head, hands and sticks later.
 - *Head Latency Compensation* draws for where your head will be.
 - *Late Head Warp* moves the finished picture to your newest head position, using its depth.
+- *Late Hands* does the same for your hands, what they hold and the crosshair: at every refresh of the headset they are where your controllers are now. Without it a hand trails behind by several pictures, and looks doubled while it moves. On at first, works with *Late Head Warp*.
 - *View Tilt* leaves out sky you cannot see in the headset.
 
 **The picture in both eyes**, Native Stereo only

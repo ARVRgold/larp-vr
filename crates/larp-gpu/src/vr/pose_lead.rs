@@ -12,6 +12,7 @@
 //! headset, so noise in a predicted position would show as a moving world.
 use super::openxr::XrQuaternionf;
 use super::crosshair::{self, Line};
+use super::late_hands::{self, Hands};
 use super::scope::ScopeLens;
 use super::{CAM_POSE_SLOTS, q_conj, q_mul, q_nlerp, q_norm};
 use std::sync::Mutex;
@@ -52,6 +53,8 @@ pub struct HeadAim {
     lens: Option<ScopeLens>,
     /// Where a shot went when the picture was drawn.
     line: Option<Line>,
+    /// The hands in it.
+    hands: Hands,
 }
 impl HeadAim {
     pub const NONE: Self = Self {
@@ -62,6 +65,7 @@ impl HeadAim {
         tilt: 0.0,
         lens: None,
         line: None,
+        hands: Hands::NONE,
     };
     pub(super) fn new(base: i64, q: XrQuaternionf, space: u32) -> Self {
         Self {
@@ -72,6 +76,7 @@ impl HeadAim {
             tilt: 0.0,
             lens: None,
             line: None,
+            hands: Hands::NONE,
         }
     }
     /// The same aim, for a camera put at this head position.
@@ -95,6 +100,9 @@ impl HeadAim {
     pub(super) fn line(&self, space: u32) -> Option<Line> {
         self.line.filter(|_| self.space == space)
     }
+    pub(super) fn hands(&self, space: u32) -> Hands {
+        if self.space == space { self.hands } else { Hands::NONE }
+    }
     pub(super) fn eye(&self, space: u32) -> Option<[f32; 3]> {
         self.eye.filter(|_| self.space == space)
     }
@@ -102,7 +110,7 @@ impl HeadAim {
 
 static AIMS: Mutex<[HeadAim; CAM_POSE_SLOTS]> = Mutex::new([HeadAim::NONE; CAM_POSE_SLOTS]);
 pub(super) fn stamp(tag: u32, aim: HeadAim) {
-    let aim = HeadAim { line: crosshair::line(), ..aim };
+    let aim = HeadAim { line: crosshair::line(), hands: late_hands::noted(), ..aim };
     AIMS.lock().unwrap_or_else(|e| e.into_inner())[tag as usize % CAM_POSE_SLOTS] = aim;
 }
 /// The aim behind a tagged near plane (bits `1..6`, as `lookup_stamped_pose`).

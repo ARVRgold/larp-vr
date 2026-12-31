@@ -46,6 +46,7 @@ impl Facing {
         let turn = self.turn();
         Wrist {
             chain: w.chain.map(|v| self.out(v)),
+            elbow: self.out(w.elbow),
             to: self.out(w.to),
             goal: self.out(w.goal),
             rotation: qmul(turn, w.rotation),
