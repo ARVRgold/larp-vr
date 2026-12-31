@@ -21,6 +21,8 @@ To see the player's own body in VR from outside, start with `LARP_VR_OUTSIDE=<fi
 
 In a test run started with `LARP_NO_DAMAGE=1` nothing hurts the player.
 
+For a rifle's scope (*Rifle Scope*), check both ways to open it. Raised to the eye, the round window is where the rifle points: turn the rifle and the window and its picture go with it, turn the head and it stays. Opened with the left grip or the trigger, the window is in the middle of the view with a level horizon, and only its picture follows the rifle. Both eyes have the same picture, with the cross infinitely far away. A shot lands on the cross at every zoom. `vr.log` has a line `scope open=` for each time it opens or closes, with the eye's distance from the rear lens.
+
 In Native Stereo, check that an effect has depth: freeze a scene, take both eyes, and compare how far it is moved between them with the ground beside it. No offset at all means both eyes have the same picture of it. Programs that rebuild a point from the depth buffer need the eye's own origin in the title's constants. `LARP_EYE_LISTS=11,1,81` names the draw lists that get it, and an empty value none, for comparison. Meshes keep the origin between the eyes, because their places are stored relative to it. A program that lights a mesh from its own place, as glass does, needs the sun's shadow constants from there too: `LARP_MESH_SHADOW_LISTS=13` names the draw lists that get those, and the log then says which lists ask for them.
 
 A reviewer should be able to reproduce the claim from the PR alone. Include commands, before and after observations, evidence and a short account of what was not tested.

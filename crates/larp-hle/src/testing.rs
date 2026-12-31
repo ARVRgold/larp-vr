@@ -156,7 +156,7 @@ fn known(base: usize, f: ([u8; 8], usize)) -> bool {
 }
 
 /// Puts a weapon in the inventory the way one is picked up.
-fn give(base: usize, id: u32, hash: u32, ammo: i32) -> &'static str {
+pub(super) fn give(base: usize, id: u32, hash: u32, ammo: i32) -> &'static str {
     #[repr(C, align(16))]
     struct Block<const N: usize>([u8; N]);
     if !known(base, ADD_WEAPON) || !known(base, CAN_ADD) || !arsenal::known(base) {

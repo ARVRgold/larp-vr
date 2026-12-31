@@ -78,7 +78,7 @@ fn group(row: VrRow) -> usize {
         | AerMotionRecovery | NativeDeferLists | LateTick | FreePairs | CameraPrediction | HeadLead | LateWarp | AfwNear | AfwNearVeh
         | HybridFill | HybridReflect | SharedMotion | WaterDepth => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | VirtualStock | ManualReload
-        | RevolverReload | WeaponRecoil | ShotgunPump | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
+        | RevolverReload | WeaponRecoil | RifleScope | ScopeZoom | ScopeDamping | WeaponDamping | ShotgunPump | RifleBolt | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
         | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | GunThreat | HandClimb | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
         ButtonLayout | HandSteering | PhoneHand | DpadMod | PhoneControls | PhoneSize | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives => 3,

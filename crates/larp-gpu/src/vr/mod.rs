@@ -34,6 +34,8 @@ pub(crate) fn prewarm_shaders() {
 }
 mod prediction;
 pub use prediction::{camera_prediction,set_camera_prediction,observe_camera};
+mod scope;
+pub use scope::ScopeLens;
 mod pose_lead;
 pub use pose_lead::{HeadAim, head_lead, set_head_lead};
 pub mod late_warp;
@@ -56,7 +58,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
+pub use comfort::{crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_food, set_hand_food, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, set_mirrors_together, mirrors_together, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, rifle_bolt, set_rifle_bolt, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
 mod pd;
 mod holster;
 pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
@@ -1604,6 +1606,11 @@ pub fn save_settings() {
          revolver_reload = {}\n\
          weapon_recoil = {}\n\
          shotgun_pump = {}\n\
+         rifle_bolt = {}\n\
+         rifle_scope = {}\n\
+         scope_zoom = {}\n\
+         scope_damping = {}\n\
+         weapon_damping = {}\n\
          weapon_sync = {}\n\
          wrist_pitch_deg = {}\n\
          skeletal_ik = {}\n\
@@ -1722,6 +1729,11 @@ pub fn save_settings() {
         revolver_reload(),
         weapon_recoil(),
         shotgun_pump(),
+        rifle_bolt(),
+        rifle_scope(),
+        scope_zoom(),
+        scope_damping(),
+        weapon_damping(),
         weapon_sync(),
         wrist_pitch_deg(),
         tracked_hands(),
@@ -1899,6 +1911,11 @@ fn load_saved_settings() {
             "revolver_reload" => if let Ok(n) = val.parse::<u32>() { set_revolver_reload(n); loaded += 1; },
             "weapon_recoil" => if let Ok(n) = val.parse::<u32>() { set_weapon_recoil(n); loaded += 1; },
             "shotgun_pump" => if let Ok(n) = val.parse::<u32>() { set_shotgun_pump(n); loaded += 1; },
+            "rifle_bolt" => if let Ok(n) = val.parse::<u32>() { set_rifle_bolt(n); loaded += 1; },
+            "rifle_scope" => if let Ok(n) = val.parse::<u32>() { set_rifle_scope(n); loaded += 1; },
+            "scope_zoom" => if let Ok(n) = val.parse::<u32>() { set_scope_zoom(n); loaded += 1; },
+            "scope_damping" => if let Ok(n) = val.parse::<u32>() { set_scope_damping(n); loaded += 1; },
+            "weapon_damping" => if let Ok(n) = val.parse::<u32>() { set_weapon_damping(n); loaded += 1; },
             "weapon_sync" => if let Ok(n) = val.parse::<u32>() { set_weapon_sync(n); loaded += 1; },
             "wrist_pitch_deg" => if let Ok(n) = val.parse::<i32>() { set_wrist_pitch_deg(n); loaded += 1; },
             "skeletal_ik" => if let Ok(n) = val.parse::<u32>() { set_tracked_hands(n); loaded += 1; },
@@ -3971,7 +3988,7 @@ fn submit_frame_inner(
     let live_cam = crate::dlssfg::current_camera();
     let live_fov_rad = metadata.map(|m| m.1).or_else(|| live_cam
         .map(|c| c.fov_degrees)
-        .filter(|f| f.is_finite() && (5.0..=160.0).contains(f))
+        .filter(|f| f.is_finite() && (1.5..=160.0).contains(f))
         .map(f32::to_radians));
     // Prefer the bit-exact frame-bound `exact_q` passed directly by `dlssfg` (100% synchronized
     // to `pictures.kept` & `pictures.generated` with 0ms error and zero async `LATEST_DEPTH` race!).
@@ -5220,6 +5237,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
         let mut native_input = None;
         let mut native_aim = HeadAim::NONE;
         let mut picture_tilt = 0.0;
+        let mut picture_lens = None;
+        let mut picture_ahead = false;
         let mut native_guides = [None, None];
         let mut alternate_pass = None;
         let mut alternate_guide = None;
@@ -5345,6 +5364,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     mailbox.active_aer_slots[1].store(fr.slot as u32, Ordering::Release);
                     let stale_eye: u32 = if fl.fence_val < fr.fence_val { 0 } else { 1 };
                     picture_tilt = fl.aim.tilt();
+                    picture_lens = fl.aim.lens();
                     let (stale, fresh) = if stale_eye == 0 { (fl, fr) } else { (fr, fl) };
                     // Both Alternate providers consume only the fresh eye's corrected SR motion.
                     // Keep it independent of the AFW, depth ASW and Kestrel flags.
@@ -5616,7 +5636,10 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             if let Some(pass) = native_input {
                 late_track.pair(pass.serial, native_aim.eye(space));
             }
-            let late_guides = (late_warp() != 0 && native_input.is_some() && color_r.is_some() && head_on
+            // Through a rifle's scope the picture is as narrow as its lens, and does not go with the head.
+            let lens = picture_lens.filter(|_| head_on && !overlay_open && modes.display == 0 && color_r.is_some());
+            picture_ahead = lens.is_some_and(|l| l.ahead);
+            let late_guides = (late_warp() != 0 && lens.is_none() && native_input.is_some() && color_r.is_some() && head_on
                 && !overlay_open && frame.orientation_valid && frame.position_valid)
                 .then(|| late_warp::Guides::of(&native_guides)).flatten();
             if native_input.is_some() { late_warped = late_guides.is_some(); }
@@ -5659,6 +5682,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     .filter(|v|(0.45..=2.8).contains(v));
                 hybrid_fov.observe(now_ms,vfov,measured.is_some() && recovery!=HybridPath::Shared)
             }else{vfov};
+            let whole_vfov = vfov;
+            let vfov = lens.and_then(|_| scope::vfov(live_fov_rad)).unwrap_or(vfov);
             {
                 static LAST_FOV_BITS: AtomicU32 = AtomicU32::new(0);
                 static FOV_LOG_CNT: AtomicU32 = AtomicU32::new(0);
@@ -5683,8 +5708,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             });
             let fixed_tw = FIXED_TW_X1000.load(Ordering::Relaxed) as f32 * 0.001;
             let fscale = fov_scale();
-            let (base_tw, base_th) = modes.tangents(vfov, aspect, overlay_open, head_on, fixed_tw, fscale, hfov_clamp_deg(), menu_screen_deg());
-            let (tw, th) = menu_panel_tangents(base_tw, base_th, head_on, in_cutscene(), photo_open, overlay_open, modes.display, ui_aspect);
+            let (base_tw, base_th) = modes.tangents(whole_vfov, aspect, overlay_open, head_on, fixed_tw, fscale, hfov_clamp_deg(), menu_screen_deg());
+            let (whole_tw, whole_th) = menu_panel_tangents(base_tw, base_th, head_on, in_cutscene(), photo_open, overlay_open, modes.display, ui_aspect);
+            let (tw, th) = lens.map_or((whole_tw, whole_th), |l| (l.half * aspect, l.half));
 
             let [out_l, in_l, top_l, bot_l] = native_eye_tangents(submit_fovs[0]);
             let [in_r, out_r, top_r, bot_r] = native_eye_tangents(submit_fovs[1]);
@@ -6205,6 +6231,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             if head_on && !overlay_open && native_stereo() && flags & (F_AER | F_FLAT) != 0 {
                 view_tilt::mark(&mut constants, picture_tilt);
             }
+            scope::mark(&mut constants, lens);
 
             stages.mark("prepare");
             let kerosene_upload = if kerosene.poll() {
@@ -6254,7 +6281,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 // As large as in the title's picture, and as far off its middle.
                 const FAR: f32 = 1.6;
                 let [x, y, w, h] = sheet.at.map(|v| v as f32);
-                let (a, b) = (2.0 * tw * FAR / src_w.max(1) as f32, 2.0 * th * FAR / src_h.max(1) as f32);
+                let (a, b) = (2.0 * whole_tw * FAR / src_w.max(1) as f32, 2.0 * whole_th * FAR / src_h.max(1) as f32);
                 let middle = [(x + w * 0.5 - src_w as f32 * 0.5) * a, (src_h as f32 * 0.5 - y - h * 0.5) * b, -FAR];
                 xr.hang_quad(true, middle, [w * a, h * b]);
             }
@@ -6835,6 +6862,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             );
             // A late-warped pair was redrawn for this very pose.
             let poses = if late_shift.is_some() { [head_q; 2] } else { poses };
+            let poses = if picture_ahead { [scope::ahead(head_q); 2] } else { poses };
             render_poses[0].orientation = poses[0];
             render_poses[1].orientation = poses[1];
         }
@@ -7307,7 +7335,7 @@ pub struct GripSample {
     pub up:[f32;3],
 }
 static IK_LIVE: AtomicBool=AtomicBool::new(false);
-static IK_POSES: Mutex<Option<(std::time::Instant,[Option<GripSample>;2])>>=Mutex::new(None);
+static IK_POSES: Mutex<Option<(std::time::Instant,[Option<GripSample>;2],XrQuaternionf)>>=Mutex::new(None);
 
 fn wrist_tilt(side: usize) -> XrQuaternionf {
     let half_p = 0.5 * (wrist_pitch_deg() as f32).to_radians();
@@ -7339,7 +7367,7 @@ fn update_grips(cs:&VrControllerState,center:[f32;3],head:XrQuaternionf,live:boo
         Some(GripSample{offset:offset.map(|x| x*world_scale()),
             forward:q_rotate(q,[0.,0.,-1.]),up:q_rotate(q,[0.,1.,0.])})
     });
-    *IK_POSES.lock().unwrap_or_else(|e|e.into_inner())=active.then_some((std::time::Instant::now(),hands));
+    *IK_POSES.lock().unwrap_or_else(|e|e.into_inner())=active.then_some((std::time::Instant::now(),hands,level));
     IK_LIVE.store(active,Ordering::Release);
 }
 
@@ -7347,7 +7375,13 @@ pub fn grip_samples()->Option<[Option<GripSample>;2]>{
     grip_sample_frame().map(|(_,hands)|hands)
 }
 
+/// The head's turn in the room, without its tilt to the side, from which the grips are seen.
+pub fn grips_level()->Option<[f32;4]>{
+    let (_,_,q)=(*IK_POSES.lock().unwrap_or_else(|e|e.into_inner()))?;
+    Some([q.x,q.y,q.z,q.w])
+}
+
 pub fn grip_sample_frame()->Option<(std::time::Instant,[Option<GripSample>;2])>{
-    let (when,hands)=(*IK_POSES.lock().unwrap_or_else(|e|e.into_inner()))?;
+    let (when,hands,_)=(*IK_POSES.lock().unwrap_or_else(|e|e.into_inner()))?;
     (when.elapsed()<Duration::from_millis(100) && hands.iter().any(Option::is_some)).then_some((when,hands))
 }

@@ -106,6 +106,75 @@ static const uint F_VIEW_TILT      = 1u << 22;
 // The interface plane is a fade to or from black (`cover.rs`): over the whole view, not on the
 // HUD's panel. Never together with F_AFW.
 static const uint F_VEIL           = 1u << 23;
+// The picture is a rifle scope's (`scope.rs`): `reticle_tx` and `reticle_ty` hold how far the eye is
+// beside its middle. Only with F_AER, never together with F_AFW.
+static const uint F_SCOPE          = 1u << 24;
+
+float scope_stroke(float2 p, float2 a, float2 b)
+{
+    float2 d = b - a;
+    return length(p - a - d * saturate(dot(p - a, d) / dot(d, d)));
+}
+
+// How far `p` is from a digit of up to seven strokes, 0.57 wide and 1 high.
+float scope_digit(float2 p, uint n)
+{
+    static const uint STROKES[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+    static const float4 ENDS[7] = {
+        float4(0.0, 1.0, 0.57, 1.0), float4(0.57, 0.5, 0.57, 1.0), float4(0.57, 0.0, 0.57, 0.5), float4(0.0, 0.0, 0.57, 0.0),
+        float4(0.0, 0.0, 0.0, 0.5), float4(0.0, 0.5, 0.0, 1.0), float4(0.0, 0.5, 0.57, 0.5)
+    };
+    uint strokes = STROKES[n % 10u];
+    float off = 9.0;
+    for (uint i = 0u; i < 7u; i++)
+        if ((strokes & (1u << i)) != 0u)
+            off = min(off, scope_stroke(p, ENDS[i].xy, ENDS[i].zw));
+    return off;
+}
+
+// A rifle's scope over the picture. `at`: from the middle of its window to the rim at 1, right and
+// down. `px`: a pixel of the eye in that. `zoom`: how much it enlarges.
+float3 through_scope(float3 c, float2 at, float px, uint zoom)
+{
+    float from = length(at);
+    // The cross as in the title's own scope: hairlines, posts farther out, and below the middle rows
+    // of dots that grow wider. With a light edge, for dark ground.
+    float2 a = abs(at);
+    float2 m = a.x > a.y ? a : a.yx; // along the line, across it
+    float off = m.y - (m.x > 0.72 ? 0.0105 : 0.0030);
+    float row = round(at.y / 0.11);
+    if (row >= 1.0 && row <= 5.0)
+    {
+        float dot_at = min(round(a.x / 0.05), row + 1.0);
+        off = min(off, length(float2(a.x - dot_at * 0.05, at.y - row * 0.11)) - 0.0055);
+    }
+    c = lerp(c, float3(0.72, 0.72, 0.72), 0.45 * saturate(0.5 - (off - 0.003) / px));
+    c *= 1.0 - 0.96 * saturate(0.5 - off / px);
+    // Its middle is red and found at once: a dot with four strokes round it.
+    float red = min(max(m.y - max(0.0045, 0.8 * px), max(0.022 - m.x, m.x - 0.085)), from - max(0.008, 1.5 * px));
+    c *= 1.0 - 0.85 * saturate(0.5 - (red - 0.004) / px);
+    c = lerp(c, float3(1.0, 0.08, 0.04), saturate(0.5 - red / px));
+    // The light that comes through is a disc a little wider than the window. It moves away from the
+    // side the eye went to.
+    float light = 1.0 - smoothstep(-0.20, 0.0, length(at + 1.5 * float2(reticle_tx, -reticle_ty)) - 1.14);
+    c *= light * saturate(0.5 - (from - 0.985) / px);
+    // The zoom beside it, low on the left.
+    if (from > 1.0 && at.x > -1.15 && at.x < -0.70 && at.y > 0.50 && at.y < 0.80)
+    {
+        float2 p = (float2(at.x, -at.y) - float2(zoom > 9u ? -1.066 : -1.023, -0.705)) / 0.119;
+        float d = 9.0;
+        if (zoom > 9u)
+        {
+            d = scope_digit(p, zoom / 10u);
+            p.x -= 0.82;
+        }
+        d = min(d, scope_digit(p, zoom));
+        p.x -= 0.82;
+        d = min(d, min(scope_stroke(p, float2(0.0, 0.21), float2(0.46, 0.67)), scope_stroke(p, float2(0.0, 0.67), float2(0.46, 0.21))));
+        c += 0.8 * saturate(0.5 - (d - 0.055) * 0.119 / px);
+    }
+    return c;
+}
 
 // Each eye's share of the disparity: +-0.5 normally; the aiming eye (VIVR) moves the split so one
 // eye gets 0 (the game's own camera, sights aligned) and the other the whole parallax.
@@ -1528,6 +1597,9 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
             c.rgb = lerp(c.rgb, float3(1.0, 0.025, 0.025), saturate(0.5 - off / px));
         }
     }
+
+    if ((flags & F_SCOPE) != 0u)
+        c.rgb = through_scope(c.rgb, t / th, (left_t + right_t) / ((float)eye_w * th), hand_l0);
 
     if ((flags & F_OUT_LINEAR) != 0u)
     {

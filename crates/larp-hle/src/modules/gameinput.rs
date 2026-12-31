@@ -3112,6 +3112,8 @@ mod host {
         let (at_wheel, closed) = crate::arm_ik::atwheel::claim([vr.left_grip, vr.right_grip], loose, [
             !(phone && phone_side == 0), !armed && !(phone && phone_side == 1) && !larp_gpu::vr::radial_wheel_open(),
         ], now);
+        let scope = crate::arm_ik::scope::claim(closed[0] && place == Place::Foot && !phone && !crate::arm_ik::gunplay::left_hand_busy(), trig_dz(vr.left_trigger), vr.left_y);
+        let closed = [closed[0] && !scope.grip, closed[1]];
         let wheel_in_both = at_wheel == [true, true];
         let both = if wheel_in_both { vr.x } else { grips.both(closed, strict) };
         let chord = both && pressed.iter().any(|&p| p);
@@ -3162,9 +3164,13 @@ mod host {
             triggers: [trig_dz(vr.left_trigger), trig_dz(vr.right_trigger)],
         };
         let Given { mut buttons, crouch, cover, draws, mut aims, stick_taken, right_taken, left_trigger: mut brake, right_trigger: gas } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
+        if scope.trigger {
+            brake = 0.0;
+        }
         // Somebody looks into the barrel.
         if crate::arm_ik::threat::on() && !phone && !input.wheel && !input.busy {
             match place {
+                Place::Foot if crate::arm_ik::scope::on_the_rifle() => {}
                 Place::Foot => brake = 1.0,
                 Place::Wheel | Place::Seat => aims = true,
                 Place::Air | Place::Menu => {}
@@ -3205,7 +3211,7 @@ mod host {
         }
         let (mut left_x, mut left_y) = stick_dz(vr.left_x, vr.left_y);
         for (axis, taken) in [&mut left_x, &mut left_y].into_iter().zip(stick_taken) {
-            if taken || air_pad {
+            if taken || air_pad || scope.grip {
                 *axis = 0.0;
             }
         }

@@ -81,6 +81,9 @@ pub(crate) const F_VIEW_TILT: u32 = 1 << 22;
 /// The interface plane (t2) is a black veil: it goes over the whole view, and is taken off the HUD's
 /// panel (`cover.rs`). Native Stereo only, never together with `F_AFW` / `near_mm` (bits 17..31).
 pub(crate) const F_VEIL: u32 = 1 << 23;
+/// The picture is a rifle scope's (`scope.rs`): `reticle_tx` and `reticle_ty` hold how far the eye is
+/// beside it, and `hand_l[0]` how much it enlarges. Only with `F_AER`, never together with `F_AFW` / `near_mm` (bits 17..31).
+pub(crate) const F_SCOPE: u32 = 1 << 24;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

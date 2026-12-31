@@ -104,7 +104,10 @@ These controls come from [Rivas1985's LarpCity VR 0.9.340 beta](https://github.c
   - **Revolvers:** all rounds together, or one by one (*Revolver Reload*).
   - **Pump shotguns:** shells one by one, and you work the pump after each shot (*Shotgun Pump*).
   - **Break-open shotguns:** lift the barrels with your left hand to close them.
+  - **Bolt-action rifles:** you work the bolt after each shot (*Rifle Bolt*).
+- **Rifle scopes** point where the rifle does, not where your head looks. Raise the scope to your eye, or close the left grip on the front of the rifle (*Rifle Scope*). It enlarges as much as in the game for that rifle; hold the left grip and push the left stick up for the closer view, or choose other steps (*Scope Zoom*). Needs One Job Per Hand and Native Stereo.
 - **Shots leave the barrel**, so you can aim with the iron sights. The red crosshair sits on what you aim at, for both eyes; under *Crosshair* you can make it larger, smaller or turn it off.
+- **Damping** holds back the trembling of your hands in every gun, and follows at once when you turn it quickly (*Weapon Damping*; *Scope Damping* while you look through a scope).
 - **Recoil** in your hands, steadier with both (*Weapon Recoil*: Off, Light, Medium, Strong).
 - **Finger poses** for 53 weapons.
 - **Weapon calibration** (F10 > VR > Weapon Calibration): position and rotation per weapon, for each hand, saved in `weapon_calibration.ini`.

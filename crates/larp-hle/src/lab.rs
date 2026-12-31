@@ -2,7 +2,8 @@
 //! of that file on the title's own thread, once, and writes what each gave to `<file>.out`. Only in a
 //! build with the feature `lab`.
 //!
-//! `cmd HASH RVA RESULTS ARGS...` a script command, `fn RVA ARGS...` a function of up to six numbers.
+//! `cmd HASH RVA RESULTS ARGS...` a script command, `fn RVA ARGS...` a function of up to six numbers,
+//! `give HASH AMMO` a weapon, `hold HASH` takes one that is carried in the hand.
 //! Arguments: `ped` and `veh` the player and their vehicle as commands know them, `ped*` and `veh*`
 //! where they are, `ped#` and `veh#` their numbers, `@NAME` the hash of a name, `1.5f`, `0x10`, `-3`,
 //! `v1,2,3` a vector, `out` 256 bytes for an answer, which is written as well.
@@ -29,6 +30,13 @@ fn number(t: &str) -> Option<u64> {
 fn line(base: usize, player: usize, line: &str) -> Option<String> {
     let mut words = line.split_whitespace();
     let kind = words.next()?;
+    if kind == "hold" {
+        return Some(arsenal::hold(base, read::<u32>(player + 0x9c)?, u32::try_from(number(words.next()?)?).ok()?).to_string());
+    }
+    if kind == "give" {
+        let (hash, ammo) = (u32::try_from(number(words.next()?)?).ok()?, i32::try_from(number(words.next()?)?).ok()?);
+        return Some(testing::give(base, read::<u32>(player + 0x9c)?, hash, ammo).to_owned());
+    }
     let hash = if kind == "cmd" { number(words.next()?)? } else { 0 };
     let rva = usize::try_from(number(words.next()?)?).ok()?;
     let results = if kind == "cmd" { u32::try_from(number(words.next()?)?).ok()? } else { 0 };
@@ -125,5 +133,15 @@ pub(super) fn average(name: &'static str, v: f32) {
     if k.1.elapsed() > Duration::from_millis(500) {
         vr::log_msg(&format!("vr: lab: {name} {:.3} on average, {:.3} at most, {} times", k.2 / k.4 as f32, k.3, k.4));
         (k.1, k.2, k.3, k.4) = (Instant::now(), 0.0, 0.0, 0);
+    }
+}
+
+/// Writes the lens the title chose for its camera to the log whenever it is another one.
+pub fn lens(fov: f32) {
+    static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let was = f32::from_bits(LAST.load(Relaxed));
+    if (fov - was).abs() > 0.02 * was.abs() {
+        LAST.store(fov.to_bits(), Relaxed);
+        larp_gpu::vr::log_msg(&format!("vr: lab lens {fov:.2}"));
     }
 }

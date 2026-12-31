@@ -28,6 +28,11 @@ pub struct Spec {
     tube: bool,
     /// Barrels that tip down to take their shells.
     tips: bool,
+    sniper: bool,
+    /// Its bolt is worked by hand for each round.
+    bolt: bool,
+    /// How much the title's own scope enlarges: at first and at most.
+    zoom: [f32; 2],
     /// How far one shot turns the weapon up in one hand, in degrees, and pushes it back.
     kick: [f32; 2],
     grip: Fingers,
@@ -35,6 +40,9 @@ pub struct Spec {
     magazine: Fingers,
     rack: Fingers,
 }
+
+/// The rifles with a bolt: the title waits 1.3 s between their shots. The Fairview FF-50 loads itself.
+const BOLTS: [u32; 4] = [0x3db0_3763, 0x2f82_4957, 0x13a8_dc79, 0xc4e9_d4ed];
 
 fn parse_specs(text: &'static str) -> HashMap<u32, Spec> {
     let fingers = |s: &str| -> Option<Fingers> {
@@ -46,8 +54,9 @@ fn parse_specs(text: &'static str) -> HashMap<u32, Spec> {
         .filter_map(|line| {
             let c: Vec<&str> = line.split('|').collect();
             let [hash, name, kind, load, _ahead, grip, support, magazine, rack] = c[..] else { return None };
+            let hash = u32::from_str_radix(hash, 16).ok()?;
             Some((
-                u32::from_str_radix(hash, 16).ok()?,
+                hash,
                 Spec {
                     name,
                     box_magazine: matches!(load, "Linear" | "Hinge"),
@@ -56,6 +65,11 @@ fn parse_specs(text: &'static str) -> HashMap<u32, Spec> {
                     shotgun: kind == "Shotgun",
                     tube: load == "Tube",
                     tips: load == "BreakAction" && kind == "Shotgun",
+                    sniper: kind == "Sniper",
+                    bolt: BOLTS.contains(&hash),
+                    // The title's lens, measured: 54 degrees at rest, 18.2 to 8.6 in the scope, and
+                    // 11.7 to 5 in the one of the Fairview FF-50.
+                    zoom: if hash == 0xf6f0_83a9 { [5.0, 11.7] } else { [3.2, 6.8] },
                     kick: match kind {
                         "Revolver" => [20.0, 0.030],
                         "Smg" => [3.5, 0.010],
@@ -100,6 +114,8 @@ pub struct Mech {
     tube: bool,
     /// It has to be pumped after each shot.
     pump: bool,
+    /// Its slide is a bolt with a handle, which stays shut until a hand works it.
+    bolt: bool,
 }
 
 /// A revolver's cylinder: the place it swings out about, and where its rounds sit. Or the
@@ -211,6 +227,8 @@ struct Input {
     whole: bool,
     /// A pump gun is pumped by hand after each shot.
     pumped: bool,
+    /// So is the bolt of a rifle that has one.
+    bolted: bool,
     /// What the hand brings is drawn to its place, and goes home by itself.
     guided: bool,
 }
@@ -318,6 +336,15 @@ impl Reload {
         let (turn, off) = in_hand(m, &i.holds);
         let carried = i.left.map(|(p, q)| (qnorm(qmul(q, turn)), add(p, qrot(q, off))));
 
+        // The case of a shot stays in until the bolt is worked. `loaded`: the rounds behind it.
+        if self.loaded > 0 && i.clip > 0 {
+            (self.loaded, self.rack) = (0, false);
+        } else if m.bolt && i.bolted && self.mag == Mag::Seated && !self.rack && i.clip > 0 && i.clip == self.seen - 1 {
+            (self.loaded, self.rack) = (i.clip, true);
+            out.events.push(Event::Hold);
+        }
+        self.seen = i.clip;
+
         if button {
             if self.rack {
                 self.rack = false;
@@ -383,6 +410,7 @@ impl Reload {
             if let Some(t) = home {
                 self.mag = Mag::Seated;
                 self.home = i.guided.then_some((i.now, t));
+                self.loaded = 0;
                 out.events.push(Event::Seat);
                 if i.clip > 0 || m.slide.is_none() {
                     out.events.push(Event::Fill);
@@ -399,7 +427,7 @@ impl Reload {
         // The slide waits at the back with an empty chamber. The hand can draw it at any time;
         // let go after most of its way it loads.
         let empty = self.rack || i.clip == 0;
-        let rest = if m.slide.is_some() && empty { 1.0 } else { 0.0 };
+        let rest = if m.slide.is_some() && !m.bolt && empty { 1.0 } else { 0.0 };
         let near_slide = m.slide.zip(i.left).is_some_and(|(s, (p, q))| {
             let palm = add(p, qrot(q, LEFT_PALM));
             let gap = off_segment(palm, add(s, [-0.10, 0.0, 0.01]), add(s, [0.05, 0.0, 0.01]));
@@ -411,10 +439,13 @@ impl Reload {
             self.touched = true;
         }
         if let Some(pull) = &mut self.on_slide {
-            if let (true, Some((p, _))) = (squeeze, i.left) {
+            let hand = i.left.filter(|_| squeeze);
+            if let Some((p, _)) = hand {
                 pull.now = (pull.began + (pull.from[0] - p[0]) / m.slide_travel()).clamp(0.0, 1.0);
                 pull.far = pull.far.max(pull.now);
-            } else {
+            }
+            // A bolt can be pushed home, too.
+            if hand.is_none() || m.bolt && pull.far > 0.7 && pull.now < 0.25 {
                 if self.rack && pull.far > 0.6 {
                     self.rack = false;
                     out.events.extend([Event::Rack, Event::Fill]);
@@ -844,6 +875,8 @@ struct Parts {
     mag: Vec<Moved>,
     mag_at: V,
     slide: Vec<Moved>,
+    /// What a bolt turns about.
+    slide_at: V,
     /// A revolver's rounds, by chamber.
     rounds: Vec<Vec<Moved>>,
 }
@@ -860,6 +893,8 @@ struct Gun {
     muzzle: Option<V>,
     /// The middle of its trigger guard.
     finger: Option<V>,
+    /// The rear lens of its scope.
+    rear: Option<V>,
 }
 static GUN: Mutex<Option<Gun>> = Mutex::new(None);
 /// What the weapon's bones should show: magazine, slide, and until when the slide is written.
@@ -952,7 +987,7 @@ fn find_parts(skeleton: usize, parts: usize, mech: &Mech) -> Option<Parts> {
             rounds.iter().map(Vec::len).collect::<Vec<_>>(), slide.len(),
             if mech.tips() { names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(" ") } else { String::new() },
         ));
-        return Some(Parts { skeleton, active, mag: Vec::new(), mag_at: mech.seat, slide, rounds });
+        return Some(Parts { skeleton, active, mag: Vec::new(), mag_at: mech.seat, slide, slide_at: [0.0; 3], rounds });
     }
     if mech.tube {
         let named = |words: &[&str]| names.iter().map(|n| n.name.as_str()).filter(|n| words.iter().any(|w| n.contains(w))).collect::<Vec<_>>();
@@ -964,16 +999,20 @@ fn find_parts(skeleton: usize, parts: usize, mech: &Mech) -> Option<Parts> {
             "vr: reload bones total={total} active={active} shell={shell:?}:{} at={mag_at:.3?} pump={} all=[{}]",
             mag.len(), slide.len(), names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(" "),
         ));
-        return Some(Parts { skeleton, active, mag, mag_at: mag_at.unwrap_or(mech.seat), slide, rounds: Vec::new() });
+        return Some(Parts { skeleton, active, mag, mag_at: mag_at.unwrap_or(mech.seat), slide, slide_at: [0.0; 3], rounds: Vec::new() });
     }
     let (mag, mag_at) = tree("wap_mag", "aap_mag", &[]);
-    let (mut slide, _) = tree("wap_slide", "aap_slide", &[]);
+    let (mut slide, mut slide_at) = tree("wap_slide", "aap_slide", &[]);
     if slide.is_empty() {
-        slide = tree("wap_bolt", "aap_bolt", &["wpn_anim_bolt"]).0;
+        (slide, slide_at) = tree("wap_bolt", "aap_bolt", &["wpn_anim_bolt"]);
     }
     vr::log_msg(&format!("vr: reload bones total={total} active={active} magazine={} at={mag_at:.3?} slide={}", mag.len(), slide.len()));
-    Some(Parts { skeleton, active, mag, mag_at: mag_at?, slide, rounds: Vec::new() })
+    Some(Parts { skeleton, active, mag, mag_at: mag_at?, slide, slide_at: slide_at.unwrap_or_default(), rounds: Vec::new() })
 }
+
+/// How far a bolt's handle turns up, in degrees, and on how much of the pull.
+const HANDLE: f32 = -60.0;
+const LIFTS: f32 = 0.25;
 
 /// In the names of a pump's bones, of what the barrels tip about, and of what tips with them.
 const PUMP: [&str; 4] = ["pump", "forend", "fore_end", "foregrip"];
@@ -996,7 +1035,7 @@ fn mech(points: &[Point], spec: &Spec) -> Option<Mech> {
             count = n;
         }
         let drum = Drum { way: ([1.0, 0.0, 0.0], -85.0), hinge, chambers, count };
-        return (count > 0).then_some(Mech { seat, up: [1.0, 0.0, 0.0], travel: 0.040, slide: Some(seat), pistol: true, drum: Some(drum), tube: false, pump: false });
+        return (count > 0).then_some(Mech { seat, up: [1.0, 0.0, 0.0], travel: 0.040, slide: Some(seat), pistol: true, drum: Some(drum), tube: false, pump: false, bolt: false });
     }
     if spec.tube || spec.tips {
         let like = |words: &[&str]| points.iter().find(|p| words.iter().any(|w| p.name.contains(w))).and_then(|p| Some(add(part_origin(points, p.part, 0)?, p.at)));
@@ -1010,7 +1049,7 @@ fn mech(points: &[Point], spec: &Spec) -> Option<Mech> {
             let pump = like(&PUMP).unwrap_or_else(|| grip_points(points).map_or(add(breech, [0.22, 0.0, -0.02]), |g| g.1));
             // Its gate is under the receiver.
             let gate = like(&["loadport", "load_port", "loading"]).unwrap_or(add(breech, [0.010, 0.0, -0.045]));
-            return Some(Mech { seat: gate, up: ahead, travel: 0.045, slide: Some(pump), pistol: false, drum: None, tube: true, pump: points.iter().any(|p| p.name.contains("pump")) });
+            return Some(Mech { seat: gate, up: ahead, travel: 0.045, slide: Some(pump), pistol: false, drum: None, tube: true, pump: points.iter().any(|p| p.name.contains("pump")), bolt: false });
         }
         let round = |n: usize| find(&format!("wpn_anim_ammo_{n:02}")).or_else(|| find(&format!("wpn_loc_ammo_{n:02}")));
         let mut chambers = [breech; 8];
@@ -1020,7 +1059,7 @@ fn mech(points: &[Point], spec: &Spec) -> Option<Mech> {
         let hinge = like(&HINGE).filter(|h| (-0.02..0.14).contains(&(h[0] - chambers[0][0]))).unwrap_or(add(chambers[0], [0.060, 0.0, -0.035]));
         let drum = Drum { way: ([0.0, 1.0, 0.0], 32.0), hinge: [hinge[0], 0.0, hinge[2]], chambers, count: 2 };
         let barrels = add(drum.middle(), [0.16, 0.0, 0.0]);
-        return Some(Mech { seat: barrels, up: ahead, travel: 0.050, slide: Some(barrels), pistol: false, drum: Some(drum), tube: false, pump: false });
+        return Some(Mech { seat: barrels, up: ahead, travel: 0.050, slide: Some(barrels), pistol: false, drum: Some(drum), tube: false, pump: false, bolt: false });
     }
     let seat = find("wap_mag").or_else(|| find("wpn_loc_mag"))?;
     let mouth = find("wap_magwell").unwrap_or_else(|| add(seat, [-0.02, 0.0, -0.09]));
@@ -1028,7 +1067,7 @@ fn mech(points: &[Point], spec: &Spec) -> Option<Mech> {
     // A socket at the seat itself says nothing about the well.
     let (up, travel) = if length(way) > 0.03 && way[2] > 0.0 { (unit(way)?, length(way)) } else { ([0.0, 0.0, 1.0], 0.09) };
     let slide = find("wap_slide").or_else(|| find("wap_bolt"));
-    Some(Mech { seat, up, travel: travel.clamp(0.055, 0.18), slide, pistol, drum: None, tube: false, pump: false })
+    Some(Mech { seat, up, travel: travel.clamp(0.055, 0.18), slide, pistol, drum: None, tube: false, pump: false, bolt: spec.bolt })
 }
 
 /// The skeleton the title itself uses for an entity.
@@ -1054,6 +1093,17 @@ fn muzzle(points: &[Point]) -> Option<V> {
         .filter_map(|p| Some(add(part_origin(points, p.part, 0)?, p.at)))
         .filter(|v| (0.0..1.5).contains(&v[0]) && v[1].abs() < 0.1 && v[2].abs() < 0.3)
         .max_by(|a, b| a[0].total_cmp(&b[0]))
+}
+
+/// The middle of the rear lens of its scope. A scope sits on the rail for it, and its part says no more
+/// than that it is there. A sniper rifle always counts as having one.
+fn rear_lens(points: &[Point], sniper: bool) -> Option<V> {
+    let scoped = points.iter().any(|p| p.first && p.name.starts_with("aap_scope"));
+    (scoped || sniper).then(|| {
+        let at = |n: &str| points.iter().find(|p| p.name == n).and_then(|p| Some(add(part_origin(points, p.part, 0)?, p.at)));
+        let rail = ["wap_scope", "wap_rail_optics", "wap_sight_r"].iter().find_map(|n| at(n)).unwrap_or([-0.10, 0.0, 0.080]);
+        add(rail, [-0.12, 0.0, 0.035])
+    })
 }
 
 /// Where the finger goes through the trigger guard: below the trigger's hinge.
@@ -1147,6 +1197,11 @@ impl Recoil {
     }
 }
 
+/// What the player chose for it.
+pub(super) fn recoil_strength() -> f32 {
+    [0.0, 0.5, 1.0, 1.6][vr::weapon_recoil() as usize & 3]
+}
+
 /// Moves the hands with the weapon that was fired. `turn` is the weapon's in the right hand.
 pub(super) fn recoil(targets: &mut [Option<Target>; 2], turn: Q, both: bool) {
     let mut state = RECOIL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1159,13 +1214,13 @@ pub(super) fn recoil(targets: &mut [Option<Target>; 2], turn: Q, both: bool) {
             vr::log_msg(&format!("vr: recoil shot={} rose to {:.1?}", state.shots, state.at));
         }
     }
-    let how = match vr::weapon_recoil() {
-        0 => return,
-        1 => 0.5,
-        2 => 1.0,
-        _ => 1.6,
-    };
+    let how = recoil_strength();
+    if how == 0.0 {
+        return;
+    }
     let [up, left, back] = state.at.map(|v| v * how);
+    // Through a scope the picture has a kick of its own.
+    let [up, left] = if scope::open() { [0.0; 2] } else { [up, left] };
     if let Some(right) = targets[1].filter(|_| up.abs() > 0.02 || left.abs() > 0.02 || back.abs() > 0.0001) {
         let weapon = qmul(right.rotation, turn);
         let axis = |v: V| qrot(weapon, v);
@@ -1218,6 +1273,9 @@ struct Barrel {
     at: V,
     ahead: V,
     axes: [V; 3],
+    /// The rear lens of its scope, and how much that enlarges in the title.
+    rear: Option<V>,
+    zoom: [f32; 2],
     /// Fires several pellets: each keeps the title's own direction, for their spread.
     pellets: bool,
     when: Instant,
@@ -1234,17 +1292,20 @@ fn by_barrel() -> bool {
 pub(super) fn note_muzzle(player: usize, carried: Option<&Carried>, right: Option<Target>, body: Matrix, cam: Matrix, moved: V) {
     let muzzle = GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| {
         carried.filter(|c| c.handle == g.handle)?;
-        Some((g.muzzle?, g.hash.and_then(spec).is_some_and(|s| s.shotgun)))
+        let spec = g.hash.and_then(spec);
+        Some((g.muzzle?, g.rear, spec.is_some_and(|s| s.shotgun), spec.map_or([3.2, 6.8], |s| s.zoom)))
     });
-    let barrel = muzzle.zip(carried).zip(right).zip(basis(body)).map(|((((m, pellets), c), right), axes)| {
+    let barrel = muzzle.zip(carried).zip(right).zip(basis(body)).map(|((((m, rear, pellets, zoom), c), right), axes)| {
         let out = |v: V| add(add(scale(axes[0], v[0]), scale(axes[1], v[1])), scale(axes[2], v[2]));
         let turn = qnorm(qmul(right.rotation, c.hold.turn));
-        let at = add(add(right.wrist, qrot(right.rotation, c.hold.origin)), qrot(turn, scale(m, c.hold.size)));
+        let at = |v: V| add(world(body[3]), out(add(add(right.wrist, qrot(right.rotation, c.hold.origin)), qrot(turn, scale(v, c.hold.size)))));
         let axis = |v: V| out(qrot(turn, v));
         Barrel {
             player,
             entity: c.entity,
-            at: add(world(body[3]), out(at)),
+            at: at(m),
+            rear: rear.map(at),
+            zoom,
             ahead: axis([1.0, 0.0, 0.0]),
             axes: [axis([1.0, 0.0, 0.0]), axis([0.0, 1.0, 0.0]), axis([0.0, 0.0, 1.0])],
             pellets,
@@ -1271,6 +1332,14 @@ pub(super) fn barrel_line() -> Option<(V, V)> {
     Some((b.at, unit(b.ahead)?))
 }
 
+/// The muzzle, the weapon's axes (ahead, to the left, up), the rear lens of its scope and how much that
+/// enlarges in the title, if it has one.
+pub(super) fn sight() -> Option<(V, [V; 3], V, [f32; 2])> {
+    let barrel = BARREL.lock().unwrap_or_else(|e| e.into_inner());
+    let b = barrel.as_ref().filter(|b| b.when.elapsed() < Duration::from_millis(150))?;
+    Some((b.at, b.axes, b.rear?, b.zoom))
+}
+
 /// Where a shot starts and ends when it leaves the barrel: as far as the title meant it to go.
 fn along_barrel(b: &Barrel, start: V, end: V) -> Option<(V, V)> {
     let range = length(sub(end, start));
@@ -1283,12 +1352,15 @@ fn along_barrel(b: &Barrel, start: V, end: V) -> Option<(V, V)> {
 /// Called before the title fires `weapon`; `shot` describes the shot. Layout from
 /// dariulone/VI-vr-port (GPL-3.0-or-later).
 pub fn aim_shot(weapon: usize, shot: usize) {
-    if !by_barrel() || !vr::larp_arms() || weapon < 65536 || !region(shot, 0x160, true) {
+    // Through the scope it goes where the cross is.
+    let scoped = scope::line();
+    if !(scoped.is_some() || by_barrel()) || !vr::larp_arms() || weapon < 65536 || !region(shot, 0x160, true) {
         return;
     }
     let Some(b) = (*BARREL.lock().unwrap_or_else(|e| e.into_inner())).filter(|b| b.when.elapsed() < Duration::from_millis(150)) else {
         return;
     };
+    let b = scoped.map_or(b, |(at, axes)| Barrel { at, ahead: axes[0], axes, ..b });
     let object = read::<usize>(weapon + 0x340).unwrap_or(0);
     if read::<usize>(shot + 0x50) != Some(b.player) || (object >= 65536 && object != b.entity) {
         return;
@@ -1335,12 +1407,13 @@ pub(super) fn note(player: usize, entity: usize, handle: u32, model: u32) {
                 .and_then(|(s, (_, at, n))| mech(&read_points(*at, *n), s));
             let muzzle = spec.and(skeleton.as_ref()).and_then(|(_, at, n)| muzzle(&read_points(*at, *n)));
             let finger = spec.and(skeleton.as_ref()).and_then(|(_, at, n)| finger(&read_points(*at, *n)));
+            let rear = spec.zip(skeleton.as_ref()).and_then(|(s, (_, at, n))| rear_lens(&read_points(*at, *n), s.sniper));
             let parts = mech.zip(skeleton).and_then(|(m, (_, at, n))| find_parts(at, n, &m));
             vr::log_msg(&format!(
-                "vr: gunplay weapon model={model:08x} hash={hash:08x?} name={} ammo={:?} mech={mech:.3?} muzzle={muzzle:.3?} finger={finger:.3?} parts={}",
+                "vr: gunplay weapon model={model:08x} hash={hash:08x?} name={} ammo={:?} mech={mech:.3?} muzzle={muzzle:.3?} finger={finger:.3?} scope={rear:.3?} parts={}",
                 spec.map_or("unknown", |s| s.name), ammo(handle), parts.is_some(),
             ));
-            Gun { entity, handle, model, hash, mech, parts, muzzle, finger }
+            Gun { entity, handle, model, hash, mech, parts, muzzle, finger, rear }
         });
         if let Some(old) = GUN.lock().unwrap_or_else(|e| e.into_inner()).replace(gun) {
             past.push(old);
@@ -1424,6 +1497,11 @@ pub(super) fn show(skeleton: usize, route: usize) {
     if slide > 0.0 || Instant::now() < until {
         if let Some(drum) = m.drum {
             parts.slide.iter().for_each(|b| put(b, drum.turn(slide), drum.hinge, drum.hinge, 1.0));
+        } else if m.bolt {
+            // Its handle goes up first.
+            let (up, back) = ((slide / LIFTS).min(1.0), ((slide - LIFTS) / (1.0 - LIFTS)).max(0.0));
+            let (turn, place) = (turn_about([1.0, 0.0, 0.0], HANDLE * up), sub(parts.slide_at, [back * m.slide_travel(), 0.0, 0.0]));
+            parts.slide.iter().for_each(|b| put(b, turn, parts.slide_at, place, 1.0));
         } else {
             let back = [-slide * m.slide_travel(), 0.0, 0.0];
             parts.slide.iter().for_each(|b| put(b, UNTURNED, [0.0; 3], back, 1.0));
@@ -1581,6 +1659,7 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         holds: MEASURED.lock().unwrap_or_else(|e| e.into_inner()).map_or(USUAL_HOLDS, |(h, _)| h),
         whole: vr::revolver_reload() != 0,
         pumped: vr::shotgun_pump() != 0,
+        bolted: vr::rifle_bolt() != 0,
         guided: vr::manual_reload() == 1,
     };
     let mut states = STATES.lock().unwrap_or_else(|e| e.into_inner());
@@ -1600,7 +1679,7 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
             // A magazine leaves the round in the chamber; a cylinder is emptied.
             Event::Eject => set_clip(&ammo, if mech.drum.is_some() { 0 } else { ammo.clip.min(1) }),
             Event::Hold => set_clip(&ammo, 0),
-            Event::Fill => set_clip(&ammo, if mech.drum.is_some() || mech.tube { state.loaded } else { ammo.max }),
+            Event::Fill => set_clip(&ammo, if mech.drum.is_some() || mech.tube || state.loaded > 0 { state.loaded } else { ammo.max }),
             _ => {}
         }
     }
@@ -2033,10 +2112,10 @@ mod tests {
         assert!(length(sub(a, b)) < by, "{a:?} != {b:?}");
     }
     fn pistol() -> Mech {
-        Mech { seat: [-0.01, 0.0, -0.02], up: unit([0.29, 0.0, 0.957]).unwrap(), travel: 0.10, slide: Some([0.0, 0.0, 0.03]), pistol: true, drum: None, tube: false, pump: false }
+        Mech { seat: [-0.01, 0.0, -0.02], up: unit([0.29, 0.0, 0.957]).unwrap(), travel: 0.10, slide: Some([0.0, 0.0, 0.03]), pistol: true, drum: None, tube: false, pump: false, bolt: false }
     }
     fn input(now: Instant) -> Input {
-        Input { now, left: Some(([0.3, 0.3, -0.5], UNTURNED)), at_belt: false, trigger: 0.0, button: false, clip: 5, total: 40, max: 17, down: [0.0, 0.0, -1.0], holds: USUAL_HOLDS, whole: false, pumped: true, guided: false }
+        Input { now, left: Some(([0.3, 0.3, -0.5], UNTURNED)), at_belt: false, trigger: 0.0, button: false, clip: 5, total: 40, max: 17, down: [0.0, 0.0, -1.0], holds: USUAL_HOLDS, whole: false, pumped: true, bolted: true, guided: false }
     }
     /// The wrist that holds a magazine upright `below` its seat and `aside` of it.
     fn wrist_for(m: &Mech, below: f32, aside: f32) -> (V, Q) {
@@ -2202,7 +2281,7 @@ mod tests {
             add(seat, [0.0, 0.013 * a.sin(), 0.013 * a.cos()])
         });
         let drum = Drum { way: ([1.0, 0.0, 0.0], -85.0), hinge: [0.02, 0.0, -0.01], chambers, count: 6 };
-        let m = Mech { seat, up: [1.0, 0.0, 0.0], travel: 0.04, slide: Some(seat), pistol: true, drum: Some(drum), tube: false, pump: false };
+        let m = Mech { seat, up: [1.0, 0.0, 0.0], travel: 0.04, slide: Some(seat), pistol: true, drum: Some(drum), tube: false, pump: false, bolt: false };
         // Open, the cylinder is at the weapon's left side.
         let side = drum.swung(seat, 1.0);
         assert!(side[1] > 0.025 && side[2] < 0.0);
@@ -2258,7 +2337,7 @@ mod tests {
         });
         let drum = Drum { way: ([1.0, 0.0, 0.0], -85.0), hinge: [0.02, 0.0, -0.01], chambers, count: 6 };
         near(drum.middle(), [0.02, 0.0, 0.02], 1e-5);
-        let m = Mech { seat, up: [1.0, 0.0, 0.0], travel: 0.04, slide: Some(seat), pistol: true, drum: Some(drum), tube: false, pump: false };
+        let m = Mech { seat, up: [1.0, 0.0, 0.0], travel: 0.04, slide: Some(seat), pistol: true, drum: Some(drum), tube: false, pump: false, bolt: false };
         let (turn, off) = in_hand(&m, &USUAL_HOLDS);
         let off = add(off, scale(qrot(turn, m.up), 0.016));
         let q = qmul(drum.turn(1.0), conj(turn));
@@ -2380,6 +2459,51 @@ mod tests {
     }
 
     #[test]
+    fn a_bolt_is_worked_after_each_shot() {
+        let m = Mech { pistol: false, bolt: true, ..pistol() };
+        let t0 = Instant::now();
+        let mut ms = 0;
+        let mut next = |s: &mut Reload, clip: i32, trigger: f32, back: f32| {
+            ms += 20;
+            let left = Some((sub(sub(m.slide.unwrap(), LEFT_PALM), [back, 0.0, 0.0]), UNTURNED));
+            s.step(&m, &Input { clip, max: 5, trigger, left, ..input(t0 + Duration::from_millis(ms)) })
+        };
+        let mut s = Reload::default();
+        assert!(next(&mut s, 5, 0.0, 0.0).events.is_empty());
+        assert_eq!(next(&mut s, 4, 0.0, 0.0).events, [Event::Hold]);
+        // Shut until the hand takes it. A little is not enough.
+        let o = next(&mut s, 0, 0.0, 0.0);
+        assert!(o.events.is_empty() && o.slide == 0.0 && !o.busy);
+        assert!(next(&mut s, 0, 1.0, 0.0).busy && next(&mut s, 0, 1.0, 0.03).slide > 0.4);
+        assert!(next(&mut s, 0, 0.0, 0.03).events.is_empty() && s.rack);
+        // Back, and home with the hand still on it.
+        next(&mut s, 0, 1.0, 0.0);
+        let o = next(&mut s, 0, 1.0, 0.07);
+        assert!(o.events.is_empty() && o.slide == 1.0);
+        assert_eq!(next(&mut s, 0, 1.0, 0.0).events, [Event::Rack, Event::Fill]);
+        assert!(s.loaded == 4 && !s.rack && next(&mut s, 4, 1.0, 0.0).events.is_empty() && s.loaded == 0);
+        next(&mut s, 4, 0.0, 0.0);
+        // Back, and let go of.
+        assert_eq!(next(&mut s, 3, 0.0, 0.0).events, [Event::Hold]);
+        next(&mut s, 0, 1.0, 0.0);
+        next(&mut s, 0, 1.0, 0.07);
+        assert_eq!(next(&mut s, 0, 0.0, 0.07).events, [Event::Rack, Event::Fill]);
+        assert!(s.loaded == 3 && next(&mut s, 3, 0.0, 0.0).slide == 0.0);
+        // Loaded by the title in between there is nothing left to do.
+        assert_eq!(next(&mut s, 2, 0.0, 0.0).events, [Event::Hold]);
+        assert!(next(&mut s, 5, 0.0, 0.0).events.is_empty() && !s.rack && s.loaded == 0);
+        // Nothing is held back where the title works it, nor after the last round.
+        let mut s = Reload::default();
+        for clip in [5, 4] {
+            assert!(s.step(&m, &Input { clip, bolted: false, ..input(t0) }).events.is_empty());
+        }
+        let mut s = Reload::default();
+        for clip in [1, 0] {
+            assert!(next(&mut s, clip, 0.0, 0.0).events.is_empty() && !s.rack);
+        }
+    }
+
+    #[test]
     fn a_shot_kicks_as_far_as_meant_and_comes_back() {
         let peak = |both: bool, shots: usize| {
             let mut r = Recoil { both, ..Recoil::default() };
@@ -2405,7 +2529,7 @@ mod tests {
 
     #[test]
     fn a_shot_leaves_the_barrel_as_far_as_the_title_meant() {
-        let b = Barrel { player: 1, entity: 2, at: [100.3, 50.2, 11.4], ahead: [0.0, 1.0, 0.0], axes: [[0.0; 3]; 3], pellets: false, when: Instant::now() };
+        let b = Barrel { player: 1, entity: 2, at: [100.3, 50.2, 11.4], ahead: [0.0, 1.0, 0.0], axes: [[0.0; 3]; 3], rear: None, zoom: [3.2, 6.8], pellets: false, when: Instant::now() };
         let (from, to) = along_barrel(&b, [100.0, 50.0, 11.7], [100.0, 150.0, 11.7]).unwrap();
         near(from, b.at, 1e-6);
         near(to, [100.3, 150.2, 11.4], 1e-3);
@@ -2420,6 +2544,22 @@ mod tests {
             p(1, true, "aap_barrel", [0.0; 3]), p(1, false, "wap_muzzle", [0.3, 0.0, 0.0]), p(1, false, "wpn_vfx_barrel", [0.05, 0.0, 0.0]),
         ];
         near(muzzle(&points).unwrap(), [0.4, 0.0, 0.05], 1e-6);
+    }
+
+    #[test]
+    fn a_scope_s_rear_lens_is_over_its_rail() {
+        let p = |part, first, name: &str, at| Point { part, first, name: name.into(), at };
+        let mut points = vec![
+            p(0, true, "wpn_root", [0.0; 3]), p(0, false, "wap_receiver", [-0.212, 0.0, 0.0]),
+            p(1, true, "aap_receiver", [0.0; 3]), p(1, false, "wap_railmount", [0.024, 0.0, 0.072]),
+            p(2, true, "aap_railmount", [0.0; 3]), p(2, false, "wap_rail_optics", [0.090, 0.0, 0.008]),
+        ];
+        assert!(rear_lens(&points, false).is_none());
+        near(rear_lens(&points, true).unwrap(), [-0.218, 0.0, 0.115], 1e-5);
+        points.push(p(3, true, "aap_scope", [0.0; 3]));
+        near(rear_lens(&points, false).unwrap(), [-0.218, 0.0, 0.115], 1e-5);
+        // Without a rail that is known it is where most have it.
+        near(rear_lens(&points[..1], true).unwrap(), [-0.22, 0.0, 0.115], 1e-5);
     }
 
     #[test]

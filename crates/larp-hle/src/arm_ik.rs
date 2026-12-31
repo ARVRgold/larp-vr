@@ -46,6 +46,10 @@ pub mod aim;
 pub mod testing;
 #[path = "threat.rs"]
 pub mod threat;
+#[path = "scope.rs"]
+pub mod scope;
+#[path = "damping.rs"]
+mod damping;
 #[path = "arsenal.rs"]
 pub mod arsenal;
 #[path = "atwheel.rs"]
@@ -102,6 +106,17 @@ fn world(row: [f32; 4]) -> V {
         row[1] + 32. * ((packed >> 16) as i16 as f32),
         row[2],
     ]
+}
+/// Where a camera of the title's is in the world.
+pub(crate) fn place(row: [f32; 4]) -> V {
+    world(row)
+}
+/// The headset's pose `q`, that of a camera with the axes `from` (right, ahead, up), turned as the
+/// camera is from there to `to`.
+pub(crate) fn turned_with(q: Q, from: [V; 3], to: [V; 3]) -> Q {
+    // In the headset's axes: right, up, back.
+    let [x, y, z] = [to[0], to[2], scale(to[1], -1.0)].map(|v| [dot(from[0], v), dot(from[2], v), -dot(from[1], v)]);
+    qnorm(qmul(q, qfrom_columns(x, y, z)))
 }
 fn basis(m: Matrix) -> Option<[V; 3]> {
     let a = [xyz(m[0]), xyz(m[1]), xyz(m[2])];
@@ -201,6 +216,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         let back = scale(qrot(c.hold.turn, [1.0, 0.0, 0.0]), gunplay::pumped());
         Hold { support: sub(c.hold.support, back), ..c.hold }
     }), stance);
+    damping::step(&mut targets, carried.filter(|c| gunplay::is_gun(c.handle)).map(|c| c.handle), supported, body, cam);
     let cs = vr::controller_state();
     let pistol = carried.filter(|c| gunplay::is_pistol(c.handle));
     let catches = cs.squeeze[1] > 0.4 || cs.right_trigger > 0.15;
@@ -213,6 +229,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         gunplay::recoil(&mut targets, c.hold.turn, supported);
     }
     gunplay::note_muzzle(player, carried.as_ref(), targets[1], body, cam, moved);
+    scope::look(cam, supported);
     // The aim follows the weapon in the hand also while the title does not draw it.
     if let Some((c, right)) = carried.zip(targets[1]).filter(|(c, _)| c.drawn.elapsed() > Duration::from_millis(60)) {
         let muzzle = qrot(right.rotation, qrot(c.hold.turn, [1.0, 0.0, 0.0]));

@@ -218,6 +218,23 @@ fn pitched_yaw() -> bool {
     *PITCHED.get_or_init(|| std::env::var("LARP_PITCHED_YAW").as_deref() == Ok("1"))
 }
 
+/// Puts the camera at `at` in the world, looking along `axes` (right, ahead, up). Returns how far it
+/// went, and the pose its picture has for the headset, `head_q` being that of the camera until now with
+/// the head's `roll`.
+fn through_scope(f: &mut [[f32; 4]; 4], roll: f32, head_q: [f32; 4], at: [f32; 3], axes: [[f32; 3]; 3]) -> ([f32; 3], [f32; 4]) {
+    let mut head = *f;
+    stereo_eye::apply(&mut head, roll, 0.0);
+    let was = crate::arm_ik::place(f[3]);
+    let moved: [f32; 3] = std::array::from_fn(|i| at[i] - was[i]);
+    for i in 0..3 {
+        f[3][i] += moved[i];
+        for (row, axis) in f.iter_mut().zip(axes) {
+            row[i] = axis[i];
+        }
+    }
+    (moved, crate::arm_ik::turned_with(head_q, [head[0], head[1], head[2]].map(|r| [r[0], r[1], r[2]]), axes))
+}
+
 /// On foot, the stick pitches the base camera. Turn around that camera's
 /// up axis, then nod around the turned right axis. Rotating around world Z
 /// instead makes the centre of the scene trace an arc when looking sideways.
@@ -545,6 +562,8 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         if vr_fov >= 55.0 {
             let fov_ptr = unsafe { (frame as *mut u8).add(0x50).cast::<f32>() };
             let cur_fov = unsafe { fov_ptr.read_unaligned() };
+            #[cfg(feature = "lab")]
+            crate::arm_ik::lab::lens(cur_fov);
             // A close-up's narrow lens is no scope: life-size, the player stands where the camera does.
             let least = if larp_gpu::vr::life_size_cutscene() { 1.0 } else { 30.0 };
             aim_zoom = !cur_fov.is_finite() || cur_fov < least;
@@ -895,20 +914,33 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             crate::arm_ik::camera(*f, total_delta);
         }
         look_from_outside(f);
+        // Through a rifle's scope the camera goes to its muzzle and looks along it, for both eyes.
+        let scope = crate::arm_ik::scope::view().filter(|_| !is_third_person && !in_vehicle && !in_cutscene && shot == Shot::Eyes);
+        let scope = scope.map(|s| {
+            let (moved, q) = through_scope(f, hd.roll, hd.head_q, s.at, s.axes);
+            for i in 0..3 {
+                total_delta[i] += moved[i];
+            }
+            // SAFETY: the same camera's lens as above.
+            unsafe { (frame as *mut u8).add(0x50).cast::<f32>().write_unaligned(s.fov) };
+            aim_zoom = true;
+            (q, hd.aim.through(s.lens))
+        });
 
         // 3. True Geometric Stereo (AER / Synced Sequential) eye shift + bit-exact OpenXR pose
         //    tag stamped into `camFrame.near` bits `1..6` (64-slot ring) for ALL VR modes (Depth 3D,
         //    Mono, AER, Synced) so `dlssfg` binds the exact rendered `head_q` directly to each frame!
         // A scope's picture is a window straight ahead, not the view.
         let tilt = if aim_zoom { 0.0 } else { larp_gpu::vr::view_tilt_rad() };
-        let pose_tag = larp_gpu::vr::stamp_cam_render_pose_q(hd.head_q, hd.local_epoch, hd.aim.tilted(tilt));
+        let (drawn_q, aim) = scope.unwrap_or((hd.head_q, hd.aim.tilted(tilt)));
+        let pose_tag = larp_gpu::vr::stamp_cam_render_pose_q(drawn_q, hd.local_epoch, aim);
         let eye_center = f[3];
         let shifted = larp_gpu::vr::aer_next_eye_shift();
         let eye_bit = if let Some((eye, eye_shift_m)) = shifted {
             // Keep 6DoF and the controller anchor in their original basis.
             // Roll the actual camera before separating the eyes, so the stereo
             // baseline is horizontal in render space at any head tilt.
-            let eye_delta = stereo_eye::apply(f, hd.roll, eye_shift_m);
+            let eye_delta = if scope.is_some() { [0.0; 3] } else { stereo_eye::apply(f, hd.roll, eye_shift_m) };
             stereo_eye::cant_yaw(f, larp_gpu::vr::asym_aer_cant_rad(eye as usize));
             for i in 0..3 {
                 total_delta[i] += eye_delta[i];
@@ -1081,6 +1113,33 @@ pub unsafe fn install(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scope_s_picture_has_the_rifle_s_pose_however_the_head_is_tilted() {
+        let level = [[1.0, 0.0, 0.0, 7.0], [0.0, 1.0, 0.0, 8.0], [0.0, 0.0, 1.0, 9.0], [3.0, 5.0, 1.7, 0.0]];
+        // Ten degrees to the right of where the head looks.
+        let (s, c) = 10f32.to_radians().sin_cos();
+        let axes = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]];
+        let half = 5f32.to_radians().sin_cos();
+        for tilt in [0.0f32, 25.0, -40.0] {
+            let roll = tilt.to_radians();
+            let (rs, rc) = (roll * 0.5).sin_cos();
+            let mut f = level;
+            let (moved, q) = through_scope(&mut f, roll, [0.0, 0.0, rs, rc], [3.2, 5.9, 1.6], axes);
+            for (a, b) in moved.into_iter().zip([0.2, 0.9, -0.1]) {
+                approx_eq(a, b);
+            }
+            // The camera is the rifle's, with the tags of its rows, and to the right is a turn about up.
+            for i in 0..3 {
+                assert_eq!([f[i][0], f[i][1], f[i][2]], axes[i]);
+                assert_eq!(f[i][3], level[i][3]);
+                approx_eq(f[3][i], [3.2, 5.9, 1.6][i]);
+            }
+            for (a, b) in q.into_iter().zip([0.0, -half.0, 0.0, half.1]) {
+                approx_eq(a, b);
+            }
+        }
+    }
 
     fn banked_frame(pitch_deg: f32, roll_deg: f32) -> [[f32; 4]; 4] {
         // Level base facing +X: right=(0,-1,0), fwd=(1,0,0), up=(0,0,1).

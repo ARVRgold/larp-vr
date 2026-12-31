@@ -281,6 +281,12 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         key("Hold right trigger and swing", "Hit with your hand", pad::RIGHT_TRIGGER, "With empty hands or a knife: hold the trigger and swing your hand."),
         key("Y while you aim", "Last weapon", pad::Y | pad::LEFT_TRIGGER, "Changes to the weapon you had before."),
     ]);
+    if vr::rifle_scope() != 0 {
+        weapons.extend(scope(vr::rifle_scope()));
+    }
+    if vr::manual_reload() != 0 && vr::rifle_bolt() != 0 {
+        weapons.push(key("Left grip at a rifle's bolt", "Load the next round", pad::LEFT_GRIP, "Rifles with a bolt: after each shot take it with the left hand, pull it back and push it home, or let go. B works it as well."));
+    }
     if vr::gun_threat() != 0 {
         weapons.push(key("Point your gun at someone", "Threaten them", pad::RIGHT_GRIP, "Keep it on them for a moment and they notice, on foot and from the car. Lower it and it is over. No button is needed."));
     }
@@ -371,6 +377,18 @@ fn fists() -> [Key; 2] {
     [
         key("Trigger and a swing", "Punch", pad::LEFT_TRIGGER | pad::RIGHT_TRIGGER, "With empty hands: hold a trigger to make a fist and hit somebody with it. It lands where your hand does, and a fast one hurts more. An open hand only pushes them away."),
         key("Fists before your face", "Block", pad::FACE, "Hold both hands up in front of your face: blows hardly hurt you then. A with the left stick to a side still dodges."),
+    ]
+}
+
+/// Looking through a rifle's scope.
+fn scope(how: u32) -> [Key; 2] {
+    [
+        match how {
+            1 => key("Rifle at your eye", "Look through the scope", pad::FACE, "Raise a rifle with a scope to your eye as if to look through it. The scope points where the rifle does. The left trigger opens it as well, wherever you hold the rifle."),
+            2 => key("Left grip on the rifle", "Look through the scope", pad::LEFT_GRIP, "Bring the left hand to the front of a rifle with a scope and hold the grip. The scope points where the rifle does. The left trigger opens it as well."),
+            _ => key("Rifle at your eye, or left grip", "Look through the scope", pad::FACE | pad::LEFT_GRIP, "Raise a rifle with a scope to your eye, or hold the left grip with the left hand at the front of the rifle. The scope points where the rifle does. The left trigger opens it as well."),
+        },
+        key("Left grip + stick in the scope", "Zoom", LEFT_HAND, "While you look through the scope: hold the left grip and push the left stick up to see closer. Push it up again to go back."),
     ]
 }
 
@@ -930,6 +948,8 @@ mod tests {
             vr::set_hand_steering(way / 288 % 4 * 50);
             vr::set_phone_hand(way / 1152);
             vr::set_hand_grab(way / 4 % 2);
+            vr::set_rifle_scope(way / 2 % 4);
+            vr::set_rifle_bolt(way / 4 % 2);
             check();
         }
     }

@@ -11,6 +11,7 @@
 //! through its presents instead. Only the orientation is led. The position is not warped by the
 //! headset, so noise in a predicted position would show as a moving world.
 use super::openxr::XrQuaternionf;
+use super::scope::ScopeLens;
 use super::{CAM_POSE_SLOTS, q_conj, q_mul, q_nlerp, q_norm};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -46,6 +47,8 @@ pub struct HeadAim {
     eye: Option<[f32; 3]>,
     /// How far the camera was pitched down from the head's pose (View Tilt, radians).
     tilt: f32,
+    /// The camera looks through a scope and not with the head.
+    lens: Option<ScopeLens>,
 }
 impl HeadAim {
     pub const NONE: Self = Self {
@@ -54,6 +57,7 @@ impl HeadAim {
         space: 0,
         eye: None,
         tilt: 0.0,
+        lens: None,
     };
     pub(super) fn new(base: i64, q: XrQuaternionf, space: u32) -> Self {
         Self {
@@ -62,6 +66,7 @@ impl HeadAim {
             space,
             eye: None,
             tilt: 0.0,
+            lens: None,
         }
     }
     /// The same aim, for a camera put at this head position.
@@ -72,8 +77,15 @@ impl HeadAim {
     pub fn tilted(self, tilt: f32) -> Self {
         Self { tilt, ..self }
     }
+    /// The same moment, for a camera that looks through a scope.
+    pub fn through(self, lens: ScopeLens) -> Self {
+        Self { eye: None, tilt: 0.0, lens: Some(lens), ..self }
+    }
     pub(super) fn tilt(&self) -> f32 {
         self.tilt
+    }
+    pub(super) fn lens(&self) -> Option<ScopeLens> {
+        self.lens
     }
     pub(super) fn eye(&self, space: u32) -> Option<[f32; 3]> {
         self.eye.filter(|_| self.space == space)
@@ -87,6 +99,11 @@ pub(super) fn stamp(tag: u32, aim: HeadAim) {
 /// The aim behind a tagged near plane (bits `1..6`, as `lookup_stamped_pose`).
 pub(super) fn lookup(near: f32) -> HeadAim {
     AIMS.lock().unwrap_or_else(|e| e.into_inner())[(near.to_bits() >> 1) as usize & 63]
+}
+
+/// The scope the camera behind a pose tag looks through.
+pub(super) fn lens(tag: u32) -> Option<ScopeLens> {
+    AIMS.lock().unwrap_or_else(|e| e.into_inner())[tag as usize % CAM_POSE_SLOTS].lens
 }
 
 fn angle(a: XrQuaternionf, b: XrQuaternionf) -> f32 {
@@ -250,7 +267,8 @@ impl Lead {
         self.report.lead.push(self.lead as f32 * 1e-6);
         let [x, y, z, w] = s.aim.measured;
         let stock = angle(XrQuaternionf { x, y, z, w }, s.head).to_degrees();
-        if stock >= 1.0 {
+        // Through a scope the picture is where the rifle points, not the head.
+        if stock >= 1.0 && s.aim.lens.is_none() {
             self.report.stock.push(stock);
             self.report.gap.push(angle(s.drawn, s.head).to_degrees());
         }

@@ -212,7 +212,9 @@ pub fn record(center: Matrix, vfov: f32, tag: u32, space: u32) {
     if !center.iter().flatten().all(|v| v.is_finite()) {
         return;
     }
-    let cam = eyes(center, super::ipd_mm() * 0.0005 * super::world_scale());
+    // A scope shows both eyes one picture.
+    let half = if super::pose_lead::lens(tag).is_some() { 0.0 } else { super::ipd_mm() * 0.0005 * super::world_scale() };
+    let cam = eyes(center, half);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let mut g = LEDGER.lock().unwrap_or_else(|e| e.into_inner());
     // The lighting culler uses LAST on the update thread while the replay

@@ -37,6 +37,8 @@ option!(PISTOL_SPIN, pistol_spin, set_pistol_spin, 1, 1);
 option!(REVOLVER_RELOAD, revolver_reload, set_revolver_reload, 1, 1);
 // Pump shotguns: 0 the title pumps, 1 the left hand does after each shot.
 option!(SHOTGUN_PUMP, shotgun_pump, set_shotgun_pump, 1);
+// Bolt-action rifles, with Manual Reload: 0 the title works the bolt, 1 the left hand does after each shot.
+option!(RIFLE_BOLT, rifle_bolt, set_rifle_bolt, 1);
 // Whether the weapon in the hand takes the newest camera's place instead of the last arm pose's.
 option!(WEAPON_SYNC, weapon_sync, set_weapon_sync, 1, 1);
 // How hard a shot throws the weapon in the hands: 0 not at all, 1 light, 2 medium, 3 strong.
@@ -51,6 +53,16 @@ option!(BODY_IK, body_ik, set_body_ik, 2);
 // The player's body turns after the head: 0 not at all, 1 once the head is 45 degrees off,
 // 2 always.
 option!(BODY_TURN, body_turn, set_body_turn, 2, 1);
+// How a rifle's scope is looked through: 0 as the title has it, with the left trigger and by the head;
+// else along the rifle, 1 with the scope at the eye, 2 with the left grip closed on the rifle, 3 with
+// either. Only with [`one_job_per_hand`] and in Native Stereo.
+option!(RIFLE_SCOPE, rifle_scope, set_rifle_scope, 3, 3);
+// Its two enlargements: 0 those of the title's own scope on that rifle, 1 3x and 6x, 2 4x and 8x,
+// 3 6x and 12x, 4 8x and 16x.
+option!(SCOPE_ZOOM, scope_zoom, set_scope_zoom, 4);
+// How much of the hand's trembling is held back (percent): through a scope, and otherwise.
+option!(SCOPE_DAMPING, scope_damping, set_scope_damping, 200, 100);
+option!(WEAPON_DAMPING, weapon_damping, set_weapon_damping, 200, 100);
 // How much larger what a hand holds is drawn: 5% each.
 option!(HELD_LARGER, held_larger, set_held_larger, 4);
 pub fn held_size() -> f32 {

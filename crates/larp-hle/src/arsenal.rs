@@ -238,6 +238,12 @@ fn equip(base: usize, id: u32, manager: usize, item: usize) -> bool {
     ask(equip + 0x10, item + 0x20, 0, &mut request) != 0
 }
 
+#[cfg(feature = "lab")]
+pub(super) fn hold(base: usize, id: u32, hash: u32) -> bool {
+    let (inventory, manager) = (part_of(base, INVENTORY.1, id), part_of(base, WEAPON_MANAGER.1, id));
+    inventory >= 65536 && manager >= 65536 && own(base, inventory, hash).is_some_and(|item| equip(base, id, manager, item))
+}
+
 /// After the title's own tick, on its thread.
 pub fn tick() {
     let base = BASE.load(Acquire);

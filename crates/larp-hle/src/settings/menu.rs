@@ -96,6 +96,7 @@ fn turn_page(s: &mut State, step: isize) {
     s.menu.page = tabs[(at + step).rem_euclid(tabs.len() as isize) as usize];
 }
 
+const DAMPING_STEPS: &[u32] = &[0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200];
 const HAND_STEERING_STEPS: &[u32] = &[0, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 175, 200];
 const VR_VFOV_CLAMP_STEPS: &[u32] = &[105, 100, 95, 90, 85, 80, 75, 70, 65, 0];
 const VR_SCALE_STEPS: &[f32] = &[0.50, 0.75, 0.85, 1.00, 1.15, 1.25, 1.50, 2.00];
@@ -289,7 +290,12 @@ enum VrRow {
     ManualReload,
     RevolverReload,
     WeaponRecoil,
+    RifleScope,
+    ScopeZoom,
+    ScopeDamping,
+    WeaponDamping,
     ShotgunPump,
+    RifleBolt,
     WeaponSync,
     WeaponFingers,
     HandFingers,
@@ -381,7 +387,12 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::ManualReload,
     VrRow::RevolverReload,
     VrRow::WeaponRecoil,
+    VrRow::RifleScope,
+    VrRow::ScopeZoom,
+    VrRow::ScopeDamping,
+    VrRow::WeaponDamping,
     VrRow::ShotgunPump,
+    VrRow::RifleBolt,
     VrRow::WeaponSync,
     VrRow::WeaponFingers,
     VrRow::HandFingers,
@@ -838,6 +849,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::HandPeople => vec!["Off".into(), "Hold in the Hand".into(), "Carry on the Shoulder".into()],
         VrRow::HandFists | VrRow::GunThreat => vec!["Off".into(), "On".into()],
         VrRow::ButtonLayout => vec!["Classic".into(), "One Job Per Hand".into()],
+        VrRow::ScopeDamping | VrRow::WeaponDamping => DAMPING_STEPS.iter().map(|n| if *n == 0 { "Off".into() } else { format!("{n}%") }).collect(),
         VrRow::HandSteering => HAND_STEERING_STEPS.iter().map(|n| if *n == 0 { "Off".into() } else { format!("{n}%") }).collect(),
         VrRow::DpadMod => vec!["Thumbrest".into(), "A + B Touch".into(), "Both (Thumbrest or A+B)".into(), "Off (Physical D-Pad)".into(), "Thumbrest (Idle Right Stick)".into(), "Right Stick Click (Hold)".into()],
         VrRow::Recenter => vec!["Recenter Now".into()],
@@ -848,7 +860,10 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::AimDot => vec!["Off".into(), "Dot".into(), "Crosshair".into(), "Large Crosshair".into()],
         VrRow::RevolverReload => vec!["Round by Round".into(), "All Together".into()],
         VrRow::WeaponRecoil => vec!["Off".into(), "Light".into(), "Medium".into(), "Strong".into()],
+        VrRow::RifleBolt => vec!["Automatic".into(), "By Hand".into()],
         VrRow::ShotgunPump => vec!["Automatic".into(), "By Hand".into()],
+        VrRow::ScopeZoom => vec!["As the Game Has It".into(), "3x and 6x".into(), "4x and 8x".into(), "6x and 12x".into(), "8x and 16x".into()],
+        VrRow::RifleScope => vec!["As the Game Has It".into(), "At Your Eye".into(), "Left Grip".into(), "Eye or Left Grip".into()],
         VrRow::WeaponSync => vec!["Last Hand Pose".into(), "Newest".into()],
         VrRow::BodyModel => vec!["Old Arms".into(), "New Arms".into(), "New Arms + Body".into()],
         VrRow::HeldSize | VrRow::PistolSize => (0..=4).map(|n| format!("{}%", 100 + 5 * n)).collect(),
@@ -1032,6 +1047,11 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::VehicleHands => vr::vehicle_hands() as usize,
         VrRow::StickDrives => vr::stick_drives() as usize,
         VrRow::ShotgunPump => vr::shotgun_pump() as usize,
+        VrRow::RifleBolt => vr::rifle_bolt() as usize,
+        VrRow::RifleScope => vr::rifle_scope() as usize,
+        VrRow::ScopeZoom => vr::scope_zoom() as usize,
+        VrRow::ScopeDamping => nearest_u32(DAMPING_STEPS, vr::scope_damping()),
+        VrRow::WeaponDamping => nearest_u32(DAMPING_STEPS, vr::weapon_damping()),
         VrRow::WeaponSync => vr::weapon_sync() as usize,
         VrRow::WeaponRecoil => vr::weapon_recoil() as usize,
         VrRow::RevolverReload => vr::revolver_reload() as usize,
@@ -1432,6 +1452,11 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::VehicleHands => vr::set_vehicle_hands(idx as u32),
         VrRow::StickDrives => vr::set_stick_drives(idx as u32),
         VrRow::ShotgunPump => vr::set_shotgun_pump(idx as u32),
+        VrRow::RifleBolt => vr::set_rifle_bolt(idx as u32),
+        VrRow::RifleScope => vr::set_rifle_scope(idx as u32),
+        VrRow::ScopeZoom => vr::set_scope_zoom(idx as u32),
+        VrRow::ScopeDamping => vr::set_scope_damping(DAMPING_STEPS[idx.min(DAMPING_STEPS.len() - 1)]),
+        VrRow::WeaponDamping => vr::set_weapon_damping(DAMPING_STEPS[idx.min(DAMPING_STEPS.len() - 1)]),
         VrRow::WeaponSync => vr::set_weapon_sync(idx as u32),
         VrRow::WeaponRecoil => vr::set_weapon_recoil(idx as u32),
         VrRow::RevolverReload => vr::set_revolver_reload(idx as u32),
@@ -1565,6 +1590,12 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::BodyTurn => ("Body Follows Head", "Turns your body after your head, so that your shoulders stay behind your hands: past 45 degrees to a side, or always."),
         VrRow::RevolverReload => ("Revolver Reload", "Round by round, each into its own chamber, or all of them in one go as with a speedloader."),
         VrRow::WeaponRecoil => ("Weapon Recoil", "Each shot throws the weapon up and back in your hands. Held with both it stays steadier."),
+        VrRow::RifleScope => ("Rifle Scope", "How you look through a rifle's scope. At Your Eye: raise it. Left Grip: hold the grip at the front of the rifle. The left trigger works with both. As the Game Has It: it follows your head. Needs Native Stereo."),
+        VrRow::ScopeZoom => ("Scope Zoom", "How much a rifle's scope enlarges. In the game most go from 3x to 7x and the Fairview FF-50 from 5x to 12x. In the scope, left grip + left stick up changes between the two."),
+        VrRow::ScopeDamping => ("Scope Damping", "Holds back the trembling of your hands while you look through a scope, which enlarges it. When you turn the rifle quickly it follows at once. More percent is calmer."),
+        VrRow::WeaponDamping => ("Weapon Damping", "Holds back the trembling of your hands in every gun you aim without a scope. When you turn it quickly it follows at once. More percent is calmer."),
+        VrRow::RifleBolt if by_hand => ("Rifle Bolt", "Bolt-action rifles, with Manual Reload on. By hand: after each shot take the bolt with the left grip, pull it back and let go or push it home. B works it too."),
+        VrRow::RifleBolt => ("Rifle Bolt", "Bolt-action rifles, with Manual Reload on. By hand: after each shot take the bolt with the left trigger, pull it back and let go or push it home. A click of the right stick works it too."),
         VrRow::ShotgunPump if by_hand => ("Shotgun Pump", "By hand: after each shot pull the fore-end back and push it ahead with the left hand, or press B."),
         VrRow::ShotgunPump => ("Shotgun Pump", "By hand: after each shot pull the fore-end back and push it ahead with the left hand, or click the right stick."),
         VrRow::WeaponSync => ("Weapon Sync", "Newest keeps the weapon still in your hand while you walk. If it shakes, try the other."),
@@ -2694,14 +2725,14 @@ fn vr_value_at(item: VrRow) -> u16 {
 fn left_out(item: VrRow) -> bool {
     match item {
         VrRow::DpadMod | VrRow::PhoneControls => larp_gpu::vr::one_job_per_hand(),
-        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
+        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
         _ => false,
     }
 }
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
+        VrRow::HandSteering | VrRow::VehicleHands | VrRow::StickDrives | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
         _ if left_out(item) => ("Classic only", Tone::Fixed),
         VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists
         | VrRow::ViewTilt | VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => ("restart", Tone::Later),
