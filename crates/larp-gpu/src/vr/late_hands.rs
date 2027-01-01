@@ -295,6 +295,8 @@ const TURNS: f32 = 1.2;
 const TREMBLE: (f32, f32) = (0.0015, 0.007);
 /// The forearm's half width, and how far the boxes reach past what they hold (m).
 const ARM: f32 = 0.085;
+/// As far around an elbow its skin is taken for the forearm's (m).
+const ELBOW: f32 = 0.08;
 /// Less than this nobody sees (m, radians).
 const NOTHING: (f32, f32) = (0.0004, 0.0008);
 
@@ -666,7 +668,10 @@ impl Track {
         }
         let mut count = [0usize; 2];
         if let Some(skin) = &self.skin {
-            let hands = skin.hands.iter().flatten().take(HAND_LIMBS);
+            // All around an elbow goes along with the forearm, as little as that moves there: else a strip
+            // of thick skin stays behind while its old place is cleared, and the arm is torn open.
+            let elbows = [0, 1].map(|k| hands.0[k].filter(|_| !skin.hands[k].is_empty()).map(|h| Limb { ends: [h.elbow; 2], thick: [ELBOW; 2] }));
+            let hands = elbows.iter().flatten().chain(skin.hands.iter().flatten()).take(HAND_LIMBS);
             for (n, limb) in hands.map(|l| (0, l)).chain(skin.body.iter().take(BODY_LIMBS).map(|l| (1, l))) {
                 let row = THING_ROWS + 14 + 2 * (count[0] + count[1]);
                 for e in 0..2 {
@@ -763,12 +768,12 @@ pub(super) mod tests {
     const PISTOL: Crate = Crate { at: [0.17, 0.07, 0.0], axes: AXES, half: [0.10, 0.025, 0.014] };
     /// Its stock reaches back to beside the eye.
     const RIFLE: Crate = Crate { at: [0.12, 0.06, 0.0], axes: AXES, half: [0.42, 0.05, 0.02] };
-    const ELBOW: V = [0.24, -0.38, -0.10];
+    const BENDS: V = [0.24, -0.38, -0.10];
     const NARROW: f32 = 0.055;
 
     /// A right hand with a pistol or a rifle, for the pictures.
     #[derive(Clone, Copy)]
-    pub(in super::super) struct Wrist(Pose, bool);
+    pub(in super::super) struct Wrist(Pose, bool, V);
     #[derive(Clone, Copy)]
     pub(in super::super) struct Map(Pose);
     impl Map {
@@ -789,23 +794,29 @@ pub(super) mod tests {
             let q = q_mul(q_mul(q(turn[0], AXES[1]), q(turn[1], AXES[0])), q(turn[2], AXES[2]));
             // Ahead, up, right.
             let m = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]].map(|v| q_rotate(q, v));
-            Self(Pose { at, m }, false)
+            Self(Pose { at, m }, false, [BENDS[0].copysign(at[0]), BENDS[1], BENDS[2]])
         }
         pub(in super::super) fn rifle(self, yes: bool) -> Self {
-            Self(self.0, yes)
+            Self(self.0, yes, self.2)
+        }
+        pub(in super::super) fn bent_at(self, elbow: V) -> Self {
+            Self(self.0, self.1, elbow)
         }
         fn thing(&self) -> Crate {
             if self.1 { RIFLE } else { PISTOL }
         }
         pub(in super::super) fn between(a: &Self, b: &Self, t: f32) -> Self {
-            Self(Pose::between(&a.0, &b.0, t), a.1)
+            Self(Pose::between(&a.0, &b.0, t), a.1, a.2)
         }
         /// The controller sits a little ahead of the wrist.
         pub(in super::super) fn grip(&self) -> (V, Q) {
             (self.0.put([0.07, 0.01, 0.0]), self.0.turn())
         }
-        fn elbow(&self) -> V {
-            [ELBOW[0].copysign(self.0.at[0]), ELBOW[1], ELBOW[2]]
+        pub(in super::super) fn elbow(&self) -> V {
+            self.2
+        }
+        pub(in super::super) fn at(&self) -> V {
+            self.0.at
         }
         pub(in super::super) fn with(&self, left: &Self) -> Hands {
             Hands([left.hands().0[1], self.hands().0[1]], 0)
