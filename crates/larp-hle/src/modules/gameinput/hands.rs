@@ -367,10 +367,11 @@ impl Hands {
         let drives = i.place == Place::Wheel && !i.phone;
         // The left one is the brake, also with a weapon out: that aims with the hand.
         for (whose, (pull, gun)) in self.whose.iter_mut().zip(i.triggers.into_iter().zip([false, i.gun])) {
-            whose.step(pull, drives && (gun || ((right || bare) && i.wheel)));
+            // The one that puts the phone away is the gun's from then on.
+            whose.step(pull, drives && (gun || ((right || bare) && i.wheel)) || gun && left_phone && i.place == Place::Wheel);
         }
         out.left_trigger = if self.whose[0] == Whose::Gun { 0.0 } else { i.triggers[0] };
-        out.right_trigger = if i.phone && i.gun { 0.0 } else { self.trigger(drives && right, i, now) };
+        out.right_trigger = if left_phone && i.gun { 0.0 } else { self.trigger(drives && right, i, now) };
         if drives {
             // Its times are its own.
             let (wheel, shoots, aims) = self.right_grip(i, now);

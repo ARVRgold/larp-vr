@@ -423,7 +423,7 @@ impl Hands {
         let mut felt = [None; 2];
         let on = vr::hand_people() != 0 && !vr::in_vehicle();
         // With a weapon out the button for a grapple shoots.
-        let able = on && vr::current_weapon() == 0;
+        let able = on && vr::current_weapon() == 0 && !fish::held_by(0);
         for k in 0..2 {
             felt[k] = self.holds(base, k, &hands[k], on, now);
             let holds = matches!(self.grips[k], Grip::Holds { .. });

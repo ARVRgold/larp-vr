@@ -186,7 +186,7 @@ pub fn takes_trigger(side: usize) -> bool {
 
 /// The pad: with empty hands on foot the left trigger is the title's focus on somebody.
 pub fn sent(left_trigger: f32) {
-    if left_trigger > 0.3 && !vr::in_vehicle() && vr::current_weapon() == 0 {
+    if left_trigger > 0.3 && !vr::in_vehicle() && vr::current_weapon() == 0 && !fish::held_by(0) {
         FOCUSES.store(now_ms(), Release);
     }
 }
@@ -222,7 +222,7 @@ fn somebody(base: usize, frame: &Frame, names: &mut people::Names) -> bool {
 pub fn tick() {
     let base = BASE.load(Acquire);
     let on = base != 0 && vr::hand_gestures() != 0 && !vr::in_vehicle() && !vr::in_cutscene() && !vr::menu_open() && !vr::radial_wheel_open()
-        && vr::current_weapon() == 0 && !phone_out() && !people::carries() && climb::pushes().is_none() && swim::pushes().is_none();
+        && vr::current_weapon() == 0 && !fish::held_by(0) && !phone_out() && !people::carries() && climb::pushes().is_none() && swim::pushes().is_none();
     let Ok(mut store) = STORE.try_lock() else { return };
     let s = &mut *store;
     let now = Instant::now();

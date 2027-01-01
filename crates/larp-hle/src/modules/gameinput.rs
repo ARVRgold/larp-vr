@@ -3187,10 +3187,10 @@ mod host {
         let holds = crate::arm_ik::grab::holds(1) || crate::arm_ik::people::holds(1);
         let climbs = crate::arm_ik::climb::pushes().filter(|_| place == Place::Foot);
         let held = held.map(|held| held && climbs.is_none());
-        let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !(phone && phone_side == 1) && !holds && climbs.is_none() && !crate::arm_ik::people::carries() && !crate::arm_ik::food::reached());
+        let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !(phone && phone_side == 1) && !holds && climbs.is_none() && !crate::arm_ik::people::carries() && !crate::arm_ik::food::reached() && !crate::arm_ik::fish::cranks_next());
         // A hand with nothing else to do takes what lies in its reach.
         let empty = |side: usize| place == Place::Foot && climbs.is_none() && !(phone && phone_side == side) && !larp_gpu::vr::radial_wheel_open();
-        let held = crate::arm_ik::grab::claim(held, [empty(0) && !crate::arm_ik::gunplay::left_hand_busy(), empty(1) && (!armed || crate::arm_ik::grab::gun_near()) && at_holster.is_none()]);
+        let held = crate::arm_ik::grab::claim(held, [empty(0) && !crate::arm_ik::gunplay::left_hand_busy() && !crate::arm_ik::fish::held_by(0), empty(1) && (!armed || crate::arm_ik::grab::gun_near()) && at_holster.is_none()]);
         let (right, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(held[1], at_holster, now, crate::arm_ik::arsenal::ask);
         // Weapons are drawn where they are on the body. What lies there to pick up is the title's.
         let pickup = place == Place::Foot && !phone && crate::arm_ik::grab::pickup_near();

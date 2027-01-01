@@ -179,6 +179,14 @@ pub(crate) fn held_by(side: usize) -> bool {
     ROD.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|r| r.side == side && r.when.elapsed() < FRESH)
 }
 
+/// When the right hand last had nothing to do but the crank.
+static CRANKS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the right grip is for the crank alone: a line flies or is out, or the hand is right there.
+pub(crate) fn cranks_next() -> bool {
+    now_ms().saturating_sub(CRANKS.load(Relaxed)) < FRESH.as_millis() as u64
+}
+
 /// Whether the right hand turns the crank.
 pub(super) fn cranks() -> bool {
     KNOB.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|k| k.1.elapsed() < FRESH)
@@ -432,8 +440,8 @@ impl Fishing {
     }
 
     /// After the title's tick, on its thread. `closed`: the right grip, which this may have; `view`: the
-    /// camera.
-    pub(super) fn tick(&mut self, closed: bool, view: Option<Matrix>, now: Instant) {
+    /// camera; `feet`: the player's own point, for walking is no swing.
+    pub(super) fn tick(&mut self, closed: bool, view: Option<Matrix>, feet: V, now: Instant) {
         let rod = ROD.lock().unwrap_or_else(|e| e.into_inner()).filter(|r| vr::hand_fishing() != 0 && arsenal::rod() && !vr::in_vehicle() && now.saturating_duration_since(r.when) < FRESH);
         let rod = rod.filter(|r| read::<u32>(r.entity + 0x9c) == Some(r.handle));
         let Some((rod, [right, ahead, _])) = rod.zip(view.and_then(basis)) else {
@@ -451,7 +459,7 @@ impl Fishing {
         let at = world(rod.rows[3]);
         let tip = add(at, scale(axes[2], TIP));
         if self.path.back().is_none_or(|last| rod.when > last.0) {
-            self.path.push_back((rod.when, tip));
+            self.path.push_back((rod.when, sub(tip, feet)));
             while self.path.len() > 30 {
                 self.path.pop_front();
             }
@@ -556,6 +564,10 @@ impl Fishing {
         }
         let bones = self.rig.as_ref().and_then(|r| Some((r.2.place(0)?, r.2.place(1)?)));
         let palm = PALM.lock().unwrap_or_else(|e| e.into_inner()).filter(|p| p.1.elapsed() < FRESH).map(|p| p.0);
+        let close = bones.zip(palm).is_some_and(|((_, knob), palm)| length(sub(axes.map(|a| dot(a, sub(palm, at))), knob)) < REACH);
+        if close || self.out.is_some() || matches!(self.cast, Cast::Flies { .. }) {
+            CRANKS.store(now_ms(), Relaxed);
+        }
         let Some(((middle, knob), palm)) = bones.zip(palm).filter(|_| self.out.is_some() && rod.titles == 0) else {
             (self.crank, self.reaches, self.knob) = (None, false, None);
             GEARED_ON.store(0, Relaxed);

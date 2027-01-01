@@ -815,6 +815,11 @@ fn flying_hands(left: bool) -> [(&'static str, u32); 2] {
     }
 }
 
+/// What a step says and lights. Which hand has the stick depends on the aircraft they sit in.
+fn by_the_seat(step: &Step) -> (&'static str, u32) {
+    [false, true].iter().find_map(|&left| flying_hands(left).iter().position(|h| h.0 == step.on)).map_or((step.on, step.lit), |i| flying_hands(vr::stick_hand() == 0)[i])
+}
+
 /// The same with a helicopter and a plane that stand there, and the way up to jump ([`outing`]).
 fn flying_tour() -> Vec<Step> {
     let held = |at: Scene, step: Step| Step { at: Some(at), ..step };
@@ -1346,14 +1351,15 @@ impl Practice {
 
     fn panel(&self, blocked: Option<&'static str>) -> Panel {
         let step = &self.steps[self.at];
-        let mut lines = vec![span(1, step.on, Tone::Heading)];
+        let (on, lit) = by_the_seat(step);
+        let mut lines = vec![span(1, on, Tone::Heading)];
         lines.extend(wrap(step.does, 52).into_iter().take(2).map(|line| span(1, line, Tone::Text)));
         if self.done.is_some() {
             lines.push(span(1, "Well done!", Tone::Now));
         } else if let Some(first) = blocked {
             lines.push(span(1, first, Tone::Later));
         }
-        let mut panel = board(vec![span(1, "Practice", Tone::Heading), span(15, self.place(), Tone::Value)], step.lit, lines, "Both grips and A: next step   B: back   X: the menu, to stop");
+        let mut panel = board(vec![span(1, "Practice", Tone::Heading), span(15, self.place(), Tone::Value)], lit, lines, "Both grips and A: next step   B: back   X: the menu, to stop");
         if let Some((gun, touch)) = step.shows {
             panel.rows.insert(3, row(Band::Gun { gun, touch }, Vec::new()));
         }

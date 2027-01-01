@@ -66,7 +66,7 @@ pub(super) fn tick(base: usize, player: usize, hangs: bool) {
 pub(super) fn holds(held: [bool; 2], now: Instant) {
     if ITS.load(Acquire) != 0 {
         for (slot, held) in HELD.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().zip(held) {
-            if slot.is_none_or(|s| s.0 != held) {
+            if slot.map_or(held, |s| s.0 != held) {
                 *slot = Some((held, now));
             }
         }

@@ -33,6 +33,8 @@ pub enum Air {
 }
 static AIR: AtomicU32 = AtomicU32::new(0);
 static AIR_AT: AtomicU64 = AtomicU64::new(0);
+/// How often the player has hung from one.
+static HUNG: AtomicU32 = AtomicU32::new(0);
 
 /// How the player comes down, if at all.
 pub fn air() -> Air {
@@ -44,11 +46,11 @@ pub fn air() -> Air {
     }
 }
 
-/// Which way the player hangs from it, for the view to go along.
-pub fn heading() -> Option<f32> {
+/// Which way the player hangs from it, for the view to go along, and a number that is new each time.
+pub fn heading() -> Option<(u32, f32)> {
     let player = (vr::hand_chute() == 1 && air() == Air::Hangs).then(|| PLAYER.load(Acquire)).filter(|&p| p >= 65536)?;
     let [x, y, ..] = read::<Matrix>(player + 0x40)?[1];
-    (x.hypot(y) > 0.2).then(|| y.atan2(x))
+    (x.hypot(y) > 0.2).then(|| (HUNG.load(Acquire), y.atan2(x)))
 }
 
 /// On the title's own thread.
@@ -67,6 +69,7 @@ pub(super) fn tick(asked: &mut Option<Instant>, base: usize, player: usize, now:
     AIR_AT.store(now_ms(), Release);
     if AIR.swap(air as u32, AcqRel) != air as u32 {
         vr::log_msg(&format!("vr: parachute: {air:?}"));
+        HUNG.fetch_add(u32::from(air == Air::Hangs), AcqRel);
     }
     canopy::tick(base, player, air == Air::Hangs);
 }

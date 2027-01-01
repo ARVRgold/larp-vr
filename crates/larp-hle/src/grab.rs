@@ -269,7 +269,8 @@ pub fn claim(grips: [bool; 2], free: [bool; 2]) -> [bool; 2] {
     ASKED.store(super::now_ms(), Release);
     std::array::from_fn(|k| {
         FREE[k].store(free[k], Release);
-        mine[k] = grips[k].then(|| mine[k].unwrap_or(live && free[k] && NEAR[k].load(Acquire)));
+        // With a line in the water the right one is the crank's, also when it closes on the way there.
+        mine[k] = grips[k].then(|| mine[k].unwrap_or(live && (free[k] && NEAR[k].load(Acquire) || k == 1 && fish::cranks_next())));
         CLOSED[k].store(mine[k] == Some(true), Release);
         grips[k] && mine[k] != Some(true)
     })
@@ -845,7 +846,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let own = read::<[f32; 4]>(player + 0x70).map_or([0.0; 3], world);
     people::watch_scenes(base, player, own, now);
     if !s.fish.catch(base, player, own, |within| s.people.animals(base, own, within), now) {
-        s.fish.tick(closed[1], frame.map(|f| f.view), now);
+        s.fish.tick(closed[1], frame.map(|f| f.view), own, now);
     }
     s.throw.meets(base, player, |at| s.people.find(base, player, own, at), now);
     let mut presses = [false; 2];
