@@ -478,7 +478,8 @@ fn give_wanted(base: usize, player: usize, id: u32) {
     static NEW: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
     let mut new = NEW.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((hash, since)) = *new
-        && (since.elapsed() > MAKES_ROOM || arsenal::hold(base, id, hash))
+        // A fishing rod that is taken out while it is in the hand no longer hears the left trigger.
+        && (since.elapsed() > MAKES_ROOM || arsenal::in_hand(base, player) == hash || arsenal::hold(base, id, hash))
     {
         *new = None;
     }

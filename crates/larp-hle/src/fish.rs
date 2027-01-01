@@ -24,6 +24,8 @@ const LEANS: f32 = 0.12;
 /// The title needs so long to see the trigger, and a line in the water for the fish.
 const HOLDS: Duration = Duration::from_millis(250);
 const SETTLES: Duration = Duration::from_millis(1200);
+/// The title has the rod in its right hand until its left trigger is held with the line out.
+const CHANGES: Duration = Duration::from_millis(2500);
 const HOOKS: Duration = Duration::from_millis(250);
 const AGAIN: Duration = Duration::from_millis(900);
 /// How near the palm comes to the knob to take it, and how far from it the hand lets go (m).
@@ -222,6 +224,14 @@ impl Fishing {
         }
         OUT.store(self.out.is_some(), Relaxed);
         let ready = vr::playing_state().left_trigger > 0.4;
+        #[cfg(feature = "lab")]
+        {
+            static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let mask = (3..16u8).filter(|&n| offers(n)).fold(u32::from(ready), |m, n| m | 1 << n);
+            if LAST.swap(mask, Relaxed) != mask {
+                vr::log_msg(&format!("vr: lab: fishing: ready={ready} prompts={:?} side={}", (3..16u8).filter(|&n| offers(n)).collect::<Vec<_>>(), rod.side));
+            }
+        }
         self.cranked &= closed;
         let mut given = Given { ready, ..Given::default() };
         if let Some((since, _)) = self.out {
@@ -233,7 +243,7 @@ impl Fishing {
                 self.hooked = Some(now);
             }
             given.pulls = self.hooked.is_some_and(|h| now.saturating_duration_since(h) < HOOKS);
-            given.ready |= given.pulls;
+            given.ready |= given.pulls || rod.side == 1 && now.saturating_duration_since(since) < CHANGES;
         } else {
             self.hooked = None;
             let was = self.cast.back;
