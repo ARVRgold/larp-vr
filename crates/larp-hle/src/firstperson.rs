@@ -18,6 +18,8 @@ static EXPLICIT: AtomicBool = AtomicBool::new(false);
 /// The mode is ours, and what the title's was.
 static HELD: AtomicBool = AtomicBool::new(false);
 static SAVED: AtomicU32 = AtomicU32::new(0);
+/// The title has the view for a scene of its own, which breaks off in first person.
+static LENT: AtomicBool = AtomicBool::new(false);
 
 /// The option's value (`crate::settings`).
 pub fn set(on: bool) {
@@ -34,6 +36,17 @@ pub fn on() -> bool {
     ON.load(Ordering::Acquire)
 }
 
+/// The title's own view for a scene of its, and the player's eyes again after it.
+pub fn lend(scene: bool) {
+    if LENT.swap(scene, Ordering::AcqRel) != scene {
+        larp_gpu::vr::log_msg(if scene { "vr: the title has the view for its scene" } else { "vr: its scene is over" });
+    }
+}
+
+pub fn lent() -> bool {
+    LENT.load(Ordering::Acquire)
+}
+
 /// At the entry of the title's camera selector: the view mode at `mode`
 /// is made first person while the option is on, and the title's own again
 /// once it is off.
@@ -44,7 +57,7 @@ pub fn on() -> bool {
 pub unsafe fn selecting(mode: *mut u32) {
     // SAFETY: the caller's view mode.
     let now = unsafe { mode.read_unaligned() };
-    if on() {
+    if on() && !lent() {
         if now != FIRST_PERSON {
             if !HELD.swap(true, Ordering::Relaxed) {
                 SAVED.store(now, Ordering::Relaxed);
@@ -74,6 +87,11 @@ mod tests {
         set(true);
         assert_eq!(select(), FIRST_PERSON);
         // Held: a second look does not take 2 for the title's mode.
+        assert_eq!(select(), FIRST_PERSON);
+        // Lent for a scene, and held again.
+        lend(true);
+        assert_eq!([select(), select()], [1, 1]);
+        lend(false);
         assert_eq!(select(), FIRST_PERSON);
         set(false);
         assert_eq!(select(), 1);

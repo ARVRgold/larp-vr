@@ -321,7 +321,7 @@ fn beyond(at: V) -> f32 {
 /// The title has the look and the arms for something of its own. Not while it only has somebody in
 /// focus.
 pub(crate) fn title_looks() -> bool {
-    crate::mouselook::look_locked() && !gesture::focuses()
+    crate::firstperson::lent() || crate::mouselook::look_locked() && !gesture::focuses()
 }
 
 pub fn camera(cam: Matrix, moved: V) {

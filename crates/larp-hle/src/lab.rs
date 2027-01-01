@@ -3,7 +3,7 @@
 //! build with the feature `lab`.
 //!
 //! `cmd HASH RVA RESULTS ARGS...` a script command, `fn RVA ARGS...` a function of up to six numbers,
-//! `bits N` the switches of `vr::lab_bits`, `opt KEY=VALUE...` settings as in the settings file, `give HASH AMMO` a weapon, `hold HASH` takes one that is carried in the hand.
+//! `bits N` the switches of `vr::lab_bits`, `view 0` from behind and `view 1` through the eyes, `opt KEY=VALUE...` settings as in the settings file, `give HASH AMMO` a weapon, `hold HASH` takes one that is carried in the hand.
 //! Arguments: `ped` and `veh` the player and their vehicle as commands know them, `ped*` and `veh*`
 //! where they are, `ped#` and `veh#` their numbers, `@NAME` the hash of a name, `1.5f`, `0x10`, `-3`,
 //! `v1,2,3` a vector, `out` 256 bytes for an answer, which is written as well.
@@ -36,6 +36,11 @@ fn line(base: usize, player: usize, line: &str) -> Option<String> {
     if kind == "opt" {
         vr::take_settings(&words.collect::<Vec<_>>().join("\n"));
         return Some("taken".to_owned());
+    }
+    // In the player's own eyes or from behind.
+    if kind == "view" {
+        crate::firstperson::set(number(words.next()?)? != 0);
+        return Some("set".to_owned());
     }
     if kind == "bits" {
         vr::set_lab_bits(u32::try_from(number(words.next()?)?).ok()?);
@@ -124,6 +129,7 @@ fn line(base: usize, player: usize, line: &str) -> Option<String> {
 
 /// After the title's own tick, on its thread.
 pub fn tick() {
+    tasks();
     static FILE: OnceLock<Option<String>> = OnceLock::new();
     let Some(file) = FILE.get_or_init(|| std::env::var("LARP_LAB_CALL").ok()) else { return };
     let Ok(text) = std::fs::read_to_string(file) else { return };
@@ -134,6 +140,24 @@ pub fn tick() {
     let player = read::<usize>(base + PLAYER_SLOT).unwrap_or(0);
     let gave: Vec<String> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("{l} -> {}", line(base, player, l).unwrap_or_else(|| "?".to_owned()))).collect();
     let _ = std::fs::write(format!("{file}.out"), gave.join("\n"));
+}
+
+/// Logs what the player is at, by the title's own numbers, whenever that changes: with `WATCH` named.
+fn tasks() {
+    static WATCH: OnceLock<bool> = OnceLock::new();
+    static LAST: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    let base = BASE.load(Acquire);
+    if base == 0 || !*WATCH.get_or_init(|| std::env::var_os("LARP_LAB_TASKS").is_some()) {
+        return;
+    }
+    let Some(player) = read::<usize>(base + PLAYER_SLOT).filter(|&p| p != 0) else { return };
+    let now: Vec<u64> = (0..800).filter(|&n| people::does(base, player, n)).collect();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != now {
+        let (new, gone): (Vec<u64>, Vec<u64>) = (now.iter().copied().filter(|n| !last.contains(n)).collect(), last.iter().copied().filter(|n| !now.contains(n)).collect());
+        vr::log_msg(&format!("vr: lab: tasks: new {new:?} gone {gone:?}"));
+        *last = now;
+    }
 }
 
 /// Numbers to try out: the file that this variable names has them, as many as `usual`, read again

@@ -5,7 +5,8 @@
 //! hooks the fish, and the right hand turns the crank itself. A fish nibbles first, one short shake,
 //! and is gone if it is pulled at then. Only a jerk while it has the hook, with the rod bent and the
 //! shaking going on, gets to the title. While it fights, the title wants the left stick to the other side
-//! than the fish goes: that is the side the rod leans to.
+//! than the fish goes: that is the side the rod leans to. The landing is a scene of the title's, which
+//! breaks off in first person: the title has the view from shortly before it until it is over.
 //!
 //! The crank turns as far as the stick does, whichever way. It is steered to where the hand is, so
 //! that its knob stays in the palm.
@@ -24,9 +25,11 @@ const CAST: f32 = 2.2;
 const JERK: f32 = 1.9;
 /// A rod that leans back this far begins one as well: the sine of its angle behind upright.
 const LEANS: f32 = 0.12;
-/// A rod that leans so far to a side begins to pull a fish that way, and so far it pulls with all it
-/// has: sines again.
-const ASIDE: [f32; 2] = [0.17, 0.60];
+/// A rod that leans so much farther to a side than it was held before the bite begins to pull a fish
+/// that way, and so far it pulls with all it has: sines again.
+const ASIDE: [f32; 2] = [0.09, 0.34];
+/// How fast a new way to hold it counts, each tick.
+const HELD: f32 = 0.015;
 /// The title needs so long to see the trigger, and a line in the water for the fish.
 const HOLDS: Duration = Duration::from_millis(250);
 const SETTLES: Duration = Duration::from_millis(1200);
@@ -201,7 +204,7 @@ fn round(at: V) -> Option<f32> {
     (at[0].hypot(at[2]) > MIDDLE).then(|| at[0].atan2(at[2]))
 }
 
-/// The left stick of a rod that leans: the sine of its angle to the right of upright.
+/// The left stick of a rod that leans: the sine of its angle to the right of how it was held.
 fn pulls_to(right: f32) -> f32 {
     ((right.abs() - ASIDE[0]) / (ASIDE[1] - ASIDE[0])).clamp(0.0, 1.0).copysign(right)
 }
@@ -228,6 +231,46 @@ impl Cast {
     }
 }
 
+/// Pulling the fish out and holding it up is a scene of the title's, with these tasks. It breaks off
+/// at once if the title's own view is not there by then.
+const SCENE: [u64; 2] = [13, 330];
+/// It is over once neither was there for this long.
+const OVER: Duration = Duration::from_millis(400);
+/// It begins with the fish about 3 m from the player. From here on (m) the title has the view and the
+/// rest of the line comes in by itself, unless the fish gets away this far again or it takes too long.
+const NEAR: f32 = 5.5;
+const AWAY: f32 = 11.0;
+const LONG: Duration = Duration::from_millis(12000);
+/// How far out a fish may be, how near to its own point it has the lure, and how far below the
+/// player's it is at least (m).
+const LINE: f32 = 70.0;
+const MOUTH: f32 = 1.0;
+const BELOW: f32 = 0.7;
+/// How fast a thumb spins the stick, in turns a second, and how long it rests once the fish pulls.
+const SPINS: f32 = 2.6;
+const RESTS_MS: u64 = 400;
+
+fn place(t: &grab::Thing) -> Option<V> {
+    read::<[f32; 4]>(t.at + 0x70).map(world)
+}
+
+/// The fish on the line: of `animals` the one with something at its mouth, and what that is.
+fn hooked(base: usize, feet: V, mut animals: Vec<grab::Thing>) -> Option<[grab::Thing; 2]> {
+    animals.retain(|t| place(t).is_some_and(|p| p[2] < feet[2] - BELOW && length(sub(p, feet)) > NEAR));
+    let places: Vec<V> = animals.iter().filter_map(place).collect();
+    let (pool, mut lures) = (grab::Pool::objects(base)?, Vec::new());
+    if !places.is_empty() {
+        pool.near(0..pool.slots, &places, MOUTH, &mut lures);
+    }
+    let far = |a: &grab::Thing, b: &grab::Thing| place(a).zip(place(b)).map_or(f32::INFINITY, |(a, b)| length(sub(a, b)));
+    animals.iter().flat_map(|a| lures.iter().map(move |l| [*a, *l])).min_by(|a, b| far(&a[0], &a[1]).total_cmp(&far(&b[0], &b[1])))
+}
+
+/// With a fish on the line the title offers to cut it (B), and nothing else has a button then.
+fn fights() -> bool {
+    (3..16).all(|n| larp_game::prompts::shown(n) == (n == 5))
+}
+
 pub(super) struct Fishing {
     /// Of that rod.
     rig: Option<(usize, u32, gunplay::Bones)>,
@@ -239,16 +282,71 @@ pub(super) struct Fishing {
     hooked: Option<Instant>,
     /// When a fish was on the line last.
     fought: Option<Instant>,
+    /// How far to the right the rod leans as it is held without a fish.
+    held: Option<f32>,
     crank: Option<Crank>,
     /// The hand has turned the crank to the end and its grip is still closed.
     cranked: bool,
     /// The right hand is at the knob, and where that is.
     pub(super) reaches: bool,
     knob: Option<V>,
+    /// The fish on the line and the lure in its mouth, and when they were looked for.
+    fish: Option<[grab::Thing; 2]>,
+    looked: Option<Instant>,
+    /// Since when the title has the view for the landing, and where its stick is (turns).
+    lands: Option<(Instant, f32)>,
+    /// When its scene was there last, and the last tick.
+    scene: Option<Instant>,
+    ticked: Option<Instant>,
 }
 
 impl Fishing {
-    pub(super) const NONE: Self = Self { rig: None, side: 1, path: VecDeque::new(), cast: Cast { back: None, last: None }, out: None, hooked: None, fought: None, crank: None, cranked: false, reaches: false, knob: None };
+    pub(super) const NONE: Self = Self { rig: None, side: 1, path: VecDeque::new(), cast: Cast { back: None, last: None }, out: None, hooked: None, fought: None, held: None, crank: None, cranked: false, reaches: false, knob: None, fish: None, looked: None, lands: None, scene: None, ticked: None };
+
+    /// Before [`Self::tick`], and in place of it while this is true: the title has the view to take the
+    /// fish out of the water. `animals`: who is this near and no person.
+    pub(super) fn catch(&mut self, base: usize, player: usize, feet: V, animals: impl FnOnce(f32) -> Vec<grab::Thing>, now: Instant) -> bool {
+        let went = self.ticked.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(0.1));
+        let rod = arsenal::rod() && crate::firstperson::on() && !vr::in_vehicle();
+        if (self.scene.is_some() || self.lands.is_some()) && SCENE.iter().any(|&n| people::does(base, player, n)) {
+            (self.scene, self.lands, self.fish) = (Some(now), None, None);
+        } else if self.scene.is_some_and(|at| now.saturating_duration_since(at) > OVER) {
+            self.scene = None;
+        }
+        if !rod || self.scene.is_some() || !fights() {
+            (self.fish, self.lands) = (None, None);
+        } else {
+            let alive = |f: &[grab::Thing; 2]| {
+                let pools = [grab::Pool::at(base + people::PEOPLE), grab::Pool::objects(base)];
+                (0..2).all(|i| pools[i].as_ref().is_some_and(|p| p.alive(f[i]))) && place(&f[0]).zip(place(&f[1])).is_some_and(|(a, b)| length(sub(a, b)) < 2.0 * MOUTH)
+            };
+            self.fish = self.fish.filter(alive);
+            if self.fish.is_none() && self.looked.is_none_or(|at| now.saturating_duration_since(at) > Duration::from_millis(500)) {
+                self.looked = Some(now);
+                self.fish = hooked(base, feet, animals(LINE));
+                if let Some(at) = self.fish.and_then(|f| place(&f[0])) {
+                    vr::log_msg(&format!("vr: fishing: a fish on the line, {:.1} m away", length(sub(at, feet))));
+                }
+            }
+            let far = self.fish.and_then(|f| place(&f[0])).map(|at| length(sub(at, feet)));
+            self.lands = match self.lands {
+                Some((since, turns)) if far.is_some_and(|d| d < AWAY) => {
+                    let calm = now_ms().saturating_sub(SHAKEN[1].load(Relaxed)) > RESTS_MS;
+                    Some((since, turns + if calm { went * SPINS } else { 0.0 }))
+                }
+                None if far.is_some_and(|d| d < NEAR) => Some((now, 0.0)),
+                _ => None,
+            };
+        }
+        let lands = self.lands.filter(|l| now.saturating_duration_since(l.0) < LONG);
+        if let Some((_, turns)) = lands.filter(|_| vr::hand_fishing() != 0) {
+            let (y, x) = (-TAU * turns).sin_cos();
+            *GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Given { ready: true, stick: Some([x, y]), ..Given::default() }, now));
+        }
+        let has = lands.is_some() || self.scene.is_some();
+        crate::firstperson::lend(has);
+        has
+    }
 
     /// After the title's tick, on its thread. `closed`: the right grip, which this may have; `view`: the
     /// camera.
@@ -259,7 +357,7 @@ impl Fishing {
             if self.knob.is_some() || !self.path.is_empty() {
                 *GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 *KNOB.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                *self = Self { rig: self.rig.take(), ..Self::NONE };
+                *self = Self { rig: self.rig.take(), scene: self.scene, ticked: self.ticked, ..Self::NONE };
                 OUT.store(false, Relaxed);
             }
             return;
@@ -306,8 +404,7 @@ impl Fishing {
                 vr::log_msg(&format!("vr: lab: fishing: ready={ready} prompts={:?} side={}", (3..16u8).filter(|&n| offers(n)).collect::<Vec<_>>(), rod.side));
             }
         }
-        // With a fish on the line the title offers to cut it (B), and nothing else has a button then.
-        let fights = self.out.is_some() && (3..16).all(|n| offers(n) == (n == 5));
+        let fights = self.out.is_some() && fights();
         self.cranked &= closed;
         let mut given = Given { ready, ..Given::default() };
         if let Some((since, _)) = self.out {
@@ -347,16 +444,22 @@ impl Fishing {
         self.turn(&rod, axes, at, closed, if self.fought.is_some() { GEAR } else { 1.0 }, now);
         given.ready |= self.crank.is_some();
         given.stick = self.crank.map(|c| [c.stick.cos(), c.stick.sin()]);
+        let right = unit([right[0], right[1], 0.0]).unwrap_or([0.0; 3]);
+        let aside = dot(axes[2], right);
+        if self.out.is_none() || rod.side == 1 {
+            self.held = None;
+        } else if !fights {
+            self.held = Some(self.held.map_or(aside, |h| h + (aside - h) * HELD));
+        }
         if fights {
-            let right = unit([right[0], right[1], 0.0]).unwrap_or([0.0; 3]);
-            let leans = pulls_to(dot(axes[2], right));
+            let leans = pulls_to(aside - self.held.unwrap_or(aside));
             given.leans = Some(leans);
             #[cfg(feature = "lab")]
             {
                 static SAID: AtomicU64 = AtomicU64::new(0);
                 if now_ms().saturating_sub(SAID.load(Relaxed)) > 250 {
                     SAID.store(now_ms(), Relaxed);
-                    let tip = self.rig.as_ref().and_then(|r| r.2.farthest(2)).map(|t| dot((0..3).fold([0.0; 3], |p, i| add(p, scale(axes[i], t[i]))), right) - t[2] * dot(axes[2], right));
+                    let tip = self.rig.as_ref().and_then(|r| r.2.farthest(2)).map(|t| dot((0..3).fold([0.0; 3], |p, i| add(p, scale(axes[i], t[i]))), right) - t[2] * aside);
                     vr::log_msg(&format!("vr: lab: fishing: fights, rod leans {leans:.2}, tip bends {tip:.2?} to the right"));
                 }
             }
@@ -434,9 +537,9 @@ mod tests {
 
     #[test]
     fn a_leaning_rod_pulls_the_fish() {
-        assert_eq!((pulls_to(0.1), pulls_to(-0.1)), (0.0, 0.0), "about upright it pulls nowhere");
+        assert_eq!((pulls_to(0.08), pulls_to(-0.08)), (0.0, 0.0), "about as it was held it pulls nowhere");
         assert_eq!((pulls_to(0.7), pulls_to(-0.7)), (1.0, -1.0));
-        assert!((-0.5..-0.1).contains(&pulls_to(-0.3)));
+        assert!((-0.6..-0.4).contains(&pulls_to(-0.22)));
     }
 
     #[test]

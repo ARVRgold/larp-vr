@@ -451,7 +451,7 @@ const LARGE: f32 = 0.6;
 const USE_NO: u32 = 0x07FE_0000;
 
 impl Pool {
-    fn objects(base: usize) -> Option<Self> {
+    pub(super) fn objects(base: usize) -> Option<Self> {
         Self::at(base + OBJECT_POOL)
     }
     /// The pool this points to.
@@ -842,8 +842,10 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     if s.throw.tick(base, player, frame.zip(palms[1]).map(|(f, p)| (f.when, p)), frame.map(|f| f.view), now) {
         vr::pulse(1, 0.4, 40);
     }
-    s.fish.tick(closed[1], frame.map(|f| f.view), now);
     let own = read::<[f32; 4]>(player + 0x70).map_or([0.0; 3], world);
+    if !s.fish.catch(base, player, own, |within| s.people.animals(base, own, within), now) {
+        s.fish.tick(closed[1], frame.map(|f| f.view), now);
+    }
     s.throw.meets(base, player, |at| s.people.find(base, player, own, at), now);
     let mut presses = [false; 2];
     for k in 0..2 {

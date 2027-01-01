@@ -341,6 +341,17 @@ impl Hands {
         found.iter().take(MOST).filter_map(|(_, t)| Body::new(*t, names.joints(t.at)?, world(read(t.at + 0x70)?), feet, is_out(base, t.at), held.contains(&Some(*t)))).collect()
     }
 
+    /// Who is this near to `at` and no person.
+    pub(super) fn animals(&mut self, base: usize, at: V, within: f32) -> Vec<grab::Thing> {
+        let mut found = Vec::new();
+        if let Some(pool) = grab::Pool::at(base + PEOPLE) {
+            pool.near(0..pool.slots, &[at], within, &mut found);
+        }
+        let names = self.names.get_or_insert_default();
+        found.retain(|t| names.joints(t.at).is_none());
+        found
+    }
+
     /// Somebody taken into that hand, moved with it and let go of.
     fn holds(&mut self, base: usize, k: usize, h: &door::Palm, on: bool, now: Instant) -> Option<(f32, u64)> {
         let alive = |t: grab::Thing| grab::Pool::at(base + PEOPLE).is_some_and(|p| p.alive(t)) && is_out(base, t.at);
