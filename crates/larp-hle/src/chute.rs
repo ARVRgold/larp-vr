@@ -20,6 +20,13 @@ const PRESSED: Duration = Duration::from_millis(300);
 /// A line goes down so far before it pulls, and so far further until it is all the way down (m).
 const SLACK: f32 = 0.04;
 const LONG: f32 = 0.4;
+/// Whoever hangs from it and has not moved by more than this (m) for so long is caught in a tree. The
+/// title leaves them there until they cut themselves loose, for as long as its button takes that.
+const STILL: f32 = 0.3;
+const CAUGHT: Duration = Duration::from_millis(3000);
+/// Not looked at for this long, the game stood still.
+const PAUSED: Duration = Duration::from_millis(500);
+const CUTS_MS: u64 = 400;
 /// Every so much of a line is felt (m).
 const NOTCH: f32 = 0.06;
 
@@ -72,6 +79,34 @@ pub(super) fn tick(asked: &mut Option<Instant>, base: usize, player: usize, now:
         HUNG.fetch_add(u32::from(air == Air::Hangs), AcqRel);
     }
     canopy::tick(base, player, air == Air::Hangs);
+    static REST: Mutex<Option<Rest>> = Mutex::new(None);
+    let at = read::<[f32; 4]>(player + 0x70).map(world).filter(|_| air == Air::Hangs);
+    if caught(&mut REST.lock().unwrap_or_else(|e| e.into_inner()), at, now) {
+        vr::log_msg("vr: parachute: caught somewhere, cut loose");
+        vr::press(vr::Presses::Y, CUTS_MS);
+    }
+}
+
+/// Where somebody hangs, since when, and when that was looked at last.
+type Rest = (V, Instant, Instant);
+
+/// Whether somebody who hangs at `at` has been in the same place for long. Starts anew then, and after
+/// the game stood still.
+fn caught(rest: &mut Option<Rest>, at: Option<V>, now: Instant) -> bool {
+    let Some(at) = at else {
+        *rest = None;
+        return false;
+    };
+    let (from, since, looked) = rest.get_or_insert((at, now, now));
+    if length(sub(at, *from)) > STILL || now.saturating_duration_since(*looked) > PAUSED {
+        (*from, *since) = (at, now);
+    }
+    *looked = now;
+    let caught = now.saturating_duration_since(*since) >= CAUGHT;
+    if caught {
+        *rest = None;
+    }
+    caught
 }
 
 /// What the hands do with it.
@@ -174,6 +209,16 @@ mod tests {
 
     fn down(p: V, by: f32) -> Option<V> {
         Some([p[0], p[1] - by, p[2]])
+    }
+
+    #[test]
+    fn whoever_hangs_in_a_tree_is_cut_loose() {
+        let (t, mut rest) = (Instant::now(), None);
+        let mut at = |ms, z: Option<f32>| caught(&mut rest, z.map(|z| [5.0, 5.0, z]), t + Duration::from_millis(ms));
+        // Slowly down, and then swinging a little in one place.
+        assert!((0..40).all(|i| !at(i * 150, Some(90.0 - i as f32))));
+        assert!((0..20).all(|i| !at(6000 + i * 150, Some(50.0 + (i % 2) as f32 * 0.1))));
+        assert!(at(9150, Some(50.0)) && !at(9300, Some(50.0)) && !at(20000, None) && !at(30000, Some(50.0)));
     }
 
     #[test]
