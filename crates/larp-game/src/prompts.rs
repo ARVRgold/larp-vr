@@ -320,8 +320,10 @@ const FACE_SOURCE: u8 = 11;
 const GRIP_LOOK: usize = FACE_LOOK + 1;
 const GRIP_PLATFORMS: [&[u8]; 2] = [b"platform_gripl", b"platform_gripr"];
 /// The title's buttons for taking things: the direction pad's left for a radio, Y, A out of a list of
-/// them, and RB out of a pack. And those whose pictures are the grips': LB and RB.
-const TAKE_SOURCES: [u8; 4] = [3, 4, 6, 11];
+/// them, RB out of a pack, and LT for a fishing rod's crank ([`on_the_crank`]). And those whose pictures
+/// are the grips': LB and RB.
+const TAKE_SOURCES: [u8; 5] = [3, 4, 6, 9, 11];
+const CRANK_SOURCE: u8 = 9;
 const GRIP_SOURCES: [u8; 2] = [8, 11];
 /// The pictures of the right stick to the left and to the right, where LB and RB stand for what that
 /// does in VR ([`by_the_stick`]).
@@ -387,8 +389,21 @@ pub fn within_reach(hand: Option<(usize, u8)>) {
     }
 }
 
+static ON_THE_CRANK: AtomicBool = AtomicBool::new(false);
+
+/// Shows LT as the right grip, for as long as a VR player's line is out: that hand closes on the crank
+/// then, which is what the title wants LT for.
+pub fn on_the_crank(on: bool) {
+    if ON_THE_CRANK.load(Ordering::Relaxed) != on {
+        ON_THE_CRANK.store(on, Ordering::Relaxed);
+    }
+}
+
 /// The look for that one of the title's sources, if it is shown as a grip.
 fn grip_look(source: u8) -> Option<usize> {
+    if source == CRANK_SOURCE {
+        return ON_THE_CRANK.load(Ordering::Relaxed).then_some(GRIP_LOOK + 1);
+    }
     let (hand, of) = (WITHIN_REACH.load(Ordering::Relaxed) & 15, WITHIN_REACH.load(Ordering::Relaxed) >> 4);
     (hand != 0 && of == source && TAKE_SOURCES.contains(&source)).then(|| GRIP_LOOK - 1 + usize::from(hand))
 }
@@ -2084,6 +2099,10 @@ mod tests {
         assert_eq!([4, 6, 8].map(super::grip_look), [None, Some(super::GRIP_LOOK + 1), None]);
         super::within_reach(None);
         assert_eq!(super::grip_look(6), None);
+        super::on_the_crank(true);
+        assert_eq!([9, 11].map(super::grip_look), [Some(super::GRIP_LOOK + 1), None]);
+        super::on_the_crank(false);
+        assert_eq!(super::grip_look(9), None);
         let missing = draw(&|ch| if ch == '\u{21B5}' { None } else { square(ch) });
         let missing = Movie::parse(&missing).unwrap();
         assert!(!missing.classes().unwrap().iter().any(|(_, name)| *name == literal.as_slice()));

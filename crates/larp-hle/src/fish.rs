@@ -450,6 +450,7 @@ impl Fishing {
                 *KNOB.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 *self = Self { rig: self.rig.take(), scene: self.scene, ticked: self.ticked, ..Self::NONE };
             }
+            larp_game::prompts::on_the_crank(false);
             return;
         };
         if std::mem::replace(&mut self.titles, rod.titles) != rod.titles {
@@ -478,6 +479,7 @@ impl Fishing {
         } else if self.out.is_some_and(|o| now.saturating_duration_since(o.1) > Duration::from_millis(400) && (offers(12) || self.crank.is_none())) {
             self.out = None;
         }
+        larp_game::prompts::on_the_crank(self.out.is_some());
         let ready = vr::playing_state().left_trigger > if self.trigger { 0.2 } else { 0.4 };
         let fresh = !std::mem::replace(&mut self.trigger, ready) && ready;
         #[cfg(feature = "lab")]
