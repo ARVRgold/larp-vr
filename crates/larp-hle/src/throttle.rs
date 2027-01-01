@@ -19,7 +19,7 @@ const TRIGGER_DEAD: f32 = 0.10;
 const PULLED: f32 = 0.3;
 const NOTCHES: f32 = 4.0;
 /// Where it is from the wheel's middle (to the right, ahead, up; m) in a boat that does not say so.
-const BESIDE: V = [0.36, 0.04, -0.02];
+const BESIDE: V = [0.33, -0.04, -0.02];
 
 /// That hand is at it; its grip closed there.
 static NEAR: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];

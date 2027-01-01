@@ -15,6 +15,9 @@ const GRIP_LEFT: u32 = 0x06D8_C72B;
 const GRIP_RIGHT: u32 = 0x3881_AA80;
 /// Where the throttle turns around the right grip: `throttle`, `throttle_mesh`, `throttle_mover`.
 const THROTTLES: [u32; 3] = [0xEA01_51DC, 0x2FF1_8CFA, 0x2E71_C225];
+/// A boat's lever beside its wheel: where the driver's hand closes, `ik_throttle`, else what turns,
+/// `throttle_boat_mover`.
+const LEVERS: [u32; 2] = [0xEEF8_1AFE, 0x5893_8056];
 
 /// Nothing hangs deeper in a vehicle.
 const DEEPEST: usize = 24;
@@ -73,11 +76,11 @@ fn find(vehicle: usize, data: usize) -> Option<Bones> {
         }
         Some(chain)
     };
-    let throttle = || THROTTLES.iter().find_map(|&id| chain(id));
+    let first = |ids: &[u32]| ids.iter().find_map(|&id| chain(id));
     if let Some(helm) = chain(STEERINGWHEEL) {
-        return Some(Bones { vehicle, data, helm, grips: None, lever: throttle() });
+        return Some(Bones { vehicle, data, helm, grips: None, lever: first(&LEVERS).or_else(|| first(&THROTTLES)) });
     }
-    let right = chain(GRIP_RIGHT).or_else(throttle)?;
+    let right = chain(GRIP_RIGHT).or_else(|| first(&THROTTLES))?;
     Some(Bones { vehicle, data, helm: chain(HANDLEBARS)?, grips: Some((chain(GRIP_LEFT), right)), lever: None })
 }
 
