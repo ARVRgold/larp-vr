@@ -49,8 +49,9 @@ const WIDE: f32 = std::f32::consts::FRAC_PI_2;
 const END: f32 = 0.12;
 /// One that slides is as good as closed (m).
 const AJAR: f32 = 0.02;
-/// The kind of door in its record that slides to the side.
-const SLIDES: u16 = 2;
+/// The kinds of door in its record that slide to the side: seen with the one to the terrace at home, 3.
+/// 1 is on hinges, and 0 does nothing when it is told to open.
+const SLIDES: [u16; 2] = [2, 3];
 
 /// Whether a model of this box may be a door: as tall as a person, and thin. Whether it is wide
 /// along Y, not X.
@@ -226,7 +227,7 @@ impl Ways {
     /// where it is closed, in its axes. It draws it a moment later: one in motion tells the direction,
     /// and its length once it stands still.
     fn way(&mut self, id: u64, kind: u16, [lo, hi]: [V; 2], ratio: f32, moved: Option<V>) -> Way {
-        if kind != SLIDES {
+        if !SLIDES.contains(&kind) {
             return Way::Turns;
         }
         let wide = (hi[0] - lo[0]).max(hi[1] - lo[1]);
@@ -354,7 +355,7 @@ impl Door {
             let at = read::<[f32; 4]>(t.at + 0x70).map(world);
             vr::log_msg(&format!("vr: door: {id:016x} box={lo:.2?}..{hi:.2?} at={at:.2?} state={state} open={:.2?} kind={:?}", now.map(|n| n.0), now.map(|n| n.1)));
         }
-        let known = now.is_some_and(|(_, kind)| kind == SLIDES || hinged(lo, hi));
+        let known = now.is_some_and(|(_, kind)| SLIDES.contains(&kind) || hinged(lo, hi));
         (known && state == 0).then_some(Self { t, id, lo, hi })
     }
     /// How it is now, if the title still knows it.
@@ -363,7 +364,7 @@ impl Door {
         let (at, axes) = (world(rows[3]), basis(rows)?);
         let (ratio, kind) = open(base, self.id)?;
         let moved = || drawn(self.t.at).map(|m| axes.map(|x| dot(x, sub(m.map(|r| r[3]), at))));
-        let way = ways.way(self.id, kind, [self.lo, self.hi], ratio, if kind == SLIDES { moved() } else { None });
+        let way = ways.way(self.id, kind, [self.lo, self.hi], ratio, if SLIDES.contains(&kind) { moved() } else { None });
         Some(Now { at, axes, way, a: ratio * way.most() })
     }
     /// Opens it that far, and learns from where it is.
@@ -599,7 +600,7 @@ mod tests {
         let mut ways = Ways::NONE;
         assert_eq!(ways.way(5, 1, b, 0.0, None), Way::Turns);
         // Nothing seen of it yet: towards where the rest of it is, and as far as it is wide.
-        let Way::Slides(rail) = ways.way(5, SLIDES, b, 0.0, Some([0.0; 3])) else { panic!() };
+        let Way::Slides(rail) = ways.way(5, 3, b, 0.0, Some([0.0; 3])) else { panic!() };
         assert!((rail[0] + 1.31).abs() < 1e-5, "{rail:?}");
         // Closed, the hand that pulls says to which side; a hair or the right way says nothing.
         let guess = Way::Slides(rail);
@@ -608,10 +609,10 @@ mod tests {
         assert_eq!((ways.toward(5, guess, 0.0, -0.05), ways.toward(5, other, 0.0, -0.05)), (other, guess));
         // It goes the other way; how far only counts once it stands, which one look does not tell.
         ways.tick += 1;
-        assert_eq!(ways.way(5, SLIDES, b, 0.2, Some([0.1, 0.0, 0.0])), other);
-        assert_eq!(ways.way(5, SLIDES, b, 0.2, Some([0.1, 0.0, 0.0])), other);
+        assert_eq!(ways.way(5, 3, b, 0.2, Some([0.1, 0.0, 0.0])), other);
+        assert_eq!(ways.way(5, 3, b, 0.2, Some([0.1, 0.0, 0.0])), other);
         ways.tick += 1;
-        let Way::Slides(rail) = ways.way(5, SLIDES, b, 0.2, Some([0.24, 0.0, 0.0])) else { panic!() };
+        let Way::Slides(rail) = ways.way(5, 3, b, 0.2, Some([0.24, 0.0, 0.0])) else { panic!() };
         // Now that is known.
         assert_eq!(ways.toward(5, Way::Slides(rail), 0.0, -0.1), Way::Slides(rail));
         assert!((rail[0] - 1.2).abs() < 1e-5, "{rail:?}");
