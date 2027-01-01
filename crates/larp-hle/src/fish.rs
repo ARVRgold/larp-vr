@@ -241,11 +241,13 @@ const OVER: Duration = Duration::from_millis(400);
 const NEAR: f32 = 5.5;
 const AWAY: f32 = 11.0;
 const LONG: Duration = Duration::from_millis(12000);
+/// The line is gone once nothing was seen of the fish for this long.
+const GONE: Duration = Duration::from_millis(700);
 /// How far out a fish may be, how near to its own point it has the lure, and how far below the
 /// player's it is at least (m).
 const LINE: f32 = 70.0;
 const MOUTH: f32 = 1.0;
-const BELOW: f32 = 0.7;
+const BELOW: f32 = 0.4;
 /// How fast a thumb spins the stick, in turns a second, and how long it rests once the fish pulls.
 const SPINS: f32 = 2.6;
 const RESTS_MS: u64 = 400;
@@ -256,7 +258,7 @@ fn place(t: &grab::Thing) -> Option<V> {
 
 /// The fish on the line: of `animals` the one with something at its mouth, and what that is.
 fn hooked(base: usize, feet: V, mut animals: Vec<grab::Thing>) -> Option<[grab::Thing; 2]> {
-    animals.retain(|t| place(t).is_some_and(|p| p[2] < feet[2] - BELOW && length(sub(p, feet)) > NEAR));
+    animals.retain(|t| place(t).is_some_and(|p| p[2] < feet[2] - BELOW));
     let places: Vec<V> = animals.iter().filter_map(place).collect();
     let (pool, mut lures) = (grab::Pool::objects(base)?, Vec::new());
     if !places.is_empty() {
@@ -264,6 +266,27 @@ fn hooked(base: usize, feet: V, mut animals: Vec<grab::Thing>) -> Option<[grab::
     }
     let far = |a: &grab::Thing, b: &grab::Thing| place(a).zip(place(b)).map_or(f32::INFINITY, |(a, b)| length(sub(a, b)));
     animals.iter().flat_map(|a| lures.iter().map(move |l| [*a, *l])).min_by(|a, b| far(&a[0], &a[1]).total_cmp(&far(&b[0], &b[1])))
+}
+
+/// The title has the view for the landing.
+#[derive(Clone, Copy, Debug)]
+struct Lands {
+    since: Instant,
+    /// When the fish was seen on the line last.
+    seen: Instant,
+    /// Where the title's stick is.
+    turns: f32,
+}
+impl Lands {
+    /// `far`: how far away the fish is, if it is on the line; `calm`: it does not pull; `went`: seconds
+    /// since the last tick.
+    fn step(was: Option<Self>, far: Option<f32>, calm: bool, went: f32, now: Instant) -> Option<Self> {
+        match (was, far) {
+            (Some(l), Some(d)) => (d < AWAY).then(|| Self { seen: now, turns: l.turns + if calm { went * SPINS } else { 0.0 }, ..l }),
+            (Some(l), None) => (now.saturating_duration_since(l.seen) < GONE).then_some(l),
+            (None, far) => far.is_some_and(|d| d < NEAR).then_some(Self { since: now, seen: now, turns: 0.0 }),
+        }
+    }
 }
 
 /// With a fish on the line the title offers to cut it (B), and nothing else has a button then.
@@ -293,8 +316,7 @@ pub(super) struct Fishing {
     /// The fish on the line and the lure in its mouth, and when they were looked for.
     fish: Option<[grab::Thing; 2]>,
     looked: Option<Instant>,
-    /// Since when the title has the view for the landing, and where its stick is (turns).
-    lands: Option<(Instant, f32)>,
+    lands: Option<Lands>,
     /// When its scene was there last, and the last tick.
     scene: Option<Instant>,
     ticked: Option<Instant>,
@@ -313,9 +335,8 @@ impl Fishing {
         } else if self.scene.is_some_and(|at| now.saturating_duration_since(at) > OVER) {
             self.scene = None;
         }
-        if !rod || self.scene.is_some() || !fights() {
-            (self.fish, self.lands) = (None, None);
-        } else {
+        let mut far = None;
+        if rod && self.scene.is_none() && fights() {
             let alive = |f: &[grab::Thing; 2]| {
                 let pools = [grab::Pool::at(base + people::PEOPLE), grab::Pool::objects(base)];
                 (0..2).all(|i| pools[i].as_ref().is_some_and(|p| p.alive(f[i]))) && place(&f[0]).zip(place(&f[1])).is_some_and(|(a, b)| length(sub(a, b)) < 2.0 * MOUTH)
@@ -328,19 +349,14 @@ impl Fishing {
                     vr::log_msg(&format!("vr: fishing: a fish on the line, {:.1} m away", length(sub(at, feet))));
                 }
             }
-            let far = self.fish.and_then(|f| place(&f[0])).map(|at| length(sub(at, feet)));
-            self.lands = match self.lands {
-                Some((since, turns)) if far.is_some_and(|d| d < AWAY) => {
-                    let calm = now_ms().saturating_sub(SHAKEN[1].load(Relaxed)) > RESTS_MS;
-                    Some((since, turns + if calm { went * SPINS } else { 0.0 }))
-                }
-                None if far.is_some_and(|d| d < NEAR) => Some((now, 0.0)),
-                _ => None,
-            };
+            far = self.fish.and_then(|f| place(&f[0])).map(|at| length(sub(at, feet)));
+        } else if self.lands.is_none() {
+            self.fish = None;
         }
-        let lands = self.lands.filter(|l| now.saturating_duration_since(l.0) < LONG);
-        if let Some((_, turns)) = lands.filter(|_| vr::hand_fishing() != 0) {
-            let (y, x) = (-TAU * turns).sin_cos();
+        self.lands = Lands::step(self.lands, far, now_ms().saturating_sub(SHAKEN[1].load(Relaxed)) > RESTS_MS, went, now).filter(|_| self.scene.is_none());
+        let lands = self.lands.filter(|l| now.saturating_duration_since(l.since) < LONG);
+        if let Some(l) = lands.filter(|_| far.is_some() && vr::hand_fishing() != 0) {
+            let (y, x) = (-TAU * l.turns).sin_cos();
             *GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Given { ready: true, stick: Some([x, y]), ..Given::default() }, now));
         }
         let has = lands.is_some() || self.scene.is_some();
@@ -534,6 +550,24 @@ fn latest(path: &VecDeque<(Instant, V)>) -> V {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_title_has_the_view_once_the_fish_is_near() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let step = |was, far, ms| Lands::step(was, far, true, 0.1, at(ms));
+        assert!(step(None, Some(20.0), 0).is_none() && step(None, None, 0).is_none());
+        let near = step(None, Some(5.0), 0);
+        assert!(near.is_some());
+        // It pulls and gets a bit farther away, and the prompts blink.
+        let pulls = Lands::step(near, Some(8.0), false, 0.1, at(100));
+        assert_eq!(pulls.map(|l| l.turns), Some(0.0));
+        let blinks = step(pulls, None, 500);
+        assert!(blinks.is_some());
+        assert!(step(blinks, Some(7.0), 600).is_some_and(|l| l.turns > 0.2 && l.since == t0));
+        // The line is gone, or the fish is.
+        assert!(step(blinks, None, 900).is_none() && step(blinks, Some(12.0), 600).is_none());
+    }
 
     #[test]
     fn a_leaning_rod_pulls_the_fish() {
