@@ -71,6 +71,37 @@ impl Steps {
     }
 }
 
+/// How fast the stick pushed all the way turns the view where the title's camera does not (radians a second).
+const TURNS: f32 = 1.9;
+
+/// What the right stick turns the view by since the last camera, in the title's sense: to the left is more.
+fn turned_by(steps: &mut Steps, last: &mut Option<std::time::Instant>, x: f32, step: Option<f32>, now: std::time::Instant) -> f32 {
+    let dt = last.replace(now).map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32().min(0.1));
+    steps.stick(x, now);
+    let (tick, _) = steps.tick;
+    match step {
+        Some(step) => steps.turn(step, tick.wrapping_add(1), now),
+        None => -x * x.abs() * TURNS * dt,
+    }
+}
+
+/// The same for a view that is not the title's: under a parachute.
+pub(crate) fn view_turn(now: std::time::Instant) -> f32 {
+    static MINE: std::sync::Mutex<(Steps, Option<std::time::Instant>)> = std::sync::Mutex::new((Steps::NEW, None));
+    let mut mine = MINE.lock().unwrap_or_else(|e| e.into_inner());
+    let (steps, last) = &mut *mine;
+    turned_by(steps, last, f32::from_bits(VR_TURN_X.load(Ordering::Relaxed)), larp_gpu::vr::snap_step(), now)
+}
+
+#[test]
+fn the_stick_turns_a_view_that_is_not_the_titles() {
+    let (mut s, mut last, t) = (Steps::NEW, None, std::time::Instant::now());
+    let mut all = |from: u64, x: f32, step| (0..50).map(|i| turned_by(&mut s, &mut last, x, step, t + std::time::Duration::from_millis(from + i * 20))).sum::<f32>();
+    assert!((all(0, 1.0, None) + 0.98 * TURNS).abs() < 1e-3, "to the right is less");
+    assert_eq!(all(1000, 0.0, None), 0.0);
+    assert_eq!(all(2000, -1.0, Some(0.5)), 0.5, "one step for a push");
+}
+
 #[test]
 fn each_push_of_the_stick_turns_by_one_step() {
     let (mut s, t) = (Steps::NEW, std::time::Instant::now());

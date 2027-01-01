@@ -59,20 +59,23 @@ fn foot_yaw(gta_yaw: f32, hd: &larp_gpu::vr::HeadDriveState, turns: impl Fn(f32,
 }
 /// Under a parachute the view goes along as that turns, and begins the way it flies: otherwise one
 /// hangs there backwards. `heading`: a number that is new for each, and its way; `was`: the last one.
-/// In a menu there is none for a while, and after that it goes on from where it was.
-fn carried_round(anchor: &mut Option<FpAnchor>, was: &mut Option<(u32, f32)>, heading: Option<(u32, f32)>, head: f32) {
+/// In a menu there is none for a while, and after that it goes on from where it was. `turn`: what the right
+/// stick adds. The title's own camera, `gta_yaw`, has no say in it: that goes round with the parachute by
+/// itself, and looks no further than to its two sides.
+fn carried_round(anchor: &mut Option<FpAnchor>, was: &mut Option<(u32, f32)>, heading: Option<(u32, f32)>, head: f32, turn: f32, gta_yaw: f32) {
     let (Some((n, now)), Some(a)) = (heading, anchor.as_mut()) else { return };
     a.anchor_yaw = match was.filter(|w| w.0 == n) {
-        Some((_, last)) => wrap_pi(a.anchor_yaw + wrap_pi(now - last).clamp(-0.2, 0.2)),
+        Some((_, last)) => wrap_pi(a.anchor_yaw + wrap_pi(now - last).clamp(-0.2, 0.2) + turn),
         None => wrap_pi(now - head),
     };
+    a.prev_gta_yaw = gta_yaw;
     *was = heading;
 }
 #[test]
 fn the_view_goes_round_with_the_parachute() {
     let (mut a, mut was) = (Some(FpAnchor { anchor_yaw: 2.0, prev_gta_yaw: 0.0, recenter_gen: 0 }), None);
     let mut at = |heading, head| {
-        carried_round(&mut a, &mut was, heading, head);
+        carried_round(&mut a, &mut was, heading, head, 0.0, 0.0);
         a.unwrap().anchor_yaw + head
     };
     assert!((at(None, 0.3) - 2.3).abs() < 1e-5);
@@ -83,6 +86,9 @@ fn the_view_goes_round_with_the_parachute() {
     assert!((at(None, 1.0) - aside).abs() < 1e-5 && (at(Some((1, -1.0)), 1.0) - aside).abs() < 1e-5);
     assert!((at(None, 0.3) + 1.0).abs() < 1e-5, "on the ground it stays");
     assert!((at(Some((2, 0.5)), 0.3) - 0.5).abs() < 1e-5, "the next one begins ahead again");
+    // The stick turns it besides, whatever the title's camera does meanwhile.
+    carried_round(&mut a, &mut was, Some((2, 0.4)), 0.3, -0.05, 1.7);
+    assert!(a.is_some_and(|a| (a.anchor_yaw + 0.3 - 0.35).abs() < 1e-5 && a.prev_gta_yaw == 1.7));
 }
 /// Yaw and pitch of the view last drawn in first person, and when.
 static LAST_VIEW: std::sync::Mutex<Option<(f32, f32, std::time::Instant)>> = std::sync::Mutex::new(None);
@@ -791,6 +797,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 // or ends the player looks where the title does.
                 let away = shot == Shot::Away;
                 let look_locked = crate::arm_ik::title_looks() || away;
+                let hangs = crate::arm_ik::chute::heading().filter(|_| !look_locked);
                 let target_yaw = {
                     static WAS_AWAY: AtomicBool = AtomicBool::new(false);
                     if WAS_AWAY.swap(away, Ordering::Relaxed) != away {
@@ -802,10 +809,11 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                     // actively rotating `gta_yaw` away from our view past ~75 deg. Natural 1:1 head
                     // look (`hd.yaw`) is never clamped.
                     let turns = |turned: f32, off: f32| hd.right_stick_active || look_locked || (off.abs() > 1.30 && turned * off < -1e-4);
-                    {
+                    if let Some(heading) = hangs {
                         static HUNG: Mutex<Option<(u32, f32)>> = Mutex::new(None);
                         let mut hung = HUNG.lock().unwrap_or_else(|e| e.into_inner());
-                        carried_round(&mut FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()), &mut hung, crate::arm_ik::chute::heading(), hd.yaw);
+                        let turn = crate::mouselook::view_turn(std::time::Instant::now());
+                        carried_round(&mut FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()), &mut hung, Some(heading), hd.yaw, turn, gta_yaw);
                     }
                     let yaw = foot_yaw(gta_yaw, &hd, turns, None);
                     // The view a weapon left behind has been taken over.
@@ -817,7 +825,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 f[..3].copy_from_slice(&basis);
                 *LAST_VIEW.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((target_yaw, target_pitch, std::time::Instant::now()));
-                if hd.right_stick_active || look_locked {
+                if (hd.right_stick_active && hangs.is_none()) || look_locked {
                     larp_gpu::vr::set_cam_residual(0.0, 0.0);
                 } else {
                     larp_gpu::vr::set_cam_residual(
