@@ -945,6 +945,7 @@ fn behind_a_hand_is_what_was_seen_there_before() {
             let off = |a: u32, b: u32| (0..3).map(|k| ((a >> (8 * k)) & 255).abs_diff((b >> (8 * k)) & 255)).max().unwrap();
             // Where it makes a difference to the background.
             let places: Vec<usize> = (0..want.len()).filter(|i| want[*i].2 != 9 && off(got[0][e][*i], got[1][e][*i]) > 4).collect();
+            assert!(places.len() > 1000, "{name} eye {e}: it makes no difference");
             let wrong = [0, 1].map(|k| 100.0 * places.iter().filter(|i| off(got[k][e][**i], want[**i].0) > 24).count() as f64 / places.len() as f64);
             println!("BEHIND {name:<14} eye {e}: {} pixels, without {:.2}% of them wrong, with {:.2}%", places.len(), wrong[0], wrong[1]);
             for (k, got) in got.iter().enumerate() {

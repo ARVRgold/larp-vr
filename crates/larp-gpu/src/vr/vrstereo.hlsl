@@ -816,8 +816,10 @@ bool by_elbow(int e, float3 d)
     [unroll]
     for (uint i = 0u; i < 2u; ++i)
     {
-        float3 at = hand_rows[i * HAND_ROWS + HAND_ELBOW].xyz - float3((e == 0 ? -0.5 : 0.5) * afw_baseline, 0.0, 0.0);
-        by = by || (any(at != 0.0) && length(at - d * max(dot(at, d) / dot(d, d), 0.05)) < 0.14);
+        // A hand that is not there has nothing in its rows.
+        float3 elbow = hand_rows[i * HAND_ROWS + HAND_ELBOW].xyz;
+        float3 at = elbow - float3((e == 0 ? -0.5 : 0.5) * afw_baseline, 0.0, 0.0);
+        by = by || (any(elbow != 0.0) && length(at - d * max(dot(at, d) / dot(d, d), 0.05)) < 0.14);
     }
     return by;
 }
