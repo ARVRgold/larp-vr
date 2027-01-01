@@ -82,6 +82,8 @@ mod damping;
 pub mod arsenal;
 #[path = "atwheel.rs"]
 pub mod atwheel;
+#[path = "throttle.rs"]
+pub mod throttle;
 #[path = "lean.rs"]
 pub mod lean;
 #[path = "helm.rs"]

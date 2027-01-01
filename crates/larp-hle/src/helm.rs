@@ -36,6 +36,10 @@ pub(super) struct Helm {
     pub at: V,
     pub axes: [V; 3],
     pub shape: Shape,
+    /// The vehicle's own axes, as those: right, ahead, up.
+    pub sides: [V; 3],
+    /// Its throttle beside a wheel, if it has a bone for it.
+    pub lever: Option<V>,
 }
 
 /// The bones of one vehicle that say so, each with those above it, the uppermost last.
@@ -45,6 +49,7 @@ struct Bones {
     helm: Vec<usize>,
     /// The left grip may be missing: then it is the right one's mirror image.
     grips: Option<(Option<Vec<usize>>, Vec<usize>)>,
+    lever: Option<Vec<usize>>,
 }
 
 static NOW: Mutex<Option<(Helm, Instant)>> = Mutex::new(None);
@@ -68,11 +73,12 @@ fn find(vehicle: usize, data: usize) -> Option<Bones> {
         }
         Some(chain)
     };
+    let throttle = || THROTTLES.iter().find_map(|&id| chain(id));
     if let Some(helm) = chain(STEERINGWHEEL) {
-        return Some(Bones { vehicle, data, helm, grips: None });
+        return Some(Bones { vehicle, data, helm, grips: None, lever: throttle() });
     }
-    let right = chain(GRIP_RIGHT).or_else(|| THROTTLES.iter().find_map(|&id| chain(id)))?;
-    Some(Bones { vehicle, data, helm: chain(HANDLEBARS)?, grips: Some((chain(GRIP_LEFT), right)) })
+    let right = chain(GRIP_RIGHT).or_else(throttle)?;
+    Some(Bones { vehicle, data, helm: chain(HANDLEBARS)?, grips: Some((chain(GRIP_LEFT), right)), lever: None })
 }
 
 /// One bone on the one above it: how it is turned and where it is.
@@ -129,7 +135,8 @@ fn look(base: usize, vehicle: usize) -> Option<Helm> {
             Shape::Bar([left, right])
         }
     };
-    Some(Helm { vehicle, at, axes, shape })
+    let lever = bones.lever.as_ref().and_then(|lever| place(places, lever)).map(|l| l.0);
+    Some(Helm { vehicle, at, axes, shape, sides: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], lever })
 }
 
 /// After the title's own tick, on its thread. `vehicle`: what the player drives.
@@ -159,7 +166,7 @@ pub(super) fn from(body: Matrix) -> Option<Helm> {
         Shape::Wheel => Shape::Wheel,
         Shape::Bar(grips) => Shape::Bar(grips.map(moved)),
     };
-    let helm = Helm { at: moved(helm.at), axes: helm.axes.map(turned), shape, ..helm };
+    let helm = Helm { at: moved(helm.at), axes: helm.axes.map(turned), shape, sides: helm.sides.map(turned), lever: helm.lever.map(moved), ..helm };
     // Nobody drives from farther away.
     (length(helm.at) < 2.0).then_some(helm)
 }

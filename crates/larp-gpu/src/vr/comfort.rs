@@ -177,6 +177,8 @@ option!(HAND_SWIM, hand_swim, set_hand_swim, 1, 1);
 // A hand that pulls opens the parachute, and both hands steer it by its lines.
 // With 1 the view goes along as the parachute turns, with 2 it stays as on foot.
 option!(HAND_CHUTE, hand_chute, set_hand_chute, 2, 1);
+// A grip takes the throttle beside the wheel of a boat.
+option!(HAND_THROTTLE, hand_throttle, set_hand_throttle, 1, 1);
 // A wave greets people and a raised middle finger taunts them, in either button layout.
 option!(HAND_GESTURES, hand_gestures, set_hand_gestures, 1, 1);
 option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);

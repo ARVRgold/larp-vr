@@ -227,7 +227,7 @@ pub(super) fn note(hands: Hands, carried: Option<&Carried>, body: Matrix, cam: M
     let made = [0usize, 1].map(|k| {
         let (grip, held, placed, shown) = (hands.room[k]?, hands.held[k]?, hands.placed[k]?, hands.shown[k]?);
         let goes = if k == 0 && hands.supported { Goes::WithOther } else { Goes::Free };
-        if goes == Goes::Free && put_elsewhere(held, placed) || atwheel::holding(k) || grab::holds(k) || people::holds(k) || arsenal::rod() && (fish::held_by(k) || fish::cranks()) {
+        if goes == Goes::Free && put_elsewhere(held, placed) || atwheel::holding(k) || throttle::holding(k) || grab::holds(k) || people::holds(k) || arsenal::rod() && (fish::held_by(k) || fish::cranks()) {
             return None;
         }
         let gun = carried.filter(|_| k == 1);

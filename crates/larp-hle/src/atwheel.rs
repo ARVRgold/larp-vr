@@ -132,17 +132,17 @@ pub fn fires(on: bool) {
 
 /// A grip is the wheel's or not from when it closes until it opens.
 #[derive(Clone, Copy)]
-struct Mine {
+pub(super) struct Mine {
     grip: Option<(bool, Instant)>,
     /// A tap is passed on after it was one, for as long as it was.
     tap: Option<(Instant, Instant)>,
 }
 
 impl Mine {
-    const NONE: Self = Self { grip: None, tap: None };
+    pub(super) const NONE: Self = Self { grip: None, tap: None };
 
     /// Whether it holds the wheel, and whether it is closed for everything else.
-    fn step(&mut self, grip: bool, at_wheel: bool, near: bool, taps: bool, now: Instant) -> (bool, bool) {
+    pub(super) fn step(&mut self, grip: bool, at_wheel: bool, near: bool, taps: bool, now: Instant) -> (bool, bool) {
         if !grip {
             if let Some((true, since)) = self.grip.take()
                 && taps
@@ -327,6 +327,7 @@ pub(super) fn hands(targets: &mut [Option<Target>; 2], player: usize, size: f32,
         seen.at = [None; 2];
         state.0.iter_mut().for_each(|h| *h = Hand::NONE);
         NEAR.iter().chain(&HOLDS).for_each(|on| on.store(false, Release));
+        throttle::step(None, [None; 2]);
         return;
     }
     let now = Instant::now();
@@ -349,9 +350,17 @@ pub(super) fn hands(targets: &mut [Option<Target>; 2], player: usize, size: f32,
         }
     }
     let rim = if seen.rim.1 == 0 { RIM } else { seen.rim.0 / seen.rim.1 as f32 };
+    // The lever beside the wheel goes before its rim.
+    let palms: [Option<V>; 2] = std::array::from_fn(|k| targets[k].as_ref().map(|t| palm(t, k)));
+    let lever = throttle::reached(helm.as_ref(), palms);
+    if let Some((side, at)) = throttle::step(helm.as_ref(), palms)
+        && let (Some(target), Some(palm)) = (&mut targets[side], palms[side])
+    {
+        target.wrist = add(target.wrist, sub(at, palm));
+    }
     for (side, target) in targets.iter_mut().enumerate() {
         let held = HOLDS[side].load(Acquire);
-        let there = target.is_some_and(|t| helm.map_or_else(|| near(t.wrist, &at), |h| reaches(&h, rim, palm(&t, side))));
+        let there = lever[side].is_none() && target.is_some_and(|t| helm.map_or_else(|| near(t.wrist, &at), |h| reaches(&h, rim, palm(&t, side))));
         NEAR[side].store(there, Release);
         let hand = &mut state.0[side];
         let Some(helm) = helm else {
@@ -434,8 +443,9 @@ pub fn tick() {
 mod tests {
     use super::*;
 
-    const CAR: Helm = Helm { vehicle: 1, at: [0.0, 0.25, 0.29], axes: [[1.0, 0.0, 0.0], [0.0, 0.915, -0.403], [0.0, 0.403, 0.915]], shape: Shape::Wheel };
-    const MOTORCYCLE: Helm = Helm { vehicle: 1, at: [0.0, 0.7, 0.2], axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], shape: Shape::Bar([[-0.29, 0.65, 0.18], [0.29, 0.65, 0.18]]) };
+    const SIDES: [V; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    const CAR: Helm = Helm { vehicle: 1, at: [0.0, 0.25, 0.29], axes: [[1.0, 0.0, 0.0], [0.0, 0.915, -0.403], [0.0, 0.403, 0.915]], shape: Shape::Wheel, sides: SIDES, lever: None };
+    const MOTORCYCLE: Helm = Helm { vehicle: 1, at: [0.0, 0.7, 0.2], axes: SIDES, shape: Shape::Bar([[-0.29, 0.65, 0.18], [0.29, 0.65, 0.18]]), sides: SIDES, lever: None };
 
     fn hand(wrist: V) -> Target {
         // Straight ahead, thumb up.

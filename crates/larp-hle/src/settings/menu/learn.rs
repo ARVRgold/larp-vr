@@ -336,6 +336,9 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
             key("Hold left grip, move your hand", "Steer by hand", pad::LEFT_GRIP, "Forward or up steers right, back or down steers left. Let go of the grip to drive straight.")
         });
     }
+    if own && vr::hand_throttle() != 0 {
+        wheel.push(key("Grip at a boat's throttle", "Boat: go by hand", BOTH, "Close a grip at the lever beside the wheel: forward goes, back slows down and goes astern. It stays where you leave it; a trigger takes over."));
+    }
     if vr::bike_lean() != 0 {
         wheel.push(key("Lean to the side", "Steer a motorcycle", 0, "Move your head and body to the left or right: the motorcycle turns there, on top of the stick and your hands. How you sat when you got on is straight ahead."));
     }
