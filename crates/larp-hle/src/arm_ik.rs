@@ -54,6 +54,8 @@ pub mod gesture;
 pub mod poke;
 #[path = "food.rs"]
 pub mod food;
+#[path = "twin.rs"]
+mod twin;
 #[path = "fish.rs"]
 pub mod fish;
 #[path = "take.rs"]
@@ -4184,7 +4186,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
             }
         }
     }
-    if let Some(new) = hurl::shown(entity, rows).or_else(|| grab::placed(entity, player, &wrists, &frame, rows)) {
+    if let Some(new) = hurl::shown(entity, rows).or_else(|| twin::hidden(entity, rows)).or_else(|| grab::placed(entity, player, &wrists, &frame, rows)) {
         // SAFETY: the title's own output matrix, checked for null above.
         unsafe {
             out.write_unaligned(new);

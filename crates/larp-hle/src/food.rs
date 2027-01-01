@@ -37,7 +37,7 @@ const PULLED: f32 = 0.5;
 const LET_GO: f32 = 0.2;
 const PULL: Duration = Duration::from_millis(30);
 /// How fast it leaves a hand that only points (m/s).
-const THROWN: f32 = 15.0;
+const THROWN: f32 = 9.0;
 /// So long after it left the title's hand it can be put elsewhere, and from how far away (m).
 const FREE: Duration = Duration::from_millis(15);
 const APART: [f32; 2] = [0.08, 2.0];
@@ -214,8 +214,8 @@ pub(super) struct Food {
     path: VecDeque<(Instant, V)>,
     pulled: Option<Instant>,
     let_go: Option<Instant>,
-    /// What was thrown, from where it was seen, and how fast.
-    gone: Option<(Thing, V, Instant)>,
+    /// What was thrown, from where it was seen, and how fast. Without a speed a copy of it flies.
+    gone: Option<(Thing, Option<V>, Instant)>,
     /// Since when the title may still believe that it is there, after it left the hand.
     dropped: Option<Instant>,
 }
@@ -243,6 +243,9 @@ impl Food {
         let things = (*THINGS.lock().unwrap_or_else(|e| e.into_inner())).map(|t| {
             t.filter(|t| view.is_some() && now.saturating_duration_since(t.when) < Duration::from_millis(300) && read::<u32>(t.entity + 0x9c) == Some(t.handle))
         });
+        if let Some(at) = read::<[f32; 4]>(player + 0x70) {
+            twin::tidy(base, world(at), now);
+        }
         let empty = vr::current_weapon() == 0;
         // The title does the same with a magazine as with food.
         let paper = (0..2).find(|&k| things[k].is_some_and(|t| grab::model_of(t.entity).is_some_and(|(_, lo, hi)| is_paper(sub(hi, lo)))));
@@ -275,17 +278,19 @@ impl Food {
         self.turn(paper.and_then(|k| Some((1 - k, things[k]?))).filter(|p| things[p.0].is_none()), palms, closed, view.map(|v| v.1));
         if let Some((thing, speed, at)) = self.gone.filter(|g| now.saturating_duration_since(g.2) >= FREE) {
             self.gone = None;
-            from_the_hand(base, &thing, speed, now.saturating_duration_since(at).as_secs_f32());
+            match speed {
+                Some(speed) => from_the_hand(base, &thing, speed, now.saturating_duration_since(at).as_secs_f32()),
+                None => twin::put_away(base, thing.entity, thing.handle),
+            }
         }
         let hand = if things[1].is_some() { 1 } else { 0 };
         match things[hand].filter(|_| throws) {
             // The gun is to shoot: the other hand lets go of it.
             Some(thing) if !empty && hand == 0 && vr::playing_state().right_trigger > PULLED => {
-                let free = lets_go(base, &thing, hand, [0.0; 3]);
-                vr::log_msg(&format!("vr: food: dropped for the gun, free={free}"));
-                self.gone = free.then_some((thing, [0.0; 3], now));
+                self.gone = lets_go(base, &thing, hand, [0.0; 3], now);
+                vr::log_msg(&format!("vr: food: dropped for the gun, free={}", self.gone.is_some()));
                 // The gun fires on: it is told at once.
-                self.dropped = free.then_some(now);
+                self.dropped = self.gone.map(|_| now);
             }
             Some(thing) => self.toss(base, &thing, hand, palms[hand].zip(view).map(|(p, v)| (v.0, p)), view.map(|v| v.1), now),
             None => {
@@ -385,12 +390,11 @@ impl Food {
         } else {
             hurl::pointed(hand, view).map_or([0.0; 3], |way| hurl::aimed(way, THROWN))
         };
-        let free = lets_go(base, thing, hand, speed);
-        self.gone = free.then_some((*thing, speed, now));
+        self.gone = lets_go(base, thing, hand, speed, now);
         // It mostly sees by itself that something was thrown.
-        self.dropped = free.then_some(now + SEES);
+        self.dropped = self.gone.map(|_| now + SEES);
         outing::did(outing::Did::Throws);
-        vr::log_msg(&format!("vr: food: thrown at {:.1} m/s from hand {hand}, free={free}", length(speed)));
+        vr::log_msg(&format!("vr: food: thrown at {:.1} m/s from hand {hand}, free={}", length(speed), self.gone.is_some()));
         vr::pulse(hand, 0.4, 40);
     }
 
@@ -425,13 +429,18 @@ impl Food {
     }
 }
 
-/// It leaves that hand, and is no longer in it even if it was drawn there just now.
-fn lets_go(base: usize, thing: &Thing, hand: usize, speed: V) -> bool {
-    let free = grab::release(base, thing.entity, speed);
-    if free {
-        THINGS.lock().unwrap_or_else(|e| e.into_inner())[hand] = None;
+/// It leaves that hand, and is no longer in it even if it was drawn there just now. The title would take
+/// its own one away in flight: another one like it flies.
+fn lets_go(base: usize, thing: &Thing, hand: usize, speed: V, now: Instant) -> Option<(Thing, Option<V>, Instant)> {
+    if !grab::release(base, thing.entity, speed) {
+        return None;
     }
-    free
+    THINGS.lock().unwrap_or_else(|e| e.into_inner())[hand] = None;
+    let twin = twin::of(base, thing.entity, &thing.rows, speed, now);
+    if twin {
+        twin::hide(base, thing.entity);
+    }
+    Some((*thing, (!twin).then_some(speed), now))
 }
 
 /// It flies from where the title's own animation had it: brings it to where the hand was seen to let
