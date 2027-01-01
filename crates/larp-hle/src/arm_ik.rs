@@ -30,6 +30,8 @@ mod door;
 pub mod people;
 #[path = "limp.rs"]
 mod limp;
+#[path = "inhand.rs"]
+mod inhand;
 #[path = "hurl.rs"]
 mod hurl;
 #[path = "strike.rs"]
@@ -49,7 +51,9 @@ pub mod gesture;
 #[path = "poke.rs"]
 pub mod poke;
 #[path = "food.rs"]
-mod food;
+pub mod food;
+#[path = "take.rs"]
+mod take;
 #[path = "fingers.rs"]
 mod fingers;
 #[path = "spin.rs"]
@@ -112,6 +116,8 @@ struct Frame {
     targets: [Option<Target>; 2],
     posture: body::Posture,
     facing: Facing,
+    /// Its number for Late Hands.
+    late: u32,
 }
 
 fn xyz(row: [f32; 4]) -> V {
@@ -249,8 +255,10 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         gunplay::recoil(&mut targets, c.hold.turn, supported);
     }
     gunplay::note_muzzle(player, carried.as_ref(), targets[1], body, cam, moved);
+    gunplay::cue(body, cam);
     scope::look(cam, supported);
-    late::note(late::Hands { room, held: held_there, placed, shown: targets, supported, busy }, carried.as_ref(), body, cam);
+    scope::note_glasses(carried.is_some_and(|c| gunplay::hash_of(c.handle) == Some(scope::BINOCULARS)));
+    let late = late::note(late::Hands { room, held: held_there, placed, shown: targets, supported, busy }, carried.as_ref(), body, cam);
     // The aim follows the weapon in the hand also while the title does not draw it.
     if let Some((c, right)) = carried.zip(targets[1]).filter(|(c, _)| c.drawn.elapsed() > Duration::from_millis(60)) {
         let muzzle = qrot(right.rotation, qrot(c.hold.turn, [1.0, 0.0, 0.0]));
@@ -286,6 +294,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
         targets,
         posture,
         when: Instant::now(),
+        late,
     })
 }
 /// How far the title's camera at `cam` is from everywhere the player's eyes can be (m).
@@ -1441,6 +1450,7 @@ struct Cache {
     fingers: [Option<gunplay::FingerRig>; 2],
     body: Option<body::Map>,
     watch: Watch,
+    limbs: late::Limbs,
 }
 /// The wrist watch: bones of its own under the skeleton's root, not the arm's.
 #[derive(Clone, Default)]
@@ -1798,14 +1808,10 @@ fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[
             let body = skeleton.as_ref().ok_or("no skeleton".to_string()).and_then(|(names, rest)| body::map(names, p, rest));
             vr::log_msg(&format!("vr: body rig found={} {}", body.is_ok(), body.as_ref().err().map_or("", String::as_str)));
             let body = body.ok();
-            *cache = Some(Cache {
-                body,
-                watch: skeleton.as_ref().map(|(names, rest)| Watch::find(names, rest)).unwrap_or_default(),
-                data,
-                parents: p.to_vec(),
-                rig,
-                fingers: gunplay::read_finger_rigs(skeleton, p),
-            });
+            let watch = skeleton.as_ref().map(|(names, rest)| Watch::find(names, rest)).unwrap_or_default();
+            let fingers = gunplay::read_finger_rigs(skeleton, p);
+            let limbs = body.as_ref().map(|b| late::Limbs::of(b, &fingers)).unwrap_or_default();
+            *cache = Some(Cache { body, watch, data, parents: p.to_vec(), rig, fingers, limbs });
         }
         let cache = cache.as_ref()?;
         let map = cache.body.as_ref().filter(|_| vr::body_ik() != 0);
@@ -1900,6 +1906,9 @@ fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[
             *bone = facing.bone(*bone);
         }
     }
+    if skinned {
+        late::skinned(frame, &changes, |i| indices.get(i).copied(), poses);
+    }
     Some(Plan { changes, wrists, watch, moved })
 }
 
@@ -1908,7 +1917,7 @@ fn primary(instance: usize, out: usize) -> bool {
 }
 
 
-/// The mirrors alone, for the writer below the builders: the title calls it by itself for vehicles
+/// The mirrors and somebody in a hand alone, for the writer below the builders: the title calls it by itself for vehicles
 /// under way. Nothing when a builder has already prepared the skeleton.
 ///
 /// # Safety
@@ -1918,7 +1927,7 @@ pub unsafe fn before_fill(s: usize) -> Option<Restore> {
         return None;
     }
     // SAFETY: the same callback.
-    unsafe { mirrors::before(s) }
+    unsafe { mirrors::before(s).or_else(|| inhand::before(s)) }
 }
 
 /// # Safety
@@ -1929,7 +1938,7 @@ pub unsafe fn before(s: usize, out: usize) -> Option<Restore> {
         return None;
     }
     // SAFETY: the same callback.
-    if let Some(turned) = unsafe { mirrors::before(s) } {
+    if let Some(turned) = unsafe { mirrors::before(s).or_else(|| inhand::before(s)) } {
         return Some(turned);
     }
     if !vr::larp_arms() {
@@ -2221,6 +2230,15 @@ mod tests {
         assert!(length(sub(seat(0x1234_5678, later(150)).unwrap().1, scale(at, 0.5))) < 1e-5);
         assert_eq!(seat(0x1234_5678, later(300)), Some((grip, [0.0; 3])));
         assert_eq!(seat(0x8765_4321, now), None);
+        // A revolver as it should be held, as measured in a good pose, and as in the one that leaves
+        // its handle bare.
+        let revolver = |mm: V| (grip, scale(mm, 0.001));
+        assert!(!strained(revolver([133.0, 64.0, -27.0]), revolver([135.0, 61.0, -33.0]), [0.0; 3], true));
+        assert!(strained(revolver([133.0, 64.0, -27.0]), revolver([120.0, 58.0, -4.0]), [0.0; 3], true));
+        // A grenade launcher the title carries by its front, and one it holds well, turned.
+        let (drum, tips) = ([-0.118, 0.0, -0.017], [-0.086, 0.0, -0.014]);
+        assert!(strained(usual_gun_seat(drum), ([-0.5171, 0.0076, -0.0745, 0.8527], [0.160, 0.029, -0.077]), drum, false));
+        assert!(!strained(usual_gun_seat(tips), ([-0.7257, -0.1551, 0.1771, 0.6465], [0.157, 0.074, -0.042]), tips, false));
     }
 
     #[test]
@@ -2355,7 +2373,10 @@ mod tests {
             p(1, false, "wpn_anim_gripprimary", rest_place(&turned(0.018, 0.020))),
             p(1, false, "wpn_anim_gripsecondary", rest_place(&turned(-0.096, -0.010))),
         ];
-        let (grip, support) = grip_points(&points).unwrap();
+        let (grip, support) = grip_points(&points).0.unwrap();
+        // One without a place for the other hand still has a grip.
+        close(grip_points(&points[..4]).1.unwrap().0, grip);
+        assert!(grip_points(&points[..4]).0.is_none() && grip_points(&points[..2]).1.is_none());
         close(grip, [0.032, 0.0, -0.010]);
         close(support, [0.146, 0.0, 0.020]);
     }
@@ -2821,6 +2842,7 @@ mod tests {
             targets: [Some(target(-1.)), Some(target(1.))],
             posture: body::Posture { lean: [0.; 3], yaw: 0., armed: false },
             facing: Facing::NONE,
+            late: 0,
         };
         for size in [1.0, 1.0, 1.027, 0.95] {
             let frame = Frame { size, ..frame };
@@ -3253,43 +3275,56 @@ fn part_origin(points: &[Point], part: usize, depth: usize) -> Option<V> {
 }
 
 /// The right hand's grip and the left hand's support point on the weapon (+X muzzle, +Y left,
-/// +Z up). Bone names from dariulone/VI-vr-port (GPL-3.0-or-later).
-fn grip_points(points: &[Point]) -> Option<(V, V)> {
+/// +Z up). Bone names from dariulone/VI-vr-port (GPL-3.0-or-later). Not every weapon has the second:
+/// then the grip alone, if need be where it usually is from the trigger, and whether it is a long one.
+fn grip_points(points: &[Point]) -> (Option<(V, V)>, Option<(V, bool)>) {
     let find = |names: &[&str]| {
         names.iter().find_map(|n| {
             points.iter().filter(|p| p.name == *n).find_map(|p| Some(add(part_origin(points, p.part, 0)?, p.at)))
         })
     };
-    let grip = find(&["wpn_anim_gripprimary", "wpn_loc_gripprimary", "gun_gripr"])?;
-    let support = find(&["wpn_anim_gripsecondary", "wpn_loc_gripsecondary", "gun_gripl", "wpn_anim_frontgrip", "wap_frontgrip"])?;
-    let d = sub(support, grip);
-    (length(d) < 0.8 && d[0] > -0.10).then_some((grip, support))
+    let grip = find(&["wpn_anim_gripprimary", "wpn_loc_gripprimary", "gun_gripr"]);
+    let support = find(&["wpn_anim_gripsecondary", "wpn_loc_gripsecondary", "gun_gripl", "wpn_anim_frontgrip", "wap_frontgrip"]);
+    let both = grip.zip(support).filter(|&(grip, support)| {
+        let d = sub(support, grip);
+        length(d) < 0.8 && d[0] > -0.10
+    });
+    let alone = grip.or_else(|| gunplay::finger(points).map(|f| add(f, [-0.06, 0.0, -0.015])));
+    (both, alone.map(|g| (g, gunplay::muzzle(points).is_some_and(|m| m[0] - g[0] > 0.33))))
 }
 
 /// [`grip_points`] of the weapon in hand, read once per model. A model still loading is tried
-/// again; without points the usual places on a weapon of its size are used.
+/// again; what is not found is where it usually is on a weapon of its size.
 fn weapon_points(entity: usize, model: u32, size: f32) -> (V, V) {
     struct Known {
         model: u32,
         points: Option<(V, V)>,
+        grip: Option<(V, bool)>,
         tries: u32,
         at: Instant,
     }
     static KNOWN: Mutex<Vec<Known>> = Mutex::new(Vec::new());
-    let usual = ([-0.02, 0.0, -0.02], if size >= LONG_WEAPON { [0.26, 0.0, 0.01] } else { [-0.03, 0.0, -0.02] });
+    let usual = |long: bool| ([-0.02, 0.0, -0.02], if long { [0.26, 0.0, 0.01] } else { [-0.03, 0.0, -0.02] });
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let i = known.iter().position(|k| k.model == model).unwrap_or_else(|| {
-        known.push(Known { model, points: None, tries: 0, at: Instant::now() });
+        known.push(Known { model, points: None, grip: None, tries: 0, at: Instant::now() });
         known.len() - 1
     });
     let k = &mut known[i];
     if k.points.is_none() && k.tries < 5 && (k.tries == 0 || k.at.elapsed() > Duration::from_secs(1)) {
         k.tries += 1;
         k.at = Instant::now();
-        k.points = find_skeleton(entity).and_then(|(_, s, n)| grip_points(&read_points(s, n)));
-        vr::log_msg(&format!("vr: weapon hold model={model:08x} size={size:.2} try={} grip,support={:.3?}", k.tries, k.points));
+        let (points, grip) = find_skeleton(entity).map_or((None, None), |(_, s, n)| grip_points(&read_points(s, n)));
+        (k.points, k.grip) = (points, grip.or(k.grip));
+        vr::log_msg(&format!("vr: weapon hold model={model:08x} size={size:.2} try={} grip,support={points:.3?} grip={:.3?}", k.tries, k.grip));
     }
-    k.points.unwrap_or(usual)
+    k.points.unwrap_or_else(|| match k.grip {
+        Some((grip, long)) => {
+            let usual = usual(long || size >= LONG_WEAPON);
+            (grip, add(grip, sub(usual.1, usual.0)))
+        }
+        None => usual(size >= LONG_WEAPON),
+    })
 }
 
 /// Logs the named points of a weapon's skeleton (grips, muzzle, stock) once per model.
@@ -3362,8 +3397,9 @@ const PISTOL_GRIP: V = [-0.021, 0.0, -0.008];
 /// The binoculars', the knife's and the pistol's, measured in the title's animation: right from
 /// the first frame.
 const KNIFE: u32 = 0x88c7_3a0d;
+const BINOCULARS: u32 = 0xfd95_dbd2;
 const KNOWN_SEATS: [(u32, Sit); 3] = [
-    (0xfd95_dbd2, ([-0.2594, 0.3651, -0.6663, 0.5962], [0.112, 0.001, -0.087])),
+    (BINOCULARS, ([-0.2594, 0.3651, -0.6663, 0.5962], [0.112, 0.001, -0.087])),
     (KNIFE, ([0.7694, -0.0420, -0.1886, 0.6089], [0.074, 0.025, -0.040])),
     (0xf37f_61d7, PISTOL_SEAT),
 ];
@@ -3411,6 +3447,15 @@ fn seat_of(rows: &Matrix, body: Matrix, wrist: &Wrist) -> Option<Sit> {
     let at = sub(axes.map(|a| dot(a, sub(world(rows[3]), world(body[3])))), wrist.to);
     let at = qrot(conj(wrist.rotation), at);
     (length(at) < IN_HAND).then_some((grip_of(rows, axes, wrist.rotation)?, at))
+}
+
+/// In one of its poses the title holds revolvers and some pistols with the hand 2.5 cm ahead of the
+/// handle, whose back is then bare. What is this far from the usual seat is not learned. Nor is how
+/// it carries a launcher at times, whose `grip` is 8 cm from the palm then; that of other guns is
+/// 1.5 cm from it at most.
+fn strained(usual: Sit, seen: Sit, grip: V, pistol: bool) -> bool {
+    let palm = |s: Sit| add(s.1, qrot(s.0, grip));
+    if pistol { length(sub(usual.1, seen.1)) > 0.016 } else { length(sub(palm(usual), palm(seen))) > 0.030 }
 }
 
 /// `from` is where the thing was drawn before.
@@ -4250,9 +4295,15 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 if let Some(live) = live.filter(|_| !part && used != 0) {
                     let settled = !mid_draw && Settle::step(&mut SETTLE.lock().unwrap_or_else(|e| e.into_inner()), used, live, w.when);
                     let seen = wrist.transform(body, rows).and_then(|m| seat_of(&m, body, wrist));
-                    let usual = || gun.then(|| usual_gun_seat(weapon_points(entity, used, weapon_model(entity).1).0));
+                    let handle_at = || weapon_points(entity, used, weapon_model(entity).1).0;
+                    let usual = || gun.then(|| usual_gun_seat(handle_at()));
                     if let Some(seen) = seen.filter(|_| settled && seated) {
-                        learn_seat(used, seen, seat(used, now).or_else(usual), now);
+                        let usual = usual();
+                        if usual.is_some_and(|u| strained(u, seen, handle_at(), gunplay::is_pistol(handle))) {
+                            vr::log_msg(&format!("vr: seat of model={used:08x} at {:.3?} is no grip in the palm", seen.1));
+                        } else {
+                            learn_seat(used, seen, seat(used, now).or(usual), now);
+                        }
                     }
                     if settled {
                         log_weapon_points(entity, used);
@@ -4370,6 +4421,9 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
             }
             if own < 0 && attached_to(record, player) {
                 late::prop(in_hand, entity, &shown, &wrists, body);
+                if !phone {
+                    food::drawn(in_hand, entity, handle, &shown);
+                }
             }
             if side == 1 && own >= 0 && !part {
                 hurl::drawn(entity, &shown);

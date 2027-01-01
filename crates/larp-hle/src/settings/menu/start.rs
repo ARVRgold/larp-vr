@@ -19,6 +19,12 @@ pub(super) enum Item {
     Learn,
     /// Down to the test tools.
     Tools,
+    /// Down to the two lines below, which lead to every setting.
+    Find,
+    /// The settings from A to Z, at that letter.
+    Letter(char),
+    /// Those about one thing: its place in [`headings`].
+    Group(usize),
     /// Starts or stops the practice.
     Practice,
     /// The same with a part of it.
@@ -43,6 +49,8 @@ pub(super) enum Line {
     Big(Vec<Big>),
     Head(&'static str),
     One(Item),
+    /// Several short ones beside each other.
+    Row(Vec<Item>),
 }
 
 impl Line {
@@ -54,8 +62,19 @@ impl Line {
         match self {
             Line::Big(tiles) => tiles.iter().map(|b| b.item).collect(),
             Line::One(item) => vec![*item],
+            Line::Row(items) => items.clone(),
             Line::Head(_) => Vec::new(),
         }
+    }
+
+    /// The one of them at that column.
+    fn across(&self, column: f32) -> usize {
+        let count = match self {
+            Line::Big(_) => 2,
+            Line::Row(items) => items.len().max(1),
+            _ => return 0,
+        };
+        ((column.max(0.0) * count as f32 / f32::from(COLUMNS)) as usize).min(count - 1)
     }
 }
 
@@ -77,10 +96,10 @@ fn group(row: VrRow) -> usize {
         FirstPerson | DisplayMode | Resolution | StereoMode | StereoModeAdv | AsymAer | Fov | Sharpening | WorldScale | ViewTilt
         | Recenter | NonlinearOuter | NonlinearGrid | NonlinearGaze => 0,
         ReconstructionFramework | AlternateOutput | NativeOutput | OfxrMode | FgBackend | FgHalfLock | OfaResolution | AerCabinSr
-        | AerMotionRecovery | NativeDeferLists | LateTick | FreePairs | CameraPrediction | HeadLead | LateWarp | LateHands | ExactFrames | AfwNear | AfwNearVeh
+        | AerMotionRecovery | NativeDeferLists | LateTick | FreePairs | CameraPrediction | HeadLead | LateWarp | LateHands | HandLead | ExactFrames | AfwNear | AfwNearVeh
         | HybridFill | HybridReflect | SharedMotion | WaterDepth => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | LeftHandAims | VirtualStock | ManualReload
-        | RevolverReload | WeaponRecoil | RifleScope | ScopeUpright | ScopeZoom | ScopeDamping | WeaponDamping | ShotgunPump | RifleBolt | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
+        | RevolverReload | WeaponRecoil | RifleScope | ScopeUpright | ScopeZoom | ScopeDamping | WeaponDamping | ReloadArrows | ShotgunPump | RifleBolt | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
         | VehicleHeadAim | Holsters | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | HandBlades | HandThrows | KnifeGrip | GunThreat | PeopleStagger | HandClimb | HandSwim | HandChute | HandGestures | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
         ButtonLayout | HandSteering | HandFlying | PhoneHand | DpadMod | PhoneControls | PhoneSize | PhoneTouch | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives | BikeLean | PlaneLean | VehicleLean => 3,
@@ -118,6 +137,7 @@ fn large(s: &State) -> Vec<Big> {
         big(Item::Vr(VrRow::BodyModel), "Arms and body", ["Whether you see arms only, or arms", "and a body when you look down."]),
         big(Item::Vr(VrRow::ButtonLayout), "Button layout", BUTTON_LAYOUT),
         big(Item::Tools, "Test tools", ["Every gun, a plane, endless ammunition", "and more, to try things out."]),
+        big(Item::Find, "Find a setting", ["By its first letter, or by what it", "is about."]),
     ]);
     all
 }
@@ -135,28 +155,76 @@ pub(super) fn lines(s: &State, page: usize) -> Vec<Line> {
         }
         lines.push(Line::Big(pair));
     }
-    let vr: Vec<VrRow> = [VR_PAGE, VR_ADV_PAGE].into_iter().flat_map(vr_rows_for).collect();
-    for (at, name) in GROUPS.iter().enumerate() {
-        let mut rows = vr.iter().filter(|&&row| group(row) == at).peekable();
-        if rows.peek().is_some() {
-            lines.push(Line::Head(name));
-            lines.extend(rows.map(|&row| Line::One(Item::Vr(row))));
+    let groups = listed(s);
+    let mut named: Vec<(String, Item)> = groups.iter().filter(|g| g.0 != GROUPS[TOOLS]).flat_map(|g| &g.1).map(|&i| (label(s, i).to_uppercase(), i)).collect();
+    named.sort_by(|a, b| a.0.cmp(&b.0));
+    let first = |name: &str| name.chars().next().map_or(' ', |c| if c.is_ascii_digit() { '0' } else { c });
+    let mut letters: Vec<char> = named.iter().map(|n| first(&n.0)).collect();
+    letters.dedup();
+    lines.push(Line::Head(FIND));
+    lines.extend(letters.chunks(letters.len().div_ceil(2).max(1)).map(|half| Line::Row(half.iter().map(|&c| Item::Letter(c)).collect())));
+    let two: Vec<Item> = (0..groups.len()).map(Item::Group).collect();
+    lines.extend(two.chunks(2).map(|pair| Line::Row(pair.to_vec())));
+    if s.menu.by_name {
+        for &letter in &letters {
+            lines.push(Line::Head(LETTERS.iter().find(|l| l.starts_with(letter)).copied().unwrap_or("Others")));
+            lines.extend(named.iter().filter(|n| first(&n.0) == letter).map(|n| Line::One(n.1)));
         }
     }
-    for (name, page) in [("Picture and performance", PICTURE_PAGE), ("Colours and effects", HDR_FX_PAGE)] {
+    for (name, items) in groups.into_iter().filter(|g| !s.menu.by_name || g.0 == GROUPS[TOOLS]) {
         lines.push(Line::Head(name));
-        lines.extend(on_page(s, page).into_iter().map(|o| Line::One(Item::Opt(o))));
+        lines.extend(items.into_iter().map(Line::One));
     }
-    lines.push(Line::Head("Sticks, buttons, mouse and keyboard"));
-    lines.extend(control_rows(s).into_iter().map(|c| {
-        Line::One(match c {
-            ControlRow::PadSetting(o) => Item::Opt(o),
-            c => Item::Control(c),
-        })
-    }));
-    lines.push(Line::Head("Untested: what these do here is not known"));
-    lines.extend(on_page(s, UNTESTED_PAGE).into_iter().map(|o| Line::One(Item::Opt(o))));
     lines
+}
+
+const FIND: &str = "Find a setting: by its first letter, or by what it is about";
+const TOOLS: usize = 7;
+const LETTERS: [&str; 27] = [
+    "0 to 9", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+];
+
+/// Every setting under its heading.
+fn listed(s: &State) -> Vec<(&'static str, Vec<Item>)> {
+    let vr: Vec<VrRow> = [VR_PAGE, VR_ADV_PAGE].into_iter().flat_map(vr_rows_for).collect();
+    let mut out: Vec<(&'static str, Vec<Item>)> =
+        GROUPS.iter().enumerate().map(|(at, name)| (*name, vr.iter().filter(|&&row| group(row) == at).map(|&row| Item::Vr(row)).collect())).collect();
+    for (name, page) in [("Picture and performance", PICTURE_PAGE), ("Colours and effects", HDR_FX_PAGE)] {
+        out.push((name, on_page(s, page).into_iter().map(Item::Opt).collect()));
+    }
+    let controls = control_rows(s).into_iter().map(|c| match c {
+        ControlRow::PadSetting(o) => Item::Opt(o),
+        c => Item::Control(c),
+    });
+    out.push(("Sticks, buttons, mouse and keyboard", controls.collect()));
+    out.push(("Untested: what these do here is not known", on_page(s, UNTESTED_PAGE).into_iter().map(Item::Opt).collect()));
+    out.retain(|g| !g.1.is_empty());
+    out
+}
+
+fn label(s: &State, item: Item) -> &'static str {
+    match item {
+        Item::Vr(row) => vr_row_meta(row).0,
+        Item::Opt(o) => s.opts[o].def.label,
+        Item::Control(c) => control_row_view(s, c).0,
+        _ => "",
+    }
+}
+
+/// Puts the line with that heading at the top, and the cursor on the first thing below it.
+fn go_to(s: &mut State, head: &str) {
+    let page = s.menu.page;
+    let lines = lines(s, page);
+    let Some(at) = lines.iter().position(|l| matches!(l, Line::Head(name) if *name == head)) else { return };
+    let Some(cursor) = stops(&lines).iter().position(|stop| stop.0 > at) else { return };
+    (s.menu.cursor[page], s.menu.top[page]) = (cursor, at.min(last_top(&lines, space(page))));
+}
+
+/// How many rows the next line takes that goes out of sight above, or comes back there.
+pub(super) fn next_rows(s: &State, down: bool) -> Option<usize> {
+    let page = s.menu.page;
+    let (lines, top) = (lines(s, page), s.menu.top[page]);
+    if down { (top < last_top(&lines, space(page))).then(|| lines[top].height()) } else { top.checked_sub(1).map(|at| lines[at].height()) }
 }
 
 /// The page that changes `item`, and its row there.
@@ -168,7 +236,7 @@ fn home(s: &State, item: Item) -> Option<(usize, usize)> {
             .into_iter()
             .find_map(|p| Some((p, on_page(s, p).iter().position(|&x| x == o)?))),
         Item::Control(c) => Some((CONTROLS_PAGE, control_rows(s).iter().position(|&x| x == c)?)),
-        Item::Learn | Item::Tools | Item::Practice | Item::Course(_) | Item::Skip | Item::Key(_) => None,
+        Item::Learn | Item::Tools | Item::Find | Item::Letter(_) | Item::Group(_) | Item::Practice | Item::Course(_) | Item::Skip | Item::Key(_) => None,
     }
 }
 
@@ -240,7 +308,7 @@ pub(super) fn act(s: &mut State, act: u32) {
     let Some(&(line, tile, item)) = stops_now.get(at) else { return };
     if s.menu.edit.is_some() || act & CONFIRM != 0 {
         press(s, item, act);
-        if s.menu.open && s.menu.page == page && item != Item::Tools {
+        if s.menu.open && s.menu.page == page && !matches!(item, Item::Tools | Item::Find | Item::Letter(_) | Item::Group(_)) {
             stay(s, (item, matches!(lines_now[line], Line::Big(_))));
         }
         return;
@@ -277,13 +345,16 @@ pub(super) fn act(s: &mut State, act: u32) {
 fn press(s: &mut State, item: Item, act: u32) {
     match item {
         Item::Learn => (s.menu.page, s.menu.note) = (LEARN_PAGE, None),
-        Item::Tools => {
-            let page = s.menu.page;
-            let lines = lines(s, page);
-            let first = stops(&lines).into_iter().enumerate().find(|(_, stop)| matches!(stop.2, Item::Vr(VrRow::Test(_))));
-            if let Some((cursor, (line, ..))) = first {
-                // Their heading at the top.
-                (s.menu.cursor[page], s.menu.top[page]) = (cursor, line.saturating_sub(1).min(last_top(&lines, space(page))));
+        Item::Tools => go_to(s, GROUPS[TOOLS]),
+        Item::Find => go_to(s, FIND),
+        Item::Letter(c) => {
+            s.menu.by_name = true;
+            go_to(s, LETTERS.iter().find(|l| l.starts_with(c)).copied().unwrap_or("Others"));
+        }
+        Item::Group(at) => {
+            s.menu.by_name = false;
+            if let Some(name) = listed(s).get(at).map(|g| g.0) {
+                go_to(s, name);
             }
         }
         Item::Practice | Item::Course(_) | Item::Skip | Item::Key(_) => learn::press(s, item),
@@ -331,12 +402,12 @@ pub(super) fn pointed(s: &mut State, hit: MenuHit, pulled: bool) -> (bool, bool)
     let lines = lines(s, page);
     let line = (hit.part == 1 && hit.row >= above).then(|| s.menu.top[page] + hit.row - above);
     let line = line.filter(|&line| line < lines.len() && line < s.menu.top[page] + shown(&lines, s.menu.top[page], space(page)));
-    let across = (hit.column.max(0.0) * 2.0 / f32::from(COLUMNS)) as usize;
+    let across = line.map_or(0, |line| lines[line].across(hit.column));
     let to = line.and_then(|line| {
-        let tile = if matches!(lines[line], Line::Big(_)) { across } else { 0 };
+        let tile = across;
         stops(&lines).iter().position(|stop| (stop.0, stop.1) == (line, tile))
     });
-    let on = to.map(|_| 2 * hit.row + across);
+    let on = to.map(|_| 32 * hit.row + across);
     let moved = to.is_some() && s.menu.pointer.on != on && s.menu.cursor[page] != to.unwrap();
     s.menu.pointer.on = on;
     if let Some(to) = to.filter(|_| moved || pulled) {
@@ -357,6 +428,10 @@ struct View {
     about: String,
     /// When a change takes effect, in words.
     effect: (String, Tone),
+}
+
+fn found(label: &'static str, about: &str) -> View {
+    View { label, value: String::new(), value_at: VALUE_AT, when: ("", Tone::Dim), about: about.to_owned(), effect: (String::new(), Tone::Dim) }
 }
 
 fn takes_effect(s: &State, item: Item) -> (String, Tone) {
@@ -438,7 +513,9 @@ fn view(s: &State, item: Item, selected: bool) -> View {
                 },
             }
         }
-        Item::Learn | Item::Tools | Item::Practice | Item::Course(_) | Item::Skip | Item::Key(_) => {
+        Item::Letter(c) => found(LETTERS.iter().find(|l| l.starts_with(c)).copied().unwrap_or("Others"), "The settings from A to Z, from that letter on."),
+        Item::Group(at) => found(listed(s).get(at).map_or("", |g| g.0), "The settings about this."),
+        Item::Learn | Item::Tools | Item::Find | Item::Practice | Item::Course(_) | Item::Skip | Item::Key(_) => {
             let (label, value, about) = learn::view(s, item);
             View { label, value, value_at: learn::DOES_AT, when: ("", Tone::Dim), about, effect: (String::new(), Tone::Dim) }
         }
@@ -449,7 +526,7 @@ fn icon(item: Item) -> Icon {
     match item {
         Item::Learn => Icon::Controllers,
         Item::Practice | Item::Course(_) => Icon::Play,
-        Item::Vr(VrRow::Recenter) | Item::Tools => Icon::Target,
+        Item::Vr(VrRow::Recenter) | Item::Tools | Item::Find => Icon::Target,
         Item::Vr(VrRow::Resolution) => Icon::Screen,
         Item::Vr(VrRow::StereoMode) => Icon::Glasses,
         Item::Vr(VrRow::FirstPerson) => Icon::Camera,
@@ -475,6 +552,19 @@ fn draw(s: &State, line: &Line, top: bool, on: Option<(usize, Item)>) -> Row {
                 spans.push(span(WHEN_AT, view.when.0, view.when.1));
             }
             row(if selected { Band::Selected } else { Band::Plain }, spans)
+        }
+        Line::Row(items) => {
+            let wide = COLUMNS / items.len().max(1) as u16;
+            let spans = items.iter().enumerate().map(|(i, item)| {
+                let chosen = on.is_some_and(|on| on.0 == i);
+                let name = match item {
+                    Item::Letter(c) => c.to_string(),
+                    item => view(s, *item, false).label.split(':').next().unwrap_or_default().to_owned(),
+                };
+                let name: String = if chosen { format!("[{name}]") } else { format!(" {name}") };
+                span(1 + wide * i as u16, name, if chosen { Tone::Heading } else { Tone::Text })
+            });
+            row(Band::Plain, spans.collect())
         }
         Line::Big(tiles) => {
             let mut spans = Vec::new();
@@ -643,7 +733,7 @@ pub(super) mod tests {
                 if !matches!(item, Item::Opt(_) | Item::Control(_)) {
                     assert!(most(&view.about) <= super::super::ABOUT_ROWS, "mode {mode}: {item:?} is explained at length");
                 }
-                assert!(matches!(item, Item::Learn | Item::Tools) || home(&s, item).is_some(), "mode {mode}: {item:?} cannot be changed");
+                assert!(matches!(item, Item::Learn | Item::Tools | Item::Find | Item::Letter(_) | Item::Group(_)) || home(&s, item).is_some(), "mode {mode}: {item:?} cannot be changed");
             }
         }
     }
@@ -672,7 +762,8 @@ pub(super) mod tests {
         assert!(matches!(lines(&s, START_PAGE)[s.menu.top[START_PAGE]], Line::Head(_)));
         assert_eq!(pointed(&mut s, at(0, 10.0), false), (false, false));
         assert_eq!(pointed(&mut s, at(1, 60.0), false).1, true);
-        assert!(matches!(current(&s), Some(Item::Vr(_))));
+        assert!(matches!(current(&s), Some(Item::Letter(_))));
+        assert!(pointed(&mut s, at(3, 60.0), false).1 && current(&s) == Some(Item::Group(1)));
         // It ends with the last line at the foot of the page.
         for _ in 0..500 {
             scroll(&mut s, true);
@@ -697,6 +788,32 @@ pub(super) mod tests {
         assert_eq!(s.menu.page, START_PAGE);
         assert!(matches!(current(&s), Some(Item::Vr(VrRow::Test(_)))));
         assert!(matches!(lines(&s, START_PAGE)[s.menu.top[START_PAGE]], Line::Head(name) if name.starts_with("Test tools")));
+    }
+
+    #[test]
+    fn a_letter_or_a_subject_leads_to_a_setting() {
+        if !in_headset() {
+            return;
+        }
+        let mut s = opened(START_PAGE);
+        let choose = |s: &mut State, item: Item| {
+            s.menu.cursor[START_PAGE] = stops(&lines(s, START_PAGE)).iter().position(|stop| stop.2 == item).unwrap();
+            act(s, CONFIRM);
+            matches!(lines(s, START_PAGE)[s.menu.top[START_PAGE]], Line::Head(_))
+        };
+        assert!(choose(&mut s, Item::Find) && matches!(current(&s), Some(Item::Letter(_))));
+        picture(&s, "find");
+        // From A to Z, each once.
+        assert!(choose(&mut s, Item::Letter('L')));
+        assert!(label(&s, current(&s).unwrap()).starts_with('L'));
+        picture(&s, "find-letter");
+        let all = lines(&s, START_PAGE);
+        let ones = |all: &[Line]| all.iter().filter(|l| matches!(l, Line::One(_))).count();
+        assert!(all.iter().filter(|l| matches!(l, Line::One(Item::Vr(VrRow::LateHands)))).count() == 1);
+        let by_subject = Item::Group(1);
+        assert!(choose(&mut s, by_subject) && !s.menu.by_name);
+        assert_eq!(group(match current(&s) { Some(Item::Vr(row)) => row, other => panic!("{other:?}") }), 1);
+        assert_eq!(ones(&all), ones(&lines(&s, START_PAGE)));
     }
 
     /// A state that saves to a file of its own.

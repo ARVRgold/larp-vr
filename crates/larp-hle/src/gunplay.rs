@@ -22,6 +22,7 @@ pub struct Spec {
     box_magazine: bool,
     /// Loose rounds in a cylinder that swings out.
     cylinder: bool,
+    launcher: bool,
     pistol: bool,
     shotgun: bool,
     /// Shells pushed one by one into a tube under the barrel.
@@ -60,11 +61,12 @@ fn parse_specs(text: &'static str) -> HashMap<u32, Spec> {
                 Spec {
                     name,
                     box_magazine: matches!(load, "Linear" | "Hinge"),
-                    cylinder: load == "Cylinder" && kind == "Revolver",
+                    cylinder: load == "Cylinder" && matches!(kind, "Revolver" | "Launcher"),
+                    launcher: kind == "Launcher",
                     pistol: kind == "Handgun",
                     shotgun: kind == "Shotgun",
                     tube: load == "Tube",
-                    tips: load == "BreakAction" && kind == "Shotgun",
+                    tips: load == "BreakAction" && matches!(kind, "Shotgun" | "Launcher"),
                     sniper: kind == "Sniper",
                     bolt: BOLTS.contains(&hash),
                     // The title's lens, measured: 54 degrees at rest, 18.2 to 8.6 in the scope, and
@@ -107,7 +109,7 @@ pub struct Mech {
     travel: f32,
     slide: Option<V>,
     pistol: bool,
-    /// Of a revolver, or a shotgun that tips open. Its slide is the cylinder, or the barrels:
+    /// Of a revolver, or a gun whose barrels tip open. Its slide is the cylinder, or the barrels:
     /// at the back means open.
     drum: Option<Drum>,
     /// Shells go into a tube: `seat` is its gate, the slide the pump.
@@ -164,8 +166,8 @@ impl Mech {
     fn drops(&self) -> V {
         if self.single { add(self.seat, [0.0, -0.05, 0.04]) } else { self.mouth() }
     }
-    /// Where a new magazine waits under the weapon.
-    fn waits(&self) -> V {
+    /// From where under the weapon a new magazine flies in.
+    fn below(&self) -> V {
         sub(self.mouth(), scale(self.up, 0.05))
     }
 }
@@ -189,7 +191,7 @@ struct Pull {
     began: f32,
     now: f32,
     far: f32,
-    /// A bolt that was at its back.
+    /// It was at its back, and was heard there.
     back: bool,
 }
 
@@ -214,8 +216,8 @@ struct Reload {
     home: Option<(Instant, f32)>,
     /// How far along the well's line the one in the hand was: a fast push jumps over its mouth.
     came: Option<f32>,
-    /// Where the palm took the magazine, and whether that was under the weapon.
-    took: Option<(V, bool)>,
+    /// Where the palm took the magazine.
+    took: Option<V>,
     /// From where the magazine flies to its new place, and since when.
     flies: Option<(Instant, Q, V)>,
     /// Since when its magazine is empty.
@@ -224,10 +226,12 @@ struct Reload {
     seen: i32,
     emptied: bool,
     when: Option<Instant>,
+    /// For how long the weapon has been turning fast enough to fall shut (s).
+    flicked: f32,
 }
 impl Default for Reload {
     fn default() -> Self {
-        Self { mag: Mag::Seated, rack: false, on_slide: None, touched: false, was_trigger: false, was_button: false, out: false, open: 0.0, loaded: 0, carry: 1, home: None, came: None, took: None, flies: None, dry: None, seen: 0, emptied: false, when: None }
+        Self { mag: Mag::Seated, rack: false, on_slide: None, touched: false, was_trigger: false, was_button: false, out: false, open: 0.0, loaded: 0, carry: 1, home: None, came: None, took: None, flies: None, dry: None, seen: 0, emptied: false, when: None, flicked: 0.0 }
     }
 }
 
@@ -243,6 +247,8 @@ struct Input {
     total: i32,
     max: i32,
     down: V,
+    /// How fast the weapon turns (degrees/s), about its own axes.
+    turning: V,
     holds: Holds,
     /// A revolver's rounds all together, as with a speedloader.
     whole: bool,
@@ -252,8 +258,8 @@ struct Input {
     bolted: u32,
     /// What the hand brings is drawn to its place, and goes home by itself.
     guided: bool,
-    /// The new magazine waits under the weapon. Taken there and lifted it goes in.
-    offered: bool,
+    /// An empty weapon lets go of its magazine by itself, and a new one lifted near it flies in.
+    eager: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -270,8 +276,17 @@ enum Event {
     Shut,
 }
 
+/// Where the left hand goes next: an arrow's end and its tip on the weapon, or the pocket with what
+/// it takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cue {
+    On([V; 2]),
+    Pocket,
+}
+
 #[derive(Debug, Default)]
 struct Output {
+    cue: Option<Cue>,
     events: Vec<Event>,
     /// Turn, place and scale of the magazine.
     mag: Option<(Q, V, f32)>,
@@ -326,12 +341,14 @@ fn slid(m: &Mech, t: f32) -> f32 {
     if m.pistol { 0.050 * t } else { 0.0 }
 }
 
+/// A flick turns a revolver about its barrel, or a gun that tips open up or down, faster than this
+/// (degrees/s) for so long (s).
+const FLICKS: [f32; 2] = [330.0, 260.0];
+const FLICKED: f32 = 0.03;
 /// How far in a guided load has to be to go home by itself, and how long that takes.
 const HOME: f32 = 0.6;
 const HOMEWARD: Duration = Duration::from_millis(70);
-/// The palm takes a magazine that waits under the weapon from so far (m), and lifted by so much it
-/// goes in, flying for so long.
-const REACH: f32 = 0.25;
+/// Lifted by so much (m) near the weapon a new magazine goes in, flying for so long.
 const LIFTED: f32 = 0.06;
 /// The way of a single round into a bolt rifle: through the port on the right, under the scope.
 const PORT: V = [0.0, 0.8, -0.6];
@@ -403,27 +420,22 @@ impl Reload {
         let since = self.dry.filter(|_| dry).unwrap_or(i.now);
         self.dry = dry.then_some(since);
         let spent = i.guided && dry && !(m.single && bolt);
-        if i.offered && dry && more && !bolt && i.max > 0 && i.now.saturating_duration_since(since) > Duration::from_millis(300) {
+        if i.eager && dry && more && !bolt && i.max > 0 && i.now.saturating_duration_since(since) > Duration::from_millis(300) {
             self.mag = Mag::Falling(i.now, UNTURNED, m.drops());
             self.touched = true;
             out.events.push(Event::Eject);
         }
         match self.mag {
-            Mag::Falling(..) | Mag::Out if i.offered && pressed && more && palm.is_some_and(|p| length(sub(p, sub(m.waits(), scale(m.up, m.travel * 0.4)))) < REACH) => {
-                self.mag = Mag::Hand;
-                (self.took, self.flies) = (palm.map(|p| (p, true)), Some((i.now, UNTURNED, m.waits())));
-                out.events.push(Event::Take);
-            }
             Mag::Falling(..) | Mag::Out | Mag::Seated if pressed && i.at_belt && i.left.is_some() && i.total > i.clip.max(0) && (spent || self.mag != Mag::Seated) => {
                 if spent {
                     self.touched = true;
                     out.events.push(Event::Eject);
                 }
                 self.mag = Mag::Hand;
-                self.took = palm.map(|p| (p, false));
+                self.took = palm;
                 out.events.push(Event::Take);
             }
-            Mag::Falling(at, ..) if i.now.saturating_duration_since(at) > Duration::from_millis(if i.offered { 350 } else { 700 }) => self.mag = Mag::Out,
+            Mag::Falling(at, ..) if i.now.saturating_duration_since(at) > Duration::from_millis(700) => self.mag = Mag::Out,
             _ => {}
         }
         if let (Mag::Hand | Mag::Rail(_), Some((q, p))) = (self.mag, carried) {
@@ -446,14 +458,14 @@ impl Reload {
             self.came = Some(along);
             let mut home = None;
             // A round for an open breech is brought over it first: down from the highest place counts.
-            if let (true, Some((from, _)), Some(at)) = (m.single, &mut self.took, palm)
+            if let (true, Some(from), Some(at)) = (m.single, &mut self.took, palm)
                 && dot(sub(at, *from), m.up) < 0.0
             {
                 *from = at;
             }
             // Lifted near the weapon it flies in from where it is.
-            let lifted = i.offered && squeeze && !railed && self.took.zip(palm).is_some_and(|((from, under), at)| {
-                dot(sub(at, from), m.up) >= LIFTED && length(sub(at, m.waits())) < if under { REACH + 0.05 } else { 0.15 }
+            let lifted = i.eager && squeeze && !railed && self.took.zip(palm).is_some_and(|(from, at)| {
+                dot(sub(at, from), m.up) >= LIFTED && length(sub(at, m.below())) < 0.15
             });
             if lifted {
                 self.flies = Some((i.now, q, p));
@@ -512,7 +524,7 @@ impl Reload {
         let near_slide = m.slide.zip(palm).is_some_and(|(s, palm)| {
             let gap = off_segment(palm, add(s, [-0.10, 0.0, 0.01]), add(s, [0.05, 0.0, 0.01]));
             // Without need it takes a hand at the slide itself, not one going for the grip.
-            if needed { gap < if m.bolt { 0.20 } else if i.offered { 0.15 } else { 0.12 } } else { gap < 0.07 && palm[2] > s[2] - 0.015 }
+            if needed { gap < if m.bolt { 0.20 } else if i.eager { 0.15 } else { 0.12 } } else { gap < 0.07 && palm[2] > s[2] - 0.015 }
         });
         let shut = self.mag == Mag::Seated || m.single && self.mag == Mag::Out;
         if let (true, true, Some((p, _)), true) = (pressed, near_slide, i.left, shut) {
@@ -525,9 +537,12 @@ impl Reload {
                 pull.now = (pull.began + (pull.from[0] - p[0]) / m.slide_travel()).clamp(0.0, 1.0);
                 pull.far = pull.far.max(pull.now);
             }
-            if m.bolt && pull.far > BACK && !pull.back {
+            if pull.far > BACK && !pull.back {
                 pull.back = true;
-                out.events.push(Event::Rack);
+                // One that already waited there makes no sound before it is let go.
+                if m.bolt || pull.began < 0.5 {
+                    out.events.push(Event::Rack);
+                }
                 if frees {
                     self.mag = Mag::Falling(i.now, UNTURNED, m.drops());
                     out.events.push(Event::Eject);
@@ -549,11 +564,11 @@ impl Reload {
                             out.events.push(Event::Fill);
                         }
                     }
-                } else if self.rack && pull.far > 0.6 {
-                    self.rack = false;
-                    out.events.extend([Event::Rack, Event::Fill]);
-                } else if pull.far > 0.6 {
-                    out.events.push(Event::Rack);
+                } else if pull.back {
+                    out.events.push(Event::Shut);
+                    if std::mem::take(&mut self.rack) {
+                        out.events.push(Event::Fill);
+                    }
                 }
                 self.on_slide = None;
             }
@@ -583,7 +598,6 @@ impl Reload {
                     self.touched.then_some((UNTURNED, m.seat, 1.0))
                 }
             },
-            Mag::Out if i.offered && more => Some((UNTURNED, m.waits(), 1.0)),
             Mag::Out => Some((UNTURNED, m.seat, 0.0)),
             Mag::Falling(at, q, p) => {
                 let t = i.now.saturating_duration_since(at).as_secs_f32();
@@ -608,6 +622,19 @@ impl Reload {
                 self.flies = None;
             }
         }
+        // To the slide, and up into the well beside the magazine.
+        let pulls = m.slide.filter(|_| (self.rack || frees) && self.mag == Mag::Seated && self.on_slide.is_none());
+        out.cue = if let Some(s) = pulls {
+            let from = add(s, [0.0, if m.bolt { -0.03 } else { 0.0 }, 0.05]);
+            let to = sub(from, [0.09, 0.0, 0.0]);
+            // An open one is pushed home.
+            Some(Cue::On(if open { [to, from] } else { [from, to] }))
+        } else if self.mag == Mag::Hand {
+            let from = add(sub(m.below(), scale(m.up, 0.05)), if m.single { [0.0, 0.0, 0.035] } else { [0.0, 0.045, 0.0] });
+            Some(Cue::On([from, add(from, scale(m.up, 0.09))]))
+        } else {
+            (more && (spent || matches!(self.mag, Mag::Out | Mag::Falling(..)))).then_some(Cue::Pocket)
+        };
         out.left = held.or(out.left);
         out.busy = matches!(self.mag, Mag::Hand | Mag::Rail(_)) || self.on_slide.is_some() || self.home.is_some();
         out
@@ -647,6 +674,10 @@ impl Reload {
             self.mag = Mag::Falling(i.now, drum.turn(1.0), back);
             out.events.push(Event::Eject);
         }
+        // A flick of the right hand throws it shut: a cylinder aside, barrels up or down.
+        let fast = if m.tips() { i.turning[1].abs() > FLICKS[1] } else { i.turning[0].abs() > FLICKS[0] };
+        self.flicked = if fast && self.out && self.open >= 1.0 && self.loaded > 0 && !matches!(self.mag, Mag::Hand | Mag::Rail(_)) { self.flicked + dt } else { 0.0 };
+        close |= self.flicked > FLICKED;
         // With nothing in the hand, the hand at the cylinder closes it when it lets go.
         let at_drum = i.left.is_some_and(|(p, q)| {
             let palm = add(p, qrot(q, LEFT_PALM));
@@ -734,6 +765,11 @@ impl Reload {
                 Some((swung, along_rail(t), 1.0))
             }
         };
+        out.cue = match self.mag {
+            Mag::Hand => Some(Cue::On([0.13, 0.04].map(|back| sub(chamber, scale(up, m.travel + back))))),
+            _ if self.out && self.loaded < room && i.total > self.loaded => Some(Cue::Pocket),
+            _ => None,
+        };
         out.slide = self.open;
         out.loaded = if self.touched { self.loaded } else { -1 };
         out.carry = self.carry;
@@ -758,7 +794,7 @@ impl Reload {
             }
         }
         self.seen = i.clip;
-        let mut worked = button && self.rack;
+        let worked = button && self.rack;
         let free = !matches!(self.mag, Mag::Hand | Mag::Rail(_));
         // The hand's way from the grip, whichever way the weapon points: with both hands on it
         // the left one steers.
@@ -780,14 +816,18 @@ impl Reload {
                 pull.now = ((pull.from[0] - reach) / m.slide_travel()).clamp(0.0, 1.0);
                 pull.far = pull.far.max(pull.now);
             }
+            if pull.far > 0.7 && !std::mem::replace(&mut pull.back, true) {
+                out.events.push(Event::Rack);
+            }
             let done = pull.far > 0.7 && (pull.now < 0.3 || !squeeze);
-            worked |= done;
             if done || !squeeze || reach.is_none() {
                 self.on_slide = None;
             }
+            if done && std::mem::take(&mut self.rack) {
+                out.events.extend([Event::Shut, Event::Fill]);
+            }
         }
-        if worked && self.rack {
-            self.rack = false;
+        if worked && std::mem::take(&mut self.rack) {
             out.events.extend([Event::Rack, Event::Fill]);
         }
         if matches!(self.mag, Mag::Falling(at, ..) if i.now.saturating_duration_since(at) > Duration::from_millis(700)) {
@@ -854,6 +894,14 @@ impl Reload {
                 out.left = Some((sub(along_rail(t), qrot(hand, off)), hand));
                 Some((UNTURNED, along_rail(t), 1.0))
             }
+        };
+        // Below the next shell, or over the pump.
+        out.cue = if self.mag == Mag::Hand {
+            Some(Cue::On([0.13, 0.04].map(|back| add(sub(m.seat, scale(m.up, m.travel + back)), [0.0, 0.0, -0.03]))))
+        } else if let Some(s) = m.slide.filter(|_| self.rack && self.on_slide.is_none()) {
+            Some(Cue::On([0.045, -0.045].map(|x| add(s, [x, 0.0, 0.08]))))
+        } else {
+            (i.clip <= 0 && self.loaded <= 0 && i.total > 0).then_some(Cue::Pocket)
         };
         out.slide = self.on_slide.map_or(0.0, |p| p.now);
         // On the pump the left hand still holds and steers the weapon.
@@ -943,6 +991,13 @@ fn ammo(handle: u32) -> Option<Ammo> {
     Some(Ammo { weapon, slot, clip: clip.max(0), total: total.max(0), max: read::<i32>(weapon + 4512)?.clamp(1, 200) })
 }
 
+/// The gun in the right hand: its hash, all its rounds, and how many it takes at once.
+pub(super) fn rounds() -> Option<(u32, i32, i32)> {
+    let held = (*super::HOLD.lock().unwrap_or_else(|e| e.into_inner())).filter(|c| c.drawn.elapsed() < Duration::from_secs(1))?;
+    let a = ammo(held.handle)?;
+    Some((hash_of(held.handle)?, a.total, a.max))
+}
+
 fn set_clip(a: &Ammo, rounds: i32) {
     let base = BASE.load(Acquire);
     let rounds = rounds.min(a.total).clamp(0, a.max) as u32;
@@ -960,20 +1015,70 @@ fn set_clip(a: &Ammo, rounds: i32) {
     vr::log_msg(&format!("vr: reload clip {} -> {rounds} of {} (total {})", a.clip, a.max, a.total));
 }
 
-fn play(a: &Ammo, event: Event) {
-    // The title's own pistol reload sounds.
-    let sound: u64 = match event {
-        Event::Eject => 0xFFFF_FFFF_001B_4496,
-        Event::Take => 0xFFFF_FFFF_001B_444E,
-        Event::Enter => 0xFFFF_FFFF_001B_441E,
-        Event::Seat => 0xFFFF_FFFF_001B_4436,
-        Event::Rack => 0xFFFF_FFFF_001B_45DE,
-        Event::Fill | Event::Hold | Event::Shut => return,
-    };
+/// What a weapon's reload sounds like, by how it is loaded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Works {
+    Slide,
+    Bolt,
+    /// A tube under a pump.
+    Pump,
+    Cylinder,
+    /// The barrels tip open.
+    Breaks,
+}
+impl Mech {
+    fn works(&self) -> Works {
+        if self.tips() {
+            Works::Breaks
+        } else if self.drum.is_some() {
+            Works::Cylinder
+        } else if self.tube {
+            Works::Pump
+        } else if self.bolt {
+            Works::Bolt
+        } else {
+            Works::Slide
+        }
+    }
+}
+
+/// The sounds of one of `events`, which came together: the title's own names, as it plays them in
+/// its reload of such a weapon. Every weapon has its own for each.
+fn sounds(event: Event, events: &[Event], works: Works) -> &'static [u32] {
+    // By the button, from where it waited.
+    let released = event == Event::Rack && events.contains(&Event::Fill);
+    match (works, event) {
+        (_, Event::Fill | Event::Hold) => &[],
+        (Works::Cylinder, Event::Eject) => &[0x001B_447E, 0x001B_456E],
+        (Works::Cylinder, Event::Seat) => &[0x001B_44F6],
+        (Works::Cylinder, Event::Rack) => &[0x001B_4436],
+        (Works::Breaks, Event::Eject) => &[0x001B_44AE, 0x001B_4556],
+        (Works::Breaks, Event::Seat) => &[0x001B_44DE],
+        (Works::Breaks, Event::Rack) => &[0x001B_44C6],
+        (Works::Pump, Event::Seat) => &[0x001B_44DE],
+        (Works::Pump, Event::Rack) if !released => &[0x001B_447E, 0x001B_453E],
+        (Works::Cylinder | Works::Breaks | Works::Pump, Event::Take) => &[0x001B_44F6],
+        (Works::Cylinder | Works::Breaks | Works::Pump, Event::Enter) => &[],
+        (Works::Bolt, Event::Rack) if !released => &[0x001B_4496, 0x001B_453E],
+        (Works::Bolt, Event::Rack | Event::Shut) => &[0x001B_44AE, 0x001B_447E],
+        (Works::Slide, Event::Rack) if !released => &[0x001B_447E],
+        (_, Event::Rack | Event::Shut) => &[0x001B_4496],
+        (_, Event::Eject) => &[0x001B_4466],
+        (_, Event::Take) => &[0x001B_4406],
+        (_, Event::Enter) => &[0x001B_441E],
+        (_, Event::Seat) => &[0x001B_4436],
+    }
+}
+
+fn play(a: &Ammo, name: u32) {
+    // Of the weapon's own.
+    let sound = 0xFFFF_FFFF_0000_0000 | u64::from(name);
     let base = BASE.load(Acquire);
     // SAFETY: the title's own call on the weapon's sound entity; it fills missing parameters.
     let start = unsafe { std::mem::transmute::<usize, extern "system" fn(usize, u64, usize, usize) -> u64>(base + PLAY_SOUND) };
-    start(a.weapon + 848, sound, 0, 0);
+    let _voice = start(a.weapon + 848, sound, 0, 0);
+    #[cfg(feature = "lab")]
+    vr::log_msg(&format!("vr: lab: sound {name:06x} voice={_voice:x}"));
 }
 
 /// A bone the reload moves: its entry in the skeleton's buffer, its parent's, its rest pose.
@@ -1164,18 +1269,19 @@ fn mech(points: &[Point], spec: &Spec) -> Option<Mech> {
         let breech = [breech[0], 0.0, breech[2]];
         let ahead = [1.0, 0.0, 0.0];
         if spec.tube {
-            let pump = like(&PUMP).unwrap_or_else(|| grip_points(points).map_or(add(breech, [0.22, 0.0, -0.02]), |g| g.1));
+            let pump = like(&PUMP).unwrap_or_else(|| grip_points(points).0.map_or(add(breech, [0.22, 0.0, -0.02]), |g| g.1));
             // Its gate is under the receiver.
             let gate = like(&["loadport", "load_port", "loading"]).unwrap_or(add(breech, [0.010, 0.0, -0.045]));
             return Some(Mech { seat: gate, up: ahead, travel: 0.045, slide: Some(pump), pistol: false, drum: None, tube: true, pump: points.iter().any(|p| p.name.contains("pump")), bolt: false, single: false });
         }
         let round = |n: usize| find(&format!("wpn_anim_ammo_{n:02}")).or_else(|| find(&format!("wpn_loc_ammo_{n:02}")));
         let mut chambers = [breech; 8];
+        let count = if round(1).is_some() && round(2).is_none() { 1 } else { 2 };
         for (n, side) in [(0, 0.012), (1, -0.012)] {
             chambers[n] = round(n + 1).unwrap_or(add(breech, [0.0, side, 0.0]));
         }
         let hinge = like(&HINGE).filter(|h| (-0.02..0.14).contains(&(h[0] - chambers[0][0]))).unwrap_or(add(chambers[0], [0.060, 0.0, -0.035]));
-        let drum = Drum { way: ([0.0, 1.0, 0.0], 32.0), hinge: [hinge[0], 0.0, hinge[2]], chambers, count: 2 };
+        let drum = Drum { way: ([0.0, 1.0, 0.0], 32.0), hinge: [hinge[0], 0.0, hinge[2]], chambers, count };
         let barrels = add(drum.middle(), [0.16, 0.0, 0.0]);
         return Some(Mech { seat: barrels, up: ahead, travel: 0.050, slide: Some(barrels), pistol: false, drum: Some(drum), tube: false, pump: false, bolt: false, single: false });
     }
@@ -1208,7 +1314,7 @@ fn title_skeleton(entity: usize) -> Option<(String, usize, usize)> {
 }
 
 /// The front end of the barrel, the farthest of the points that mark one.
-fn muzzle(points: &[Point]) -> Option<V> {
+pub(super) fn muzzle(points: &[Point]) -> Option<V> {
     points
         .iter()
         .filter(|p| matches!(p.name.as_str(), "wap_muzzle" | "gun_muzzle" | "wpn_vfx_muzzle" | "wpn_vfx_barrel"))
@@ -1229,7 +1335,7 @@ fn rear_lens(points: &[Point], sniper: bool) -> Option<V> {
 }
 
 /// Where the finger goes through the trigger guard: below the trigger's hinge.
-fn finger(points: &[Point]) -> Option<V> {
+pub(super) fn finger(points: &[Point]) -> Option<V> {
     let at = |n: &str| points.iter().find(|p| p.name == n).and_then(|p| Some(add(part_origin(points, p.part, 0)?, p.at)));
     ["wap_trigger", "wpn_anim_trigger", "wpn_loc_trigger", "gun_trigger"].iter().find_map(|n| at(n)).map(|v| add(v, [0.006, 0.0, -0.012]))
 }
@@ -1254,8 +1360,30 @@ pub(super) fn is_known_gun(handle: u32) -> bool {
 /// A pistol or a revolver.
 pub(super) fn is_pistol(handle: u32) -> bool {
     let gun = GUN.lock().unwrap_or_else(|e| e.into_inner());
-    gun.as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash).and_then(spec).is_some_and(|s| s.pistol || s.cylinder)
+    gun.as_ref().filter(|g| g.handle == handle).and_then(|g| g.hash).and_then(spec).is_some_and(|s| s.pistol || s.cylinder && !s.launcher)
 }
+
+/// Two corners, on the weapon, of what of it is no part of its own model: its magazine, and the
+/// barrel in front of a drum.
+pub(super) fn beside_model(handle: u32) -> Option<[V; 2]> {
+    let gun = GUN.lock().unwrap_or_else(|e| e.into_inner());
+    let g = gun.as_ref().filter(|g| g.handle == handle)?;
+    let mut all: Vec<(V, V)> = g.muzzle.iter().map(|&m| (sub(m, [0.0, 0.03, 0.03]), add(m, [0.06, 0.03, 0.03]))).collect();
+    if let Some(m) = &g.mech {
+        if let Some(d) = m.drum {
+            let r = d.chambers[..d.count].iter().map(|&c| length(sub([0.0, c[1], c[2]], [0.0, m.seat[1], m.seat[2]]))).fold(0.0, f32::max) + 0.03;
+            all.push((sub(m.seat, [0.05, r, r]), add(m.seat, [0.05, r, r])));
+        } else if !m.tube && !m.single {
+            // Long ones are bent to the front, and round ones are wide.
+            let foot = sub(m.seat, scale(m.up, MAGAZINE));
+            all.push((sub(foot, [0.05, 0.065, 0.0]), add(foot, [0.09, 0.065, 0.0])));
+        }
+    }
+    let corner = |pick: fn(f32, f32) -> f32, of: fn(&(V, V)) -> V| all.iter().map(of).reduce(|a, b| std::array::from_fn(|i| pick(a[i], b[i])));
+    Some([corner(f32::min, |b| b.0)?, corner(f32::max, |b| b.1)?])
+}
+/// From its seat down a long magazine reaches this far (m).
+const MAGAZINE: f32 = 0.25;
 
 /// A blade or a club: one of the title's weapons, without a barrel or rounds.
 pub(super) fn is_melee(handle: u32) -> bool {
@@ -1757,6 +1885,18 @@ fn felt(event: Event) -> [(f32, u64); 2] {
     }
 }
 
+/// How fast (degrees/s) something turned from `was` to `now` in `dt` seconds, about its own axes.
+fn turned_by(was: Q, now: Q, dt: f32) -> V {
+    let q = qnorm(qmul(conj(was), now));
+    let sign = if q[3] < 0.0 { -1.0 } else { 1.0 };
+    let axis = [q[0], q[1], q[2]];
+    let sine = length(axis);
+    if sine < 1e-6 || !(0.002..0.2).contains(&dt) {
+        return [0.0; 3];
+    }
+    scale(axis, sign * (2.0 * sine.atan2(q[3].abs())).to_degrees() / (sine * dt))
+}
+
 /// The left wrist `p`, turned by `q`, where its palm is `by` times as far from the weapon's origin.
 fn resized(p: V, q: Q, by: f32) -> V {
     let palm = qrot(q, LEFT_PALM);
@@ -1799,12 +1939,15 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         let d = sub(add(t.wrist, qrot(t.rotation, LEFT_PALM)), h);
         (-0.95..-0.42).contains(&d[2]) && d[0].hypot(d[1]) < 0.42
     });
-    // Single rounds come from below the weapon as well.
-    let offered = vr::manual_reload() == 3;
-    let at_belt = at_belt || offered && (mech.tube || mech.drum.is_some()) && left.is_some_and(|(p, q)| length(sub(add(p, qrot(q, LEFT_PALM)), add(mech.seat, [0.0, 0.0, -0.14]))) < 0.20);
     let cs: VrControllerState = vr::playing_state();
+    let now = Instant::now();
+    let turning = {
+        static LAST: Mutex<Option<(Instant, u32, Q)>> = Mutex::new(None);
+        let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).replace((now, model, turn));
+        last.filter(|l| l.1 == model).map_or([0.0; 3], |(at, _, was)| turned_by(was, turn, now.saturating_duration_since(at).as_secs_f32()))
+    };
     let input = Input {
-        now: Instant::now(),
+        now,
         left,
         at_belt,
         trigger: squeezed(&cs),
@@ -1813,12 +1956,13 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         total: ammo.total,
         max: ammo.max,
         down: inward(down),
+        turning,
         holds: MEASURED.lock().unwrap_or_else(|e| e.into_inner()).map_or(USUAL_HOLDS, |(h, _)| h),
         whole: vr::revolver_reload() != 0,
         pumped: vr::shotgun_pump() != 0,
         bolted: vr::bolt_by_hand(),
         guided: vr::manual_reload() != 2,
-        offered,
+        eager: vr::manual_reload() != 2,
     };
     let mut states = STATES.lock().unwrap_or_else(|e| e.into_inner());
     let i = states.iter().position(|(m, _)| *m == model).unwrap_or_else(|| {
@@ -1835,7 +1979,9 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     }
     for &event in &out.events {
         vr::log_msg(&format!("vr: reload {event:?} model={model:08x} left={left:.3?}"));
-        play(&ammo, event);
+        for &name in sounds(event, &out.events, mech.works()) {
+            play(&ammo, name);
+        }
         for (hand, (strength, ms)) in felt(event).into_iter().enumerate().filter(|(_, p)| p.1 != 0) {
             vr::pulse(hand, strength, ms);
         }
@@ -1855,6 +2001,15 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     *shown = Some(Shown { skeleton, mag: out.mag, slide: out.slide, until, loaded: if mech.drum.is_some() { out.loaded } else { -1 }, carry: out.carry, emptied: out.emptied });
     SHOWN_ON.store(skeleton, Release);
     drop(shown);
+    let arrow = out.cue.filter(|_| vr::reload_arrows() != 0 || crate::settings::practising()).and_then(|c| Some(match c {
+        Cue::On(ends) => ends.map(|v| add(origin, qrot(turn, scale(v, size)))),
+        Cue::Pocket => {
+            let from = add(origin, qrot(turn, scale(mech.seat, size)));
+            let way = unit(sub(add(head?, POCKET), from))?;
+            [0.06, 0.20].map(|far| add(from, scale(way, far)))
+        }
+    }));
+    *CUE.lock().unwrap_or_else(|e| e.into_inner()) = arrow.map(|a| (a, input.now));
     PUMPED.store(if mech.tube { (out.slide * mech.slide_travel() * size * 1e6) as usize } else { 0 }, Release);
     // Where the hand is let go of, it comes back to the controller's place within a moment.
     static AWAY: Mutex<Option<(Instant, V, Q)>> = Mutex::new(None);
@@ -1896,6 +2051,22 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         LEFT_BUSY.store(super::now_ms(), Release);
     }
     held
+}
+
+/// The left pocket, from the head in the actor's frame (right, ahead, up).
+const POCKET: V = [-0.20, 0.06, -0.62];
+/// An arrow to what the left hand does next, in the actor's frame.
+static CUE: Mutex<Option<([V; 2], Instant)>> = Mutex::new(None);
+
+/// Shows it, with the player at `body` and the camera at `cam`.
+pub(super) fn cue(body: Matrix, cam: Matrix) {
+    let cue = CUE.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, at)| at.elapsed() < Duration::from_millis(100));
+    let seen = cue.zip(basis(body)).zip(basis(cam)).map(|(((ends, _), axes), [right, ahead, up])| ends.map(|v| {
+        let at = add(world(body[3]), add(add(scale(axes[0], v[0]), scale(axes[1], v[1])), scale(axes[2], v[2])));
+        let d = sub(at, world(cam[3]));
+        [dot(right, d), dot(up, d), -dot(ahead, d)]
+    }));
+    vr::show_arrow(seen);
 }
 
 /// The poses of a hand on the weapon: the right one on its grip, the left one on its support. A
@@ -1963,7 +2134,7 @@ pub(super) fn hold_pose(carried: Option<&Carried>, [supported, loads]: [bool; 2]
 /// A hand's fingers in the player's skeleton: their bones from the root on, and every bone
 /// below them with its rest pose relative to its parent.
 pub struct FingerRig {
-    chains: [Vec<usize>; 5],
+    pub(super) chains: [Vec<usize>; 5],
     below: Vec<(usize, usize, Q, V)>,
     /// Each bone with the same one of the other hand, and the turn between the two's own axes once
     /// the other's is mirrored.
@@ -2300,7 +2471,7 @@ mod tests {
         Mech { seat: [-0.01, 0.0, -0.02], up: unit([0.29, 0.0, 0.957]).unwrap(), travel: 0.10, slide: Some([0.0, 0.0, 0.03]), pistol: true, drum: None, tube: false, pump: false, bolt: false, single: false }
     }
     fn input(now: Instant) -> Input {
-        Input { now, left: Some(([0.3, 0.3, -0.5], UNTURNED)), at_belt: false, trigger: 0.0, button: false, clip: 5, total: 40, max: 17, down: [0.0, 0.0, -1.0], holds: USUAL_HOLDS, whole: false, pumped: true, bolted: 2, guided: false, offered: false }
+        Input { now, left: Some(([0.3, 0.3, -0.5], UNTURNED)), at_belt: false, trigger: 0.0, button: false, clip: 5, total: 40, max: 17, down: [0.0, 0.0, -1.0], turning: [0.0; 3], holds: USUAL_HOLDS, whole: false, pumped: true, bolted: 2, guided: false, eager: false }
     }
     /// The wrist that holds a magazine upright `below` its seat and `aside` of it.
     fn wrist_for(m: &Mech, below: f32, aside: f32) -> (V, Q) {
@@ -2315,7 +2486,7 @@ mod tests {
         assert_eq!(all.len(), 53);
         assert!(all[&0x362c_337e].pistol && all[&0x362c_337e].box_magazine);
         assert_eq!(all.values().filter(|s| s.box_magazine).count(), 36);
-        assert_eq!(all.values().filter(|s| s.cylinder).count(), 4);
+        assert_eq!(all.values().filter(|s| s.cylinder).count(), 5);
     }
 
     #[test]
@@ -2362,7 +2533,7 @@ mod tests {
             let o = s.step(&m, &held(1120, on));
             assert!(o.busy && o.slide == 1.0);
             let o = s.step(&m, &Input { clip: 0, ..input(at(1140)) });
-            assert_eq!(o.events, [Event::Rack, Event::Fill]);
+            assert_eq!(o.events, [Event::Shut, Event::Fill]);
             let o = s.step(&m, &Input { clip: 17, ..input(at(1160)) });
             assert!(!o.busy && o.slide == 0.0 && o.mag == Some((UNTURNED, m.seat, 1.0)));
         }
@@ -2449,9 +2620,10 @@ mod tests {
         let o = s.step(&m, &on(0.024));
         assert!((o.slide - 0.5).abs() < 0.01 && o.busy);
         let o = s.step(&m, &on(0.10));
+        assert_eq!(o.events, [Event::Rack]);
         near(o.left.unwrap().0, on(0.048).left.unwrap().0, 1e-4);
         let o = s.step(&m, &input(t0));
-        assert!(o.events == [Event::Rack] && o.slide == 0.0);
+        assert!(o.events == [Event::Shut] && o.slide == 0.0);
         // Letting go of a magazine drops it.
         let mut s = Reload { mag: Mag::Hand, was_trigger: true, ..Reload::default() };
         s.step(&m, &input(t0));
@@ -2591,6 +2763,24 @@ mod tests {
     }
 
     #[test]
+    fn a_flick_throws_it_shut_once_something_is_in_it() {
+        let turn = turn_about([1.0, 0.0, 0.0], 20.0);
+        near(turned_by(qmul(turn_about([0.0, 0.0, 1.0], 70.0), UNTURNED), qmul(turn_about([0.0, 0.0, 1.0], 70.0), turn), 0.05), [400.0, 0.0, 0.0], 0.5);
+        let points = [
+            Point { part: 0, first: true, name: "wpn_root".into(), at: [0.0; 3] },
+            Point { part: 0, first: false, name: "wpn_loc_ammo_01".into(), at: [0.07, 0.0, 0.05] },
+        ];
+        let m = mech(&points, spec(0x9a60_5b86).unwrap()).unwrap();
+        assert_eq!(m.drum.unwrap().count, 1, "the launcher takes one");
+        for (loaded, turning, shut) in [(1, [0.0, 400.0, 0.0], true), (1, [0.0, -400.0, 0.0], true), (1, [400.0, 0.0, 0.0], false), (0, [0.0, 400.0, 0.0], false)] {
+            let t0 = Instant::now();
+            let mut s = Reload { out: true, open: 1.0, loaded, mag: Mag::Out, ..Reload::default() };
+            let all: Vec<_> = (0..6u64).flat_map(|n| s.step(&m, &Input { clip: 0, max: 1, turning, ..input(t0 + Duration::from_millis(20 * n)) }).events).collect();
+            assert_eq!(all == [Event::Rack, Event::Fill], shut, "{loaded} {turning:?} {all:?}");
+        }
+    }
+
+    #[test]
     fn a_tube_takes_shells_and_its_pump_loads_the_first() {
         let points = [Point { part: 0, first: true, name: "wpn_root".into(), at: [0.0; 3] }, Point { part: 0, first: false, name: "wpn_vfx_eject".into(), at: [0.07, -0.02, 0.05] }];
         let m = mech(&points, spec(0xf238_661c).unwrap()).unwrap();
@@ -2617,8 +2807,9 @@ mod tests {
         // Back and ahead again with the left hand.
         let pump = |back: f32| Some((sub(sub(m.slide.unwrap(), LEFT_PALM), [back, 0.0, 0.0]), UNTURNED));
         assert!(!next(&mut s, 0, &|i| Input { trigger: 1.0, left: pump(0.0), ..i }).busy && s.on_slide.is_some());
-        assert!(next(&mut s, 0, &|i| Input { trigger: 1.0, left: pump(0.08), ..i }).slide > 0.9);
-        assert_eq!(next(&mut s, 0, &|i| Input { trigger: 1.0, left: pump(0.0), ..i }).events, [Event::Rack, Event::Fill]);
+        let o = next(&mut s, 0, &|i| Input { trigger: 1.0, left: pump(0.08), ..i });
+        assert!(o.slide > 0.9 && o.events == [Event::Rack]);
+        assert_eq!(next(&mut s, 0, &|i| Input { trigger: 1.0, left: pump(0.0), ..i }).events, [Event::Shut, Event::Fill]);
         next(&mut s, 2, &|i| i);
         // With shells in it another goes in without the pump, until it is full.
         next(&mut s, 2, &|i| Input { trigger: 1.0, at_belt: true, ..i });
@@ -2637,22 +2828,36 @@ mod tests {
         assert!(next(&mut s, 5, pump(0.0)).is_empty());
         assert_eq!(next(&mut s, 4, pump(0.0)), [Event::Hold]);
         assert!(s.loaded == 4 && next(&mut s, 0, pump(0.0)).is_empty());
-        assert!(next(&mut s, 0, pump(0.07)).is_empty());
-        assert_eq!(next(&mut s, 0, pump(0.0)), [Event::Rack, Event::Fill]);
+        assert_eq!(next(&mut s, 0, pump(0.07)), [Event::Rack]);
+        assert_eq!(next(&mut s, 0, pump(0.0)), [Event::Shut, Event::Fill]);
         assert!(s.loaded == 4 && next(&mut s, 4, pump(0.0)).is_empty() && !s.rack);
         assert_eq!(next(&mut s, 3, pump(0.0)), [Event::Hold]);
     }
 
     #[test]
+    fn every_step_of_a_reload_is_heard() {
+        for works in [Works::Slide, Works::Bolt, Works::Pump, Works::Cylinder, Works::Breaks] {
+            for event in [Event::Eject, Event::Take, Event::Seat, Event::Rack, Event::Shut] {
+                assert!(!sounds(event, &[event], works).is_empty(), "{works:?} {event:?}");
+            }
+            assert!(sounds(Event::Fill, &[Event::Fill], works).is_empty());
+        }
+        // Let go of by the button it only goes forward.
+        for works in [Works::Slide, Works::Bolt, Works::Pump] {
+            assert_eq!(sounds(Event::Rack, &[Event::Rack, Event::Fill], works), sounds(Event::Shut, &[Event::Shut], works));
+        }
+    }
+
+    #[test]
     fn rounds_go_into_an_inner_magazine_past_the_open_bolt() {
-        for offered in [false, true] {
+        for eager in [false, true] {
             let m = Mech { seat: [-0.158, 0.0, -0.005], up: PORT, travel: 0.060, slide: Some([-0.225, 0.0, 0.007]), pistol: false, bolt: true, single: true, ..pistol() };
             let t0 = Instant::now();
             let mut ms = 0;
             let at = |palm: V, turn: Q| Some((sub(palm, qrot(turn, LEFT_PALM)), turn));
             let mut next = |s: &mut Reload, clip: i32, trigger: f32, at_belt: bool, left: Option<(V, Q)>| {
                 ms += 20;
-                s.step(&m, &Input { clip, max: 5, trigger, left, at_belt, bolted: 2, guided: true, offered, ..input(t0 + Duration::from_millis(ms)) })
+                s.step(&m, &Input { clip, max: 5, trigger, left, at_belt, bolted: 2, guided: true, eager, ..input(t0 + Duration::from_millis(ms)) })
             };
             let mut s = Reload::default();
             let (bolt, away) = (m.slide.unwrap(), at([0.0, 0.6, -0.5], UNTURNED));
@@ -2675,8 +2880,8 @@ mod tests {
             let over = qfrom_columns([1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]);
             let (_, off) = in_hand(&m, &USUAL_HOLDS);
             let above = |h: f32| Some((sub(sub(m.seat, scale(m.up, h)), qrot(over, off)), over));
-            next(&mut s, 0, 0.0, !offered, above(0.20));
-            assert_eq!(next(&mut s, 0, 1.0, !offered, above(0.20)).events, [Event::Take]);
+            next(&mut s, 0, 0.0, true, above(0.20));
+            assert_eq!(next(&mut s, 0, 1.0, true, above(0.20)).events, [Event::Take]);
             let mut events = Vec::new();
             for step in 0..10 {
                 let o = next(&mut s, 0, 1.0, false, above(0.20 - 0.02 * step as f32));
@@ -2741,7 +2946,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_magazine_waits_under_the_weapon_and_the_bolt_goes_before_and_after() {
+    fn a_new_magazine_comes_from_the_pocket_and_the_bolt_goes_before_and_after() {
         for bolt in [true, false] {
             let m = Mech { pistol: false, travel: 0.12, bolt, ..pistol() };
             let t0 = Instant::now();
@@ -2749,7 +2954,7 @@ mod tests {
             let mut next = |s: &mut Reload, clip: i32, trigger: f32, palm: V| {
                 ms += 20;
                 let left = Some((sub(palm, LEFT_PALM), UNTURNED));
-                s.step(&m, &Input { clip, max: 5, trigger, left, guided: true, offered: true, bolted: 1, ..input(t0 + Duration::from_millis(ms)) })
+                s.step(&m, &Input { clip, max: 5, trigger, left, at_belt: palm[2] < -0.4, guided: true, eager: true, bolted: 1, ..input(t0 + Duration::from_millis(ms)) })
             };
             let away = [0.4, 0.2, -0.3];
             let on = |back: f32| sub(m.slide.unwrap(), [back, 0.0, 0.0]);
@@ -2770,20 +2975,20 @@ mod tests {
                 let events: Vec<_> = (0..20).flat_map(|_| next(&mut s, 0, 0.0, away).events).collect();
                 assert_eq!(events, [Event::Eject]);
             }
-            for _ in 0..20 {
+            for _ in 0..40 {
                 next(&mut s, 0, 0.0, away);
             }
-            // The new one hangs there.
+            // Nothing hangs under the weapon, and a hand there takes nothing.
             let o = next(&mut s, 0, 0.0, away);
-            assert_eq!(o.mag, Some((UNTURNED, m.waits(), 1.0)));
-            // Too far away the hand takes nothing.
-            assert!(next(&mut s, 0, 1.0, add(m.waits(), [0.0, 0.4, 0.0])).events.is_empty());
+            assert!(o.mag.is_some_and(|m| m.2 == 0.0));
+            let at = |up: f32| add(add(m.below(), [0.05, 0.10, -0.05]), scale(m.up, up));
+            assert!(next(&mut s, 0, 1.0, at(0.0)).events.is_empty());
             next(&mut s, 0, 0.0, away);
-            let at = |up: f32| add(add(m.waits(), [0.05, 0.10, -0.05]), scale(m.up, up));
-            let o = next(&mut s, 0, 1.0, at(0.0));
+            let pocket = [0.1, 0.1, -0.5];
+            next(&mut s, 0, 0.0, pocket);
+            let o = next(&mut s, 0, 1.0, pocket);
             assert!(o.events == [Event::Take] && o.busy);
-            near(o.mag.unwrap().1, m.waits(), 0.02);
-            assert!(!next(&mut s, 0, 1.0, at(0.03)).events.contains(&Event::Seat));
+            assert!(!next(&mut s, 0, 1.0, at(-0.15)).events.contains(&Event::Seat));
             let o = next(&mut s, 0, 1.0, at(0.07));
             assert!(o.events.contains(&Event::Seat) && s.rack);
             // It flies in, and is home soon.
@@ -2797,11 +3002,11 @@ mod tests {
             next(&mut s, 0, 1.0, on(0.0));
             let back = next(&mut s, 0, 1.0, on(0.09)).events;
             let home = next(&mut s, 0, 0.0, on(0.09)).events;
-            assert_eq!([back, home].concat(), if bolt { [Event::Rack, Event::Shut, Event::Fill].to_vec() } else { [Event::Rack, Event::Fill].to_vec() });
+            assert_eq!([back, home].concat(), if bolt { [Event::Rack, Event::Shut, Event::Fill].to_vec() } else { [Event::Shut, Event::Fill].to_vec() });
             next(&mut s, 5, 0.0, away);
             assert!(!s.rack);
             // Changed before it was empty, only a bolt has to be worked again.
-            let mut s = Reload { mag: Mag::Hand, was_trigger: true, took: Some((at(0.0), true)), seen: 1, ..Reload::default() };
+            let mut s = Reload { mag: Mag::Hand, was_trigger: true, took: Some(at(0.0)), seen: 1, ..Reload::default() };
             let o = next(&mut s, 1, 1.0, at(0.07));
             assert_eq!(o.events, if bolt { [Event::Seat, Event::Hold] } else { [Event::Seat, Event::Fill] });
             assert_eq!(s.rack, bolt);

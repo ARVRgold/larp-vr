@@ -30,6 +30,11 @@ const MAX_MOVE_M: f32 = 0.30;
 
 /// A picture narrower than this share of the view is a window in it, as in cutscenes and scopes.
 const WINDOW: f32 = 0.6;
+fn whole_view(c: &stereo::StereoConstants) -> bool {
+    let view = [c.out_l, c.in_l, c.in_r, c.out_r].into_iter().fold(0.0, f32::max);
+    let view_up = [c.top_l, c.bot_l, c.top_r, c.bot_r].into_iter().fold(0.0, f32::max);
+    c.tw > WINDOW * view && c.th > WINDOW * view_up
+}
 
 /// The depth of both eyes of the pair on show.
 pub(super) struct Guides {
@@ -142,6 +147,13 @@ impl Shift {
     /// The head as it `drawn` the picture and as it drew its `depth` (an in-between picture borrows
     /// the depth of the pair after it). `smeared`: near things trail over what is beside them, as in
     /// a picture that was searched for. `spacing` and `scale` as in [`Shift::new`].
+    /// Alternate AER and Mono turn their pictures as well: where one is as wide as the view, its edge
+    /// is carried on there, too.
+    pub(super) fn carry_on(c: &mut stereo::StereoConstants) {
+        if c.flags & (stereo::F_LATE | stereo::F_SCOPE) == 0 && whole_view(c) {
+            c.edge_fade = -1.0;
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply(
         &self,
@@ -157,9 +169,7 @@ impl Shift {
         if smeared {
             c.flags |= stereo::F_LATE_BETWEEN;
         }
-        let view = [c.out_l, c.in_l, c.in_r, c.out_r].into_iter().fold(0.0, f32::max);
-        let view_up = [c.top_l, c.bot_l, c.top_r, c.bot_r].into_iter().fold(0.0, f32::max);
-        if c.tw > WINDOW * view && c.th > WINDOW * view_up {
+        if whole_view(c) {
             c.flags |= stereo::F_LATE_FILL;
         }
         if g.inverted {

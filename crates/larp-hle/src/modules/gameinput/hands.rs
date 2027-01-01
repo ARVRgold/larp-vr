@@ -106,6 +106,10 @@ pub(super) struct Held {
     pub busy: bool,
     /// The title has something there to pick up, for which its button is LB.
     pub pickup: bool,
+    /// The title has something in the right hand that is no weapon: the grip only holds on to it.
+    pub full: bool,
+    /// It is food or a drink, which the hand brings to the mouth: no RB for it.
+    pub eats: bool,
     /// Left and right, without the presses that belong to a key of both.
     pub grips: [bool; 2],
     pub stick: [f32; 2],
@@ -366,7 +370,7 @@ impl Hands {
         if self.lb.step(lb, now) {
             out.buttons |= LEFT_SHOULDER;
         }
-        if self.rb.step(rb, now) {
+        if self.rb.step(rb, now) && !(i.eats && i.place == Place::Foot && !i.phone) {
             out.buttons |= RIGHT_SHOULDER;
         }
         self.click(i, now, &mut out);
@@ -399,6 +403,10 @@ impl Hands {
         if i.place != Place::Foot || i.phone || i.wheel {
             self.squeeze = i.grips[1].then_some((now, true));
             return i.grips[1];
+        }
+        if i.full {
+            self.squeeze = None;
+            return false;
         }
         if !i.grips[1] {
             if self.squeeze.take().is_some_and(|(_, lb)| !lb) {
@@ -654,7 +662,7 @@ mod tests {
 
     const REST: Held = Held {
         place: Place::Foot, map: false, phone: false, wheel: false, magazine: false, grips: [false; 2], stick: [0.0; 2],
-        left_click: false, right_click: false, phone_right: false, free: true, right_stick: [0.0; 2], keys: [false; 4], armed: true, draws: false, steers: true, busy: false, pickup: false, triggers: [0.0; 2],
+        left_click: false, right_click: false, phone_right: false, free: true, right_stick: [0.0; 2], keys: [false; 4], armed: true, draws: false, steers: true, busy: false, pickup: false, full: false, eats: false, triggers: [0.0; 2],
         loose: false, gun: false, own_gun: false, shots: None, stick_drives: false,
     };
     /// At the wheel with the hands off it, and the left stick to drive.
@@ -701,6 +709,16 @@ mod tests {
         assert_eq!(out.iter().map(|g| g.buttons).collect::<Vec<_>>(), [0, 0, 0, RIGHT_SHOULDER, 0, 0]);
         assert_eq!(out.iter().map(|g| g.right_trigger).collect::<Vec<_>>(), [1.0, 1.0, 1.0, 1.0, 1.0, 0.0]);
         assert_eq!(buttons(&[(0, tank(true, 0.0)), (100, tank(false, 0.0)), (200, tank(false, 0.0))]), [0; 3]);
+    }
+
+    #[test]
+    fn a_drink_in_the_hand_stays_there() {
+        let grip = |grips| Held { grips, armed: false, full: true, eats: true, ..REST };
+        assert_eq!(buttons(&[(0, grip([false, true])), (100, grip([false; 2])), (200, grip([false, true])), (900, grip([false, true])), (1000, grip([false; 2])), (1100, REST)]), [0; 6]);
+        // The mouth does what RB would.
+        assert_eq!(buttons(&[(0, grip([true, false])), (100, grip([false; 2])), (200, grip([false; 2]))]), [0; 3]);
+        let pack = |left| Held { grips: [left, false], full: false, eats: false, armed: false, ..REST };
+        assert_eq!(buttons(&[(0, pack(true)), (100, pack(false)), (400, pack(false))]), [0, RIGHT_SHOULDER, 0]);
     }
 
     #[test]

@@ -277,9 +277,65 @@ pub(super) fn look(cam: Matrix, held: bool) {
         s.shut();
     }
     mark(&OPEN, s.open);
+    vr::set_scope_open(s.open);
     if s.open && !was {
         vr::pulse(1, 0.2, 15);
     }
+}
+
+/// The title's hash of their name.
+pub(super) const BINOCULARS: u32 = 0xa120_af7b;
+
+/// Binoculars held to the eyes open the title's own view through them, as its left trigger does.
+#[derive(Debug)]
+struct Glasses {
+    near: Option<Instant>,
+    up: bool,
+}
+impl Glasses {
+    /// Where the right controller is then, from the middle of the eyes: right, up and back (m). And how
+    /// far from there it may be, before they are up and after.
+    const AT: V = [0.06, -0.04, -0.07];
+    const ROOM: [f32; 2] = [0.13, 0.22];
+
+    /// `held`: they are in the hand. The title may put them away while it shows the view.
+    fn step(&mut self, held: bool, hand: Option<V>, now: Instant) -> bool {
+        let there = (held || self.up) && hand.is_some_and(|h| length(sub(h, Self::AT)) < Self::ROOM[usize::from(self.up)]);
+        if there {
+            self.up |= now.saturating_duration_since(*self.near.get_or_insert(now)) >= SETTLES;
+        } else {
+            (self.near, self.up) = (None, false);
+        }
+        self.up
+    }
+}
+/// The window for the title's view through them: wider than a rifle's, without a cross. The title
+/// leaves black what is above and below three fifths of its picture, which fill the window here.
+/// `zoomed`: the title looks through something. It may have put them out of the hand by then.
+pub fn binoculars(zoomed: bool) -> Option<vr::ScopeLens> {
+    static THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let through = zoomed && vr::native_stereo() && (THROUGH.load(Acquire) || is(&IN_HAND));
+    if THROUGH.swap(through, Release) != through {
+        vr::log_msg(&format!("vr: the title's view through the binoculars: {through}"));
+    }
+    through.then_some(vr::ScopeLens { half: 1.0, zoom: 0.0, beside: [0.0; 2], ahead: true, tilt: 0.0 })
+}
+static GLASSES: Mutex<Glasses> = Mutex::new(Glasses { near: None, up: false });
+static IN_HAND: AtomicU64 = AtomicU64::new(0);
+pub(super) fn note_glasses(held: bool) {
+    mark(&IN_HAND, held);
+}
+/// For each sample of the controllers: whether the title's view is to be open.
+pub fn glasses() -> bool {
+    let on = !matches!(vr::rifle_scope(), 0 | 2) && vr::one_job_per_hand() && !vr::in_vehicle() && !phone_out();
+    let hand = vr::grip_samples().filter(|_| on).and_then(|h| h[1]).map(|h| scale(h.offset, 1.0 / vr::world_scale().max(0.1)));
+    let mut g = GLASSES.lock().unwrap_or_else(|e| e.into_inner());
+    let was = g.up;
+    let up = g.step(is(&IN_HAND), hand, Instant::now());
+    if up != was {
+        vr::log_msg(&format!("vr: binoculars at the eyes: {up}, hand {hand:.2?}"));
+    }
+    up
 }
 
 /// The camera for the picture that is about to be drawn, if it is one through the scope.
@@ -317,6 +373,19 @@ mod tests {
         // What just does not open it does not close it either.
         let low = eye([0.03, 0.12, -0.09], LEVEL, [0.0; 3], LEVEL);
         assert!(!at_eye(&low, false) && at_eye(&low, true));
+    }
+
+    #[test]
+    fn binoculars_at_the_eyes_stay_up_until_the_hand_goes_down() {
+        let (mut g, t) = (Glasses { near: None, up: false }, Instant::now());
+        let at = |ms| t + Duration::from_millis(ms);
+        let (eyes, chest) = (Some([0.08, -0.06, -0.09]), Some([0.15, -0.30, -0.30]));
+        assert!(!g.step(true, eyes, at(0)) && g.step(true, eyes, at(90)));
+        // The title takes them out of the hand for its view, and the hand sinks a little.
+        assert!(g.step(false, Some([0.10, -0.18, -0.15]), at(200)));
+        assert!(!g.step(true, chest, at(300)) && !g.step(true, eyes, at(310)));
+        // An empty hand at the face is none, and neither is one that only passes.
+        assert!(!g.step(true, None, at(320)) && !g.step(false, eyes, at(400)) && !g.step(false, eyes, at(900)));
     }
 
     #[test]

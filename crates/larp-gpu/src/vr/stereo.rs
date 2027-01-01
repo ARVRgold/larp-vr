@@ -26,7 +26,7 @@ pub(crate) fn prewarm() {
 
 // 63 constants + one descriptor table use all 64 root-signature DWORDs.
 const CONSTANTS: u32 = 63;
-const SRVS: u32 = 12;
+const SRVS: u32 = 14;
 const UAVS: u32 = 5;
 /// Late Hands' numbers.
 const CBVS: u32 = 1;
@@ -90,6 +90,8 @@ pub(crate) const F_VEIL: u32 = 1 << 23;
 /// beside it, and `hand_l[0]` how much it enlarges. Only with `F_AER`, never together with `F_AFW` / `near_mm` (bits 17..31).
 pub(crate) const F_SCOPE: u32 = 1 << 24;
 pub(crate) const F_LATE_HANDS: u32 = 1 << 25;
+/// The depth is that of an in-between picture itself (`StereoResources::own_depth`).
+const F_LATE_OWN: u32 = 1 << 26;
 /// What CS_WarpLate and CS_WarpHands are made for: these switches off and those on.
 const LATE_ONLY: [u32; 2] = [F_FLAT | F_AFW | F_PREDICT | F_HYBRID | F_D3D_PRIOR, F_AER | F_LATE | F_DEPTH_INVERTED];
 
@@ -392,9 +394,12 @@ pub(crate) struct StereoResources {
     last_warp_key: Option<(u64, u64, [u32; CONSTANTS as usize])>,
     /// For the next picture only (Late Hands).
     pub(super) late_hands: Option<super::late_hands::Late>,
+    /// The depth of the next picture alone, if it lies between two pairs, and a number for it. The
+    /// depth given with it is still the pair's.
+    pub(super) own_depth: Option<([ID3D12Resource; 2], u32)>,
     /// Which pair of pictures the depth belongs to. 0: not known.
     pub(super) pair_drawn: u64,
-    last_tiles: Option<(u64, u32, u32)>,
+    last_tiles: Option<(u64, u32, u32, u32)>,
     /// The people in both pictures, for Late Hands, and the pair it was made for.
     people: Option<ID3D12Resource>,
     last_people: Option<(u64, u32, u32)>,
@@ -525,6 +530,7 @@ impl StereoResources {
             last_splat_key: None,
             last_warp_key: None,
             late_hands: None,
+            own_depth: None,
             pair_drawn: 0,
             last_tiles: None,
             people: None,
@@ -561,6 +567,10 @@ impl StereoResources {
         let late_hands = self.late_hands.take().filter(|_| late_only);
         if late_hands.is_some() {
             constants.flags |= F_LATE_HANDS;
+        }
+        let own_depth = self.own_depth.take().filter(|_| constants.flags & F_LATE != 0 && depth.is_some() && old_depth.is_some());
+        if own_depth.is_some() {
+            constants.flags |= F_LATE_OWN;
         }
         let mut const_words = [0u32; CONSTANTS as usize];
         unsafe {
@@ -685,6 +695,15 @@ impl StereoResources {
             device.CreateShaderResourceView(mv, Some(&srv), slot(5));
             srv.Format = old_depth.map_or(DXGI_FORMAT_R8G8B8A8_UNORM, |t| depth_srv_format(t.GetDesc().Format));
             device.CreateShaderResourceView(old, Some(&srv), slot(6));
+            // The pair's depth, and over it that of the picture itself if it has its own.
+            for (i, tex) in [depth, old_depth].into_iter().enumerate() {
+                srv.Format = tex.map_or(DXGI_FORMAT_R8G8B8A8_UNORM, |t| depth_srv_format(t.GetDesc().Format));
+                device.CreateShaderResourceView(tex.unwrap_or(&self.dummy_tex), Some(&srv), slot(12 + i as u32));
+            }
+            for (tex, at) in own_depth.iter().flat_map(|(eyes, _)| eyes.iter().zip([1, 6])) {
+                srv.Format = depth_srv_format(tex.GetDesc().Format);
+                device.CreateShaderResourceView(tex, Some(&srv), slot(at));
+            }
             for (i, tex) in real_eyes.unwrap_or([src_color, src_r_res]).into_iter().enumerate() {
                 srv.Format = color_srv_format(tex.GetDesc().Format);
                 device.CreateShaderResourceView(tex, Some(&srv), slot(7 + i as u32));
@@ -826,7 +845,8 @@ impl StereoResources {
                 }
             }
             // The nearest depth in tiles, once for each pair.
-            let tiles_key = (self.pair_drawn, constants.rw, constants.rh);
+            let pair_key = (self.pair_drawn, constants.rw, constants.rh);
+            let tiles_key = (self.pair_drawn, own_depth.as_ref().map_or(0, |o| o.1), constants.rw, constants.rh);
             if constants.flags & F_LATE != 0 && depth.is_some() && (self.pair_drawn == 0 || self.last_tiles != Some(tiles_key)) {
                 (self.last_tiles, self.last_splat_key) = (Some(tiles_key), None);
                 list.ResourceBarrier(&[transition(&self.dmap, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
@@ -839,8 +859,8 @@ impl StereoResources {
             } else if run_splat {
                 self.last_tiles = None;
             }
-            if let Some(tex) = self.people.as_ref().filter(|_| people && (self.pair_drawn == 0 || self.last_people != Some(tiles_key))) {
-                self.last_people = Some(tiles_key);
+            if let Some(tex) = self.people.as_ref().filter(|_| people && (self.pair_drawn == 0 || self.last_people != Some(pair_key))) {
+                self.last_people = Some(pair_key);
                 list.ResourceBarrier(&[transition(tex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
                 list.SetPipelineState(&sh.pso_people);
                 list.Dispatch((2 * constants.rw).div_ceil(8), constants.rh.div_ceil(8), 1);

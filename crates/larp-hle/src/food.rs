@@ -1,7 +1,10 @@
-//! Food and drinks in the hand: brought to the mouth, the character bites or drinks. The title's
-//! own button does it.
+//! What the title puts into a hand that is no weapon. Food and drinks are brought to the mouth: the
+//! character bites or drinks, by the title's own button. All of it is thrown as a loose thing is:
+//! pull the trigger, swing, let go of the trigger. The free hand takes one out of a pack.
 
 use super::*;
+use std::collections::VecDeque;
+use std::sync::atomic::AtomicU8;
 
 /// The title's task of somebody with food or a drink in the hand.
 const FOOD: u64 = 354;
@@ -13,15 +16,75 @@ const AWAY: f32 = 0.26;
 /// A hand that stays there goes on eating.
 const AGAIN: Duration = Duration::from_millis(1600);
 
+/// The longest side and the second one of what fills a hand: no ring or watch (m).
+const LONG: f32 = 0.09;
+const WIDE: f32 = 0.04;
+/// How near the other hand comes to a pack to take one out of it (m).
+const REACH: f32 = 0.10;
+/// The trigger holds it from here on, and lets go of it here. A shorter pull is none.
+const PULLED: f32 = 0.5;
+const LET_GO: f32 = 0.2;
+const PULL: Duration = Duration::from_millis(150);
+
+/// What the title drew on each hand: the thing, its use, where, and when.
+#[derive(Clone, Copy)]
+struct Thing {
+    entity: usize,
+    handle: u32,
+    rows: Matrix,
+    size: f32,
+    when: Instant,
+}
+static THINGS: Mutex<[Option<Thing>; 2]> = Mutex::new([None; 2]);
+/// A bit for each hand that is full, then one for food, then one for a trigger that holds on to it.
+static FULL: AtomicU8 = AtomicU8::new(0);
+const FOOD_BIT: u8 = 4;
+const TRIGGER_BIT: u8 = 8;
+
+/// The title drew this on that hand.
+pub(super) fn drawn(hand: usize, entity: usize, handle: u32, rows: &Matrix) {
+    let Some((_, lo, hi)) = grab::model_of(entity) else { return };
+    let mut sides = sub(hi, lo);
+    sides.sort_by(|a, b| b.total_cmp(a));
+    if !(sides[0] >= LONG && sides[1] >= WIDE && sides[0] < 1.5) {
+        return;
+    }
+    let size = sides[0] * sides[1];
+    let mut things = THINGS.lock().unwrap_or_else(|e| e.into_inner());
+    // The largest, if there are several.
+    if things[hand].is_none_or(|t| t.entity == entity || t.size <= size || t.when.elapsed() > Duration::from_millis(100)) {
+        things[hand] = Some(Thing { entity, handle, rows: *rows, size, when: Instant::now() });
+    }
+}
+
+/// Whether the title has something in that hand (0 left, 1 right) that is no weapon.
+pub fn full(hand: usize) -> bool {
+    FULL.load(Acquire) & 1 << hand != 0
+}
+/// Whether that is food or a drink.
+pub fn eats() -> bool {
+    FULL.load(Acquire) & FOOD_BIT != 0
+}
+/// Whether the triggers belong to what is in the hand, not to the title.
+pub fn holds_triggers() -> bool {
+    FULL.load(Acquire) & TRIGGER_BIT != 0
+}
+
 pub(super) struct Food {
     asked: Option<Instant>,
     has: bool,
     there: bool,
     bite: Option<Instant>,
+    /// Which hand can take one out of the pack in the other.
+    pub(super) reaches: [bool; 2],
+    /// The way of the hand that holds something, since when the trigger does, since when no more.
+    path: VecDeque<(Instant, V)>,
+    pulled: Option<Instant>,
+    let_go: Option<Instant>,
 }
 
 impl Food {
-    pub(super) const NONE: Self = Self { asked: None, has: false, there: false, bite: None };
+    pub(super) const NONE: Self = Self { asked: None, has: false, there: false, bite: None, reaches: [false; 2], path: VecDeque::new(), pulled: None, let_go: None };
 
     /// Whether it bites now, with a hand this far from the mouth.
     fn step(&mut self, now: Instant, far: Option<f32>) -> bool {
@@ -37,11 +100,77 @@ impl Food {
         bites
     }
 
-    /// On the title's own thread. `palms` in the world, `view` the camera. Whether it bites.
-    pub(super) fn tick(&mut self, base: usize, player: usize, palms: [Option<V>; 2], view: Option<Matrix>, now: Instant) -> bool {
-        if vr::hand_food() == 0 {
-            return false;
+    /// On the title's own thread. `palms` in the world, `view` the camera and when that was.
+    pub(super) fn tick(&mut self, base: usize, player: usize, palms: [Option<V>; 2], view: Option<(Instant, Matrix)>, now: Instant) {
+        let things = (*THINGS.lock().unwrap_or_else(|e| e.into_inner())).map(|t| {
+            t.filter(|t| view.is_some() && now.saturating_duration_since(t.when) < Duration::from_millis(300) && read::<u32>(t.entity + 0x9c) == Some(t.handle))
+        });
+        let empty = vr::current_weapon() == 0;
+        let throws = vr::hand_throws() != 0 && empty && things.iter().any(Option::is_some);
+        let bits = things.iter().enumerate().map(|(k, t)| u8::from(t.is_some()) << k).sum::<u8>() | if self.has { FOOD_BIT } else { 0 } | if throws { TRIGGER_BIT } else { 0 };
+        if FULL.swap(bits, Release) != bits {
+            vr::log_msg(&format!("vr: hands full={:?} food={} models={:x?}", things.map(|t| t.is_some()), self.has, things.map(|t| t.and_then(|t| grab::model_of(t.entity)).map(|m| m.0))));
         }
+        vr::set_hands_full(things.iter().any(Option::is_some));
+        // Out of a pack in one hand with the other.
+        self.reaches = std::array::from_fn(|k| {
+            let pack = things[1 - k].filter(|_| !self.has && things[k].is_none() && (k == 0 || empty));
+            pack.zip(palms[k]).and_then(|(t, palm)| apart(&t, palm)).is_some_and(|far| far < if self.reaches[k] { REACH * 1.4 } else { REACH })
+        });
+        let hand = if things[1].is_some() { 1 } else { 0 };
+        match things[hand].filter(|_| throws) {
+            Some(thing) => self.toss(base, &thing, hand, palms[hand].zip(view).map(|(p, v)| (v.0, p)), now),
+            None => {
+                self.path.clear();
+                (self.pulled, self.let_go) = (None, None);
+            }
+        }
+        if vr::hand_food() != 0 {
+            self.eat(base, player, palms, view.map(|v| v.1), now);
+        } else {
+            self.has = false;
+        }
+        larp_game::prompts::to_the_mouth(self.has && vr::hand_food() != 0);
+    }
+
+    /// The trigger holds on to it, and it leaves with the swing of the hand.
+    fn toss(&mut self, base: usize, thing: &Thing, hand: usize, palm: Option<(Instant, V)>, now: Instant) {
+        if let Some(p) = palm.filter(|p| self.path.back().is_none_or(|last| p.0 > last.0)) {
+            self.path.push_back(p);
+            while self.path.len() > 40 {
+                self.path.pop_front();
+            }
+        }
+        // The title's own prompt says RT, whichever hand it is in.
+        let pad = vr::playing_state();
+        let pull = if hand == 1 { pad.right_trigger } else { pad.left_trigger.max(pad.right_trigger) };
+        if pull > PULLED {
+            self.pulled.get_or_insert(now);
+        }
+        if pull > LET_GO {
+            self.let_go = None;
+            return;
+        }
+        if self.pulled.take().is_some_and(|at| now.saturating_duration_since(at) >= PULL) {
+            self.let_go = Some(now);
+        }
+        let Some(since) = self.let_go else { return };
+        let speed = grab::rushed(grab::fastest(&self.path, now), vr::hand_rush(hand));
+        if !hurl::leaves(length(speed), hurl::latest(&self.path), now.saturating_duration_since(since)) {
+            return;
+        }
+        self.let_go = None;
+        self.path.clear();
+        // Without a swing it only falls.
+        let speed = if length(speed) >= hurl::SWING { hurl::flies(speed) } else { [0.0; 3] };
+        let free = grab::release(base, thing.entity, &thing.rows, speed);
+        vr::log_msg(&format!("vr: food: thrown at {:.1} m/s from hand {hand}, free={free}", length(speed)));
+        // What the title thinks is still in the hand is put down.
+        vr::press(vr::Presses::X, 120);
+        vr::pulse(hand, 0.4, 40);
+    }
+
+    fn eat(&mut self, base: usize, player: usize, palms: [Option<V>; 2], view: Option<Matrix>, now: Instant) {
         if self.asked.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(250)) {
             let has = people::does(base, player, FOOD);
             if has != self.has {
@@ -59,8 +188,14 @@ impl Food {
             vr::log_msg(&format!("vr: food at the mouth, {far:.2?} m"));
             vr::press(vr::Presses::Eats, 120);
         }
-        bites
     }
+}
+
+/// How far that point is from the thing's box.
+fn apart(t: &Thing, p: V) -> Option<f32> {
+    let (_, lo, hi) = grab::model_of(t.entity)?;
+    let p = basis(t.rows)?.map(|a| dot(a, sub(p, world(t.rows[3]))));
+    Some(length(sub(p, std::array::from_fn(|i| p[i].clamp(lo[i], hi[i].max(lo[i]))))))
 }
 
 #[cfg(test)]

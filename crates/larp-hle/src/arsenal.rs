@@ -5,7 +5,7 @@
 //! inventory is read from viper-community/viper (both GPL-3.0-or-later).
 //!
 //! The pad [`ask`]s when the right grip closes at a place; [`tick`] runs after the title's tick,
-//! reads what is carried and draws. Away goes a weapon with the title's own button.
+//! reads what is carried, draws and puts away.
 use super::*;
 use larp_gpu::vr::{HOLSTER_CHEST as CHEST, HOLSTER_PLACES as PLACES};
 use std::sync::atomic::{AtomicU32, Ordering::AcqRel};
@@ -54,8 +54,22 @@ fn class(group: u32, kind: u32) -> Option<Class> {
     }
 }
 
+/// Where a weapon of that class is at home: pistols at the right hip, everything else behind the
+/// right shoulder. The places after the first are for what finds it taken. A pistol put away in haste
+/// beside the shoulder is not looked for there, nor a rifle at the hip.
+fn homes(class: Class) -> &'static [usize] {
+    match class {
+        Class::Side => &[0, 1],
+        Class::Long => &[2, 3],
+        Class::Other => &[2, 3, CHEST],
+    }
+}
+fn at_home(carried: &[(u32, Class)], weapon: u32, place: usize) -> bool {
+    carried.iter().any(|c| c.0 == weapon && homes(c.1).contains(&place))
+}
+
 /// Which weapon is where. First where the player put it, then where it was, then the first free
-/// place for its class, then for a gun any other one.
+/// place for its class, long guns before blades, then for a gun the left hip.
 fn assign(carried: &[(u32, Class)], kept: &[(u32, usize)], before: [u32; PLACES]) -> [u32; PLACES] {
     let mut out = [0; PLACES];
     let put = |out: &mut [u32; PLACES], weapon: u32, place: usize| {
@@ -63,24 +77,25 @@ fn assign(carried: &[(u32, Class)], kept: &[(u32, usize)], before: [u32; PLACES]
             out[place] = weapon;
         }
     };
-    for &(weapon, place) in kept {
+    let before = before.into_iter().enumerate().filter(|b| b.1 != 0).map(|(place, weapon)| (weapon, place));
+    for (weapon, place) in kept.iter().copied().chain(before).filter(|&(weapon, place)| at_home(carried, weapon, place)) {
         put(&mut out, weapon, place);
     }
-    for (place, weapon) in before.into_iter().enumerate().filter(|b| b.1 != 0) {
-        put(&mut out, weapon, place);
-    }
-    for others in [false, true] {
-        for &(weapon, class) in carried {
-            let places: &[usize] = match (class, others) {
-                (Class::Side, false) => &[0, 1],
-                (Class::Long, false) => &[2, 3],
-                (Class::Other, _) => &[CHEST],
-                (_, true) => &[0, 1, 2, 3],
-            };
-            for &place in places {
-                put(&mut out, weapon, place);
-            }
+    for which in [Class::Side, Class::Long, Class::Other] {
+        let of: Vec<u32> = carried.iter().filter(|c| c.1 == which).map(|c| c.0).collect();
+        for &weapon in &of {
+            homes(which).iter().for_each(|&place| put(&mut out, weapon, place));
         }
+        // The first place is not left empty for the second, unless the player wants it there.
+        let (first, others) = (homes(which)[0], &homes(which)[1..]);
+        if out[first] == 0
+            && let Some(&place) = others.iter().find(|&&p| of.contains(&out[p]) && !kept.contains(&(out[p], p)))
+        {
+            out.swap(first, place);
+        }
+    }
+    for &(weapon, _) in carried.iter().filter(|c| c.1 == Class::Long) {
+        put(&mut out, weapon, 1);
     }
     out
 }
@@ -93,15 +108,17 @@ enum Act {
     Nothing,
 }
 
-/// What closing the grip at `place` does with `held` in the hand (0: nothing).
-fn decide(place: usize, held: u32, other: bool, slots: &[u32; PLACES]) -> Act {
+/// What closing the grip at `place` does with `held` in the hand (0: nothing). `homes`: those of that
+/// weapon. At the first of them it is always put away, whatever is there.
+fn decide(place: usize, held: u32, homes: &[usize], slots: &[u32; PLACES]) -> Act {
     match (held, slots[place]) {
         (0, 0) => Act::Nothing,
         (0, there) => Act::Draw(there),
         (held, there) if held == there => Act::Away(false),
         // Both hands and a gun are often at the chest: only its own weapon goes there.
-        _ if place == CHEST && !other => Act::Nothing,
-        (_, 0) => Act::Away(true),
+        _ if place == CHEST && !homes.contains(&place) => Act::Nothing,
+        _ if homes.first() == Some(&place) => Act::Away(true),
+        (_, 0) => Act::Away(homes.contains(&place)),
         (_, there) => Act::Draw(there),
     }
 }
@@ -154,6 +171,12 @@ struct Store {
     said: String,
 }
 static STORE: Mutex<Store> = Mutex::new(Store { beside: Beside { had: None, out: None }, slots: [0; PLACES], had: 0, looked: None, check: None, last: None, said: String::new() });
+/// What was in the hand, the last one first.
+static RECENT: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Which of the two characters has an item on them, in the item; 0 for nobody. And the one who is
+/// played, in the inventory.
+const CARRIED_BY: usize = 0x58;
+const PLAYED: usize = 8;
 /// The place the grip closed at, plus one.
 static ASKED: AtomicU32 = AtomicU32::new(0);
 static TICKED: AtomicU64 = AtomicU64::new(0);
@@ -201,9 +224,18 @@ fn part_of(base: usize, of: usize, id: u32) -> usize {
     part(id)
 }
 
-/// The items of an inventory: each one's name's hash and whether it is a weapon. The title keeps
-/// one inventory for both main characters: most weapons are in it twice.
-fn items(inventory: usize) -> Option<Vec<(u32, bool)>> {
+/// An item of an inventory.
+#[derive(Clone, Copy)]
+struct Item {
+    at: usize,
+    /// Its name's.
+    hash: u32,
+    weapon: bool,
+}
+
+/// The items of an inventory. The title keeps one for both main characters: most weapons are in it
+/// twice, and one that was left behind stays besides a new one.
+fn items(inventory: usize) -> Option<Vec<Item>> {
     let map = read::<usize>(inventory + 0x10).filter(|&p| p >= 65536)?;
     let groups = read::<u32>(map + 0x60).filter(|n| (1..=4096).contains(n))? as usize;
     let at = read::<usize>(map + 0x68).filter(|&p| p >= 65536)?;
@@ -214,7 +246,7 @@ fn items(inventory: usize) -> Option<Vec<(u32, bool)>> {
             let Some(item) = read::<usize>(group + 16 + slot * 24 + 16).filter(|&p| p >= 65536) else { continue };
             let Some(what) = read::<usize>(item + 0x38).filter(|&p| p >= 65536) else { continue };
             if let Some([hash, _, kind]) = read::<[u32; 3]>(what + 8) {
-                out.push((hash, kind == WEAPON));
+                out.push(Item { at: item, hash, weapon: kind == WEAPON });
             }
         }
     }
@@ -244,14 +276,33 @@ pub(super) fn shoots(base: usize, hash: u32) -> bool {
     base != 0 && known(base) && group(base, hash).is_some_and(|(group, _)| FIRED.contains(&group))
 }
 
-/// The item of that name that belongs to the character who is played, not to the other one. With the
-/// other's pistol in the hand the title's weapon wheel says that there is none.
+/// The item of that name that the character who is played has on them. With the other one's pistol in
+/// the hand the title's weapon wheel says that there is none, and some lie in a car or at home.
 pub(super) fn own(base: usize, inventory: usize, hash: u32) -> Option<usize> {
     // Wherever it is.
     let (slot, mode) = (-1i32, -1i32);
     // SAFETY: checked by `known`; it only reads a live inventory and these.
     let find = unsafe { std::mem::transmute::<usize, extern "system" fn(usize, *const u32, *const i32, *const i32) -> usize>(base + FIND_ITEM.1) };
-    Some(find(inventory + 0x190, &hash, &slot, &mode)).filter(|&item| item >= 65536)
+    let first = find(inventory + 0x190, &hash, &slot, &mode);
+    if first < 65536 || hash == HANDS {
+        return Some(first).filter(|&f| f >= 65536);
+    }
+    // The title gives the first one, which may be the other character's or one left behind.
+    let by = |item: usize| read::<u32>(item + CARRIED_BY).filter(|&who| who != 0);
+    let played = read::<u32>(inventory + PLAYED).filter(|&who| who != 0);
+    if played.is_some() && by(first) == played {
+        return Some(first);
+    }
+    let all = items(inventory)?;
+    let played = played.filter(|_| all.iter().any(|i| by(i.at) == played));
+    all.iter().find(|i| i.hash == hash && by(i.at).is_some_and(|who| played.is_none_or(|p| p == who))).map(|i| i.at)
+}
+
+/// The weapon of that carry kind that was in the hand last, or else one that is carried.
+pub(super) fn latest(base: usize, inventory: usize, kind: u32) -> Option<u32> {
+    let recent = RECENT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let all = items(inventory)?.into_iter().filter(|i| i.weapon).map(|i| i.hash);
+    recent.into_iter().chain(all).find(|&h| ![0, HANDS, UNARMED].contains(&h) && group(base, h).is_some_and(|g| g.1 == kind) && own(base, inventory, h).is_some())
 }
 
 pub(super) fn in_hand(base: usize, player: usize) -> u32 {
@@ -282,7 +333,7 @@ fn equip(base: usize, id: u32, manager: usize, item: usize) -> bool {
     ask(equip + 0x10, item + 0x20, 0, &mut request) != 0
 }
 
-#[cfg(feature = "lab")]
+/// Takes that one in the hand.
 pub(super) fn hold(base: usize, id: u32, hash: u32) -> bool {
     let (inventory, manager) = (part_of(base, INVENTORY.1, id), part_of(base, WEAPON_MANAGER.1, id));
     inventory >= 65536 && manager >= 65536 && own(base, inventory, hash).is_some_and(|item| equip(base, id, manager, item))
@@ -313,28 +364,37 @@ pub fn tick() {
         vr::set_holsters_worth(None);
         return;
     };
-    let mut hashes: Vec<u32> = items.iter().filter(|i| i.1).map(|i| i.0).filter(|h| ![0, HANDS, UNARMED].contains(h) && !HIDDEN.contains(h)).collect();
+    let mut hashes: Vec<u32> = items.iter().filter(|i| i.weapon).map(|i| i.hash).filter(|h| ![0, HANDS, UNARMED].contains(h) && !HIDDEN.contains(h)).collect();
     hashes.sort_unstable();
     hashes.dedup();
     let carried: Vec<(u32, Class)> = hashes.iter().filter(|&&h| own(base, inventory, h).is_some())
         .filter_map(|&h| group(base, h).and_then(|(group, kind)| Some((h, class(group, kind)?)))).collect();
     s.slots = assign(&carried, &vr::holster_kept(), s.slots);
     let held = in_hand(base, player);
-    let other = carried.iter().any(|c| c.0 == held && c.1 == Class::Other);
+    let at_home = carried.iter().find(|c| c.0 == held).map_or(&[][..], |c| homes(c.1));
     // Something in the hand that is no weapon to carry, such as a tool: left alone.
     let foreign = held != 0 && !carried.iter().any(|c| c.0 == held);
     if held != 0 && !foreign {
         s.had = held;
+        let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+        if recent.first() != Some(&held) {
+            recent.retain(|&h| h != held);
+            recent.insert(0, held);
+            recent.truncate(8);
+        }
     }
     let last = if held == 0 && carried.iter().any(|c| c.0 == s.had) { Act::Draw(s.had) } else { Act::Nothing };
     let act = |place: usize| match place {
         LAST => last,
         _ if foreign => Act::Nothing,
-        _ => decide(place, held, other, &s.slots),
+        _ => decide(place, held, at_home, &s.slots),
     };
     let places = |is: fn(Act) -> bool| (0..PLACES).filter(|&p| is(act(p))).map(|p| 1 << p).sum::<u32>();
     vr::set_holsters_worth(Some(places(|a| a != Act::Nothing)));
-    DRAWS.store(places(|a| matches!(a, Act::Draw(_))) | u32::from(last != Act::Nothing) << LAST, Release);
+    // With the title's own short press of LB a second one would draw it again.
+    let nothing = own(base, inventory, HANDS);
+    let away = if nothing.is_some() { places(|a| matches!(a, Act::Away(_))) } else { 0 };
+    DRAWS.store(away | places(|a| matches!(a, Act::Draw(_))) | u32::from(last != Act::Nothing) << LAST, Release);
     TICKED.store(super::now_ms(), Release);
     let said = format!("held={held:08x} places={:08x?} carried={:08x?}", s.slots, carried);
     if said != s.said {
@@ -368,14 +428,17 @@ pub fn tick() {
             vr::log_msg(&format!("vr: holsters: place {place}, held={held:08x}: asked for {want:08x}, given={given}"));
             s.check = given.then_some((want, now));
         }
-        Act::Away(true) => {
-            vr::log_msg(&format!("vr: holsters: {held:08x} belongs at place {place} now"));
-            vr::keep_in_holster(held, place);
-            s.slots = s.slots.map(|w| if w == held { 0 } else { w });
-            s.slots[place] = held;
-            std::thread::spawn(vr::save_settings);
+        Act::Away(stays) => {
+            let given = nothing.is_some_and(|item| equip(base, id, manager, item));
+            vr::log_msg(&format!("vr: holsters: place {place}: {held:08x} put away, given={given} stays={stays}"));
+            if stays && !vr::holster_kept().contains(&(held, place)) {
+                vr::keep_in_holster(held, place);
+                s.slots = s.slots.map(|w| if w == held { 0 } else { w });
+                s.slots[place] = held;
+                std::thread::spawn(vr::save_settings);
+            }
         }
-        _ => {}
+        Act::Nothing => {}
     }
 }
 
@@ -389,12 +452,18 @@ mod tests {
         let carried = [(1, Side), (3, Long), (2, Side), (4, Long), (5, Other)];
         let all = assign(&carried, &[], [0; PLACES]);
         assert_eq!(all, [1, 2, 3, 4, 5]);
-        // One pistol gone and a third long gun: the others stay, it takes the free hip.
-        assert_eq!(assign(&[(2, Side), (3, Long), (4, Long), (6, Long)], &[], all), [6, 2, 3, 4, 0]);
+        // One pistol gone: the other is at the right hip now. A third long gun finds the left one.
+        assert_eq!(assign(&[(2, Side), (3, Long), (4, Long), (6, Long)], &[], all), [2, 6, 3, 4, 0]);
         // Where the player put it comes first, whoever was there before.
         assert_eq!(assign(&carried, &[(2, 0), (9, 1)], all), [2, 1, 3, 4, 5]);
-        // A second knife has no place: the weapon wheel has it.
-        assert_eq!(assign(&[(5, Other), (7, Other)], &[], [0; PLACES]), [0, 0, 0, 0, 5]);
+        assert_eq!(assign(&carried, &[(4, 2)], all), [1, 2, 4, 3, 5]);
+        assert_eq!(assign(&[(2, Side)], &[(2, 1)], all), [0, 2, 0, 0, 0]);
+        // A pistol left beside the shoulder is looked for at the hip.
+        assert_eq!(assign(&[(1, Side), (3, Long)], &[(1, 2)], [3, 0, 1, 0, 0]), [1, 0, 3, 0, 0]);
+        // Without a long gun the shoulder has the knife, which makes room for one.
+        assert_eq!(assign(&[(1, Side), (5, Other)], &[], [0; PLACES]), [1, 0, 5, 0, 0]);
+        assert_eq!(assign(&[(5, Other), (7, Other)], &[], [0; PLACES]), [0, 0, 5, 7, 0]);
+        assert_eq!(assign(&[(3, Long), (4, Long), (5, Other)], &[], [0; PLACES]), [0, 0, 3, 4, 5]);
     }
 
     #[test]
@@ -416,9 +485,15 @@ mod tests {
     #[test]
     fn a_closed_grip_draws_puts_away_and_changes() {
         let slots = [1, 0, 3, 0, 5];
-        assert_eq!([0, 1, 4].map(|p| decide(p, 0, false, &slots)), [Act::Draw(1), Act::Nothing, Act::Draw(5)]);
-        assert_eq!([0, 1, 2, 4].map(|p| decide(p, 1, false, &slots)), [Act::Away(false), Act::Away(true), Act::Draw(3), Act::Nothing]);
-        assert_eq!([0, 4].map(|p| decide(p, 5, true, &slots)), [Act::Draw(1), Act::Away(false)]);
+        let [side, long, other] = [Side, Long, Class::Other].map(homes);
+        assert_eq!([0, 1, 4].map(|p| decide(p, 0, &[], &slots)), [Act::Draw(1), Act::Nothing, Act::Draw(5)]);
+        assert_eq!([0, 1, 2, 4].map(|p| decide(p, 1, side, &slots)), [Act::Away(false), Act::Away(true), Act::Draw(3), Act::Nothing]);
+        assert_eq!([0, 4].map(|p| decide(p, 5, other, &slots)), [Act::Draw(1), Act::Away(false)]);
+        // Behind the right shoulder any of them is put away, and is there the next time.
+        assert_eq!([(5, other), (4, long)].map(|(held, homes)| decide(2, held, homes, &slots)), [Act::Away(true); 2]);
+        assert_eq!(decide(2, 1, side, &slots), Act::Draw(3));
+        // Not at home there: it goes where it belongs.
+        assert_eq!(decide(1, 3, long, &slots), Act::Away(false));
     }
 
     #[test]

@@ -32,11 +32,15 @@ const MOST: usize = 4;
 const AGAIN: Duration = Duration::from_millis(50);
 
 /// The joints asked for, by name, and the parts of a body between them.
-const JOINTS: [&str; 15] = [
+const JOINTS: [&str; 20] = [
     "SKEL_Pelvis", "SKEL_Neck0", "SKEL_Head",
     "SKEL_L_UpperArm", "SKEL_L_Forearm", "SKEL_L_Hand", "SKEL_R_UpperArm", "SKEL_R_Forearm", "SKEL_R_Hand",
     "SKEL_L_Thigh", "SKEL_L_Calf", "SKEL_L_Foot", "SKEL_R_Thigh", "SKEL_R_Calf", "SKEL_R_Foot",
+    "SKEL_Spine1", "SKEL_Spine4", "SKEL_Spine6", "SKEL_L_Clavicle", "SKEL_R_Clavicle",
 ];
+/// The joint each of the parts moves with that the physics have of a person, all 28 measured on one
+/// that was swung about: a back bends, so that the hips say nothing about the chest.
+pub(super) const MOVES: [usize; 28] = [0, 9, 9, 12, 12, 15, 10, 11, 13, 14, 15, 16, 17, 17, 17, 18, 2, 19, 3, 3, 4, 5, 2, 2, 6, 6, 7, 8];
 pub(super) const PARTS: [(usize, usize, f32); 10] = [
     (0, 1, BODY), (1, 2, LIMB), (3, 4, LIMB), (4, 5, LIMB), (6, 7, LIMB), (7, 8, LIMB), (9, 10, LIMB), (10, 11, LIMB), (12, 13, LIMB), (13, 14, LIMB),
 ];
@@ -201,23 +205,38 @@ impl Names {
 
     /// Where the joints of `entity` are, as it is drawn.
     fn joints(&mut self, entity: usize) -> Option<[Option<V>; JOINTS.len()]> {
+        let rows = read::<Matrix>(entity + 0x40)?;
+        let at = world(rows[3]);
+        Some(self.poses(entity)?.map(|b| b.map(|(_, b)| (0..3).fold(at, |to, i| add(to, scale(xyz(rows[i]), position(b)[i]))))))
+    }
+
+    /// The bone of the limb at `at`, and where that is on it, in its own axes.
+    fn limb(&mut self, entity: usize, at: V, part: Option<usize>) -> Option<(usize, V)> {
+        let rows = read::<Matrix>(entity + 0x40)?;
+        let at = basis(rows)?.map(|a| dot(a, sub(at, world(rows[3]))));
+        let poses = self.poses(entity)?;
+        let (bone, pose) = part.and_then(|part| poses[*MOVES.get(part)?]).or_else(|| {
+            let limbs = PARTS.iter().filter_map(|&(a, b, _)| Some((poses[a]?, distance(at, position(poses[a]?.1), position(poses[b]?.1)))));
+            limbs.min_by(|a, b| a.1.total_cmp(&b.1)).map(|limb| limb.0)
+        })?;
+        Some((usize::from(bone), qrot(conj(qnorm(orientation(pose))), sub(at, position(pose)))))
+    }
+
+    /// The bones of the joints and how they stand in the space of `entity`.
+    fn poses(&mut self, entity: usize) -> Option<[Option<(u16, Bone)>; JOINTS.len()]> {
         let s = read::<usize>(read::<usize>(read::<usize>(entity + 0xd8)?.checked_add(0x80)?)?.checked_add(0x40)?)?;
         let [buffer, body] = read::<[usize; 2]>(s)?;
         let [bones, _, model] = read::<[i32; 3]>(s.checked_add(0x1d0)?)?;
         if body != entity + 0x40 || !(1..4096).contains(&bones) || !(bones..4096).contains(&model) {
             return None;
         }
-        let rows = read::<Matrix>(entity + 0x40)?;
-        let at = world(rows[3]);
         let first = buffer.checked_add(0x30 + model as usize * 48)?;
         let table = first.checked_add(model as usize * 48)?;
         let which = self.of(read::<usize>(s + 0x18)?)?;
         Some(which.map(|bone| {
             let bone = bone.filter(|b| i32::from(*b) < bones)?;
             let place = usize::try_from(read::<i16>(table + 2 * usize::from(bone))?).ok().filter(|p| *p < model as usize)?;
-            let b = read::<Bone>(first + place * 48).filter(|b| valid(*b))?;
-            let p = position(b);
-            Some((0..3).fold(at, |to, i| add(to, scale(xyz(rows[i]), p[i]))))
+            Some((bone, read::<Bone>(first + place * 48).filter(|b| valid(*b))?))
         }))
     }
 }
@@ -321,6 +340,9 @@ impl Hands {
     /// Somebody taken into that hand, moved with it and let go of.
     fn holds(&mut self, base: usize, k: usize, h: &door::Palm, on: bool, now: Instant) -> Option<(f32, u64)> {
         let alive = |t: grab::Thing| grab::Pool::at(base + PEOPLE).is_some_and(|p| p.alive(t)) && is_out(base, t.at);
+        // From one hand to the other: that one takes them at once, and nobody flies while one holds on.
+        let other = if let Grip::Holds { who, .. } = self.grips[1 - k] { Some(who) } else { None };
+        let handed = matches!(self.grips[k], Grip::Takes { who, .. } if other == Some(who));
         match self.grips[k] {
             Grip::Takes { since, who, palm, at } => {
                 if !on || !alive(who) {
@@ -329,17 +351,22 @@ impl Hands {
                     vr::press(Presses::Y, TAP_MS);
                     vr::log_msg(&format!("vr: people: side={k} searches"));
                     self.grips[k] = Grip::Open;
-                } else if now.saturating_duration_since(since) > TAKES || h.palm.is_some_and(|p| length(sub(p, palm)) > TUG) {
-                    let hold = limp::Hold::new(base, who.at, at, now);
+                } else if handed || now.saturating_duration_since(since) > TAKES || h.palm.is_some_and(|p| length(sub(p, palm)) > TUG) {
+                    let hold = limp::Hold::new(base, who.at, at, self.around.iter().find(|b| b.who == who).map_or(&[None; JOINTS.len()], |b| &b.joints), now);
                     vr::log_msg(&format!("vr: people: side={k} in the hand={}", hold.is_some()));
                     self.grips[k] = hold.map_or(Grip::Done, |hold| Grip::Holds { who, hold });
+                    if let Some(hold) = hold
+                        && let Some((bone, on)) = self.names.get_or_insert_default().limb(who.at, hold.at, hold.part())
+                    {
+                        inhand::took(k, who.at, bone, on, now);
+                    }
                     return hold.map(|_| (0.8, 90));
                 }
             }
             Grip::Holds { who, mut hold } => {
                 if h.closed && on && alive(who) {
                     let Some(palm) = h.palm else { return None };
-                    let went = hold.step(base, who.at, palm, h.speed, now);
+                    let went = hold.step(base, who.at, palm, h.speed, k == 0 || other != Some(who), now);
                     #[cfg(feature = "lab")]
                     lab::average(["limp left", "limp right"][k], went.unwrap_or(0.0));
                     self.grips[k] = Grip::Holds { who, hold };
@@ -348,7 +375,7 @@ impl Hands {
                     self.grips[k] = Grip::Done;
                     return Some((0.5, 80));
                 }
-                let flies = limp::thrown(h.flung).filter(|_| on && alive(who));
+                let flies = limp::thrown(h.flung).filter(|_| on && alive(who) && other != Some(who));
                 if let Some(v) = flies {
                     grab::set_velocity(base, who.at, v);
                 }
@@ -369,7 +396,9 @@ impl Hands {
         let able = on && vr::current_weapon() == 0;
         for k in 0..2 {
             felt[k] = self.holds(base, k, &hands[k], on, now);
-            HELD[k].store(matches!(self.grips[k], Grip::Holds { .. }), Release);
+            let holds = matches!(self.grips[k], Grip::Holds { .. });
+            HELD[k].store(holds, Release);
+            inhand::holds(k, holds, now);
             if (!hands[k].closed || !on) && !matches!(self.grips[k], Grip::Takes { .. } | Grip::Holds { .. }) {
                 if let Grip::Lifts { since, done: false } = self.grips[k] {
                     // Too soon for a lift, and what was pressed for one is over.

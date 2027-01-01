@@ -10,7 +10,7 @@
 //! horizon follows `PipelinePrediction` in dariulone/cyberpunk-vr-port (MIT), which fits a line
 //! through its presents instead. Only the orientation is led. The position is not warped by the
 //! headset, so noise in a predicted position would show as a moving world.
-use super::openxr::XrQuaternionf;
+use super::openxr::{XrPosef, XrQuaternionf};
 use super::crosshair::{self, Line};
 use super::comfort;
 use super::late_hands::{self, Hands};
@@ -146,6 +146,29 @@ fn bounded(measured: XrQuaternionf, led: XrQuaternionf) -> XrQuaternionf {
     } else {
         q_norm(led)
     }
+}
+
+/// So much of a hand's prediction is left out, softly: one held still trembles by about that (m,
+/// radians). And no more than this is taken of it.
+const HAND_STILL: (f32, f32) = (0.004, 0.012);
+const HAND_MOST: (f32, f32) = (0.25, 0.7);
+
+/// Hand Prediction: where the title is told a controller is, from where the runtime has it `now`
+/// and where it will have it (`led`) when the picture is shown. Late Hands then has only to put
+/// right what the hand did differently, and uncovers that much less of what is behind it.
+pub(super) fn hand(now: XrPosef, led: XrPosef) -> XrPosef {
+    let past = |x: f32, still: f32, most: f32| if x > 1e-6 { ((x.hypot(still) - still) / x).min(most / x) } else { 0.0 };
+    let (a, b) = (now.position, led.position);
+    let way = [b.x - a.x, b.y - a.y, b.z - a.z];
+    let far = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt();
+    let turn = angle(now.orientation, led.orientation);
+    if !far.is_finite() || !turn.is_finite() {
+        return now;
+    }
+    let k = past(far, HAND_STILL.0, HAND_MOST.0);
+    let mut at = a;
+    (at.x, at.y, at.z) = (a.x + k * way[0], a.y + k * way[1], a.z + k * way[2]);
+    XrPosef { orientation: q_nlerp(now.orientation, led.orientation, past(turn, HAND_STILL.1, HAND_MOST.1)), position: at }
 }
 
 fn percentiles(v: &mut [f32]) -> (f32, f32) {

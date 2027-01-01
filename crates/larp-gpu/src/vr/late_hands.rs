@@ -6,10 +6,15 @@
 //! shader looks through the boxes, moved along with the controllers since, into the drawn depth,
 //! and where a hand has left it carries on what is around it. The forearm bends from the elbow,
 //! which stays where the picture shows it.
+//!
+//! In the boxes may be more than that: the player's own leg, somebody else. Once the title has posed
+//! the skeleton for that camera, the arm code says along which lines the fingers, the palms and the
+//! forearms lie, and the rest of the body: only what is on the former goes along (`Skin`).
 use super::crosshair;
 use super::view_tilt;
 use super::{XrQuaternionf, q_conj, q_mul, q_norm, q_rotate, q_to_mat3, world_scale};
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 type V = [f32; 3];
@@ -46,6 +51,29 @@ pub struct LateHand {
     pub goes: Goes,
     /// It aims: the trembling of the hand is held back.
     pub calm: bool,
+    /// It holds a bottle, whose glass the title's depth does not have: it stands along the box's last axis.
+    pub glass: bool,
+}
+
+/// A bone with the flesh around it: its ends, and how thick it is there (m).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Limb {
+    pub ends: [V; 2],
+    pub thick: [f32; 2],
+}
+/// The player's skeleton as it was drawn, in the axes of the body (the title's metres).
+#[derive(Clone, Debug, Default)]
+pub struct Skin {
+    /// Fingers, palm and forearm; left and right.
+    pub hands: [Vec<Limb>; 2],
+    /// The rest of the body.
+    pub body: Vec<Limb>,
+}
+/// The player's body seen from the title's camera, as [`LateHand`]: its place and its axes.
+#[derive(Clone, Copy, Debug)]
+pub struct Body {
+    pub at: V,
+    pub axes: [V; 3],
 }
 
 /// A place and a turn: columns.
@@ -123,19 +151,55 @@ struct Drawn {
     boxes: [Option<Crate>; 2],
     goes: Goes,
     calm: bool,
+    /// What it holds is a bottle: the glass is not in the title's depth.
+    glass: bool,
 }
-/// Left and right. Travels with the pose tag of its camera.
+/// Left and right, and the number their skin goes by. Travels with the pose tag of its camera.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Hands([Option<Drawn>; 2]);
+pub(super) struct Hands([Option<Drawn>; 2], u32);
 impl Hands {
-    pub(super) const NONE: Self = Self([None; 2]);
+    pub(super) const NONE: Self = Self([None; 2], 0);
 }
 
 const FRESH: Duration = Duration::from_millis(100);
 static NOTED: Mutex<Option<(Instant, Hands)>> = Mutex::new(None);
 
+/// The player's bodies of the last cameras: from their axes (and the title's metres) into the room.
+static BODIES: Mutex<VecDeque<(u32, Pose, f32)>> = Mutex::new(VecDeque::new());
+/// Their skin, in the room.
+static SKINS: Mutex<VecDeque<(u32, Arc<Skin>)>> = Mutex::new(VecDeque::new());
+/// More cameras than are ever on their way to the headset.
+const KEPT: usize = 16;
+
+/// Called when the title has posed the skeleton for the camera that `note_late_hands` gave this number.
+pub fn note_late_skin(number: u32, mut skin: Skin) {
+    let bodies = BODIES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_, body, scale)) = bodies.iter().find(|b| b.0 == number).copied() else { return };
+    drop(bodies);
+    let [left, right] = &mut skin.hands;
+    for limb in left.iter_mut().chain(right).chain(&mut skin.body) {
+        limb.ends = limb.ends.map(|v| body.put(times(v, 1.0 / scale)));
+        limb.thick = limb.thick.map(|r| r / scale);
+    }
+    let mut skins = SKINS.lock().unwrap_or_else(|e| e.into_inner());
+    skins.retain(|s| s.0 != number);
+    skins.push_back((number, Arc::new(skin)));
+    while skins.len() > KEPT {
+        skins.pop_front();
+    }
+}
+/// The skin of that camera, or of one right beside it: the title does not pose the skeleton for each.
+fn skin_of(number: u32) -> Option<Arc<Skin>> {
+    let skins = SKINS.lock().unwrap_or_else(|e| e.into_inner());
+    let near = skins.iter().filter(|s| number != 0 && s.0.abs_diff(number) <= 2).min_by_key(|s| s.0.abs_diff(number));
+    near.map(|s| s.1.clone())
+}
+
 /// Called once per camera of the title, after its hands were worked out and before its tag is made.
-pub fn note_late_hands(hands: [Option<LateHand>; 2]) {
+/// Gives the number for `note_late_skin`.
+pub fn note_late_hands(hands: [Option<LateHand>; 2], body: Option<Body>) -> u32 {
+    static NUMBER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1).max(1);
     let scale = world_scale().max(0.1);
     let known = hands.map(|h| {
         let h = h?;
@@ -151,11 +215,24 @@ pub fn note_late_hands(hands: [Option<LateHand>; 2]) {
             boxes: [Some(small(h.hand)), h.thing.map(small)],
             goes: h.goes,
             calm: h.calm,
+            glass: h.glass,
         };
         let sane = m.iter().all(|v| (length(*v) - 1.0).abs() < 0.02) && length(sub(drawn.wrist.at, drawn.grip.at)) < 0.4;
         sane.then_some(drawn)
     });
-    *NOTED.lock().unwrap_or_else(|e| e.into_inner()) = known.iter().any(Option::is_some).then(|| (Instant::now(), Hands(known)));
+    let body = body.and_then(|b| {
+        let at = add(crosshair::camera_place()?, crosshair::in_room(times(b.at, 1.0 / scale))?);
+        Some(Pose { at, m: [crosshair::in_room(b.axes[0])?, crosshair::in_room(b.axes[1])?, crosshair::in_room(b.axes[2])?] })
+    });
+    if let Some(body) = body {
+        let mut bodies = BODIES.lock().unwrap_or_else(|e| e.into_inner());
+        bodies.push_back((number, body, scale));
+        while bodies.len() > KEPT {
+            bodies.pop_front();
+        }
+    }
+    *NOTED.lock().unwrap_or_else(|e| e.into_inner()) = known.iter().any(Option::is_some).then(|| (Instant::now(), Hands(known, number)));
+    number
 }
 pub(super) fn noted() -> Hands {
     NOTED.lock().unwrap_or_else(|e| e.into_inner()).filter(|(at, _)| at.elapsed() < FRESH).map_or(Hands::NONE, |(_, h)| h)
@@ -166,6 +243,7 @@ pub(super) fn noted() -> Hands {
 pub(super) struct Track {
     now: Option<(u64, Hands)>,
     before: Hands,
+    skin: Option<Arc<Skin>>,
 }
 impl Track {
     pub(super) fn pair(&mut self, serial: u64, hands: Hands) {
@@ -173,8 +251,40 @@ impl Track {
             return;
         }
         self.before = self.now.filter(|(s, _)| s.checked_add(1) == Some(serial)).map_or(Hands::NONE, |(_, h)| h);
-        self.now = Some((serial, hands));
+        self.wears(serial, hands, skin_of(hands.1));
     }
+    fn wears(&mut self, serial: u64, mut hands: Hands, skin: Option<Arc<Skin>>) {
+        // The hand's box goes by where its fingers are.
+        for (hand, limbs) in hands.0.iter_mut().zip(skin.iter().flat_map(|s| &s.hands)) {
+            if let Some(h) = hand {
+                h.boxes[0] = bounds(limbs, &h.wrist).or(h.boxes[0]);
+            }
+        }
+        (self.now, self.skin) = (Some((serial, hands)), skin);
+    }
+}
+/// The box around a hand's fingers and palm, in the wrist's axes, with a little room. The forearm
+/// has its own, so nothing of what is behind the wrist counts.
+fn bounds(limbs: &[Limb], wrist: &Pose) -> Option<Crate> {
+    /// For a ring, a sleeve, the soft edge.
+    const ROOM: f32 = 0.022;
+    /// So far behind the wrist the hand still turns with it.
+    const BACK: f32 = -0.03;
+    let back = wrist.back();
+    let (mut least, mut most) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for limb in limbs {
+        for (end, thick) in limb.ends.iter().zip(limb.thick) {
+            let at = back.put(*end);
+            if at[0] > -0.02 {
+                least = std::array::from_fn(|i| least[i].min(at[i] - thick - ROOM));
+                most = std::array::from_fn(|i| most[i].max(at[i] + thick + ROOM));
+            }
+        }
+    }
+    least[0] = least[0].max(BACK);
+    let half: V = std::array::from_fn(|i| 0.5 * (most[i] - least[i]));
+    let sane = half[0] > 0.05 && half.iter().all(|h| (0.02..0.20).contains(h));
+    sane.then(|| Crate { at: times(add(least, most), 0.5), axes: Pose::STILL.m, half })
 }
 
 /// A hand cannot get further than this in one pipeline delay (m, radians). Past it the picture
@@ -254,7 +364,7 @@ fn outside(b: &Crate, at: V) -> f32 {
 }
 
 /// Room for the shader's numbers.
-pub(super) const WORDS: usize = 2 * HAND;
+pub(super) const WORDS: usize = 2 * HAND + 4 * SKIN_ROWS;
 /// Four words a row, as laid out in `vrstereo.hlsl`.
 const HAND: usize = 4 * 59;
 const ELBOW_ROW: usize = 9;
@@ -267,6 +377,12 @@ const CUBE_ROWS: usize = 14;
 const EDGE_ROWS: usize = 50;
 const SHIFT_ROWS: usize = 56;
 const JITTER_ROW: usize = 58;
+/// After both hands: how many limbs of the hands and of the rest there are and which hands hold
+/// something, both wrists, the boxes of what they hold, bottles, then the limbs.
+const SKIN_ROWS: usize = THING_ROWS + 6 + 8 + 2 * (HAND_LIMBS + BODY_LIMBS);
+const THING_ROWS: usize = 3;
+const HAND_LIMBS: usize = 52;
+const BODY_LIMBS: usize = 20;
 
 /// The room as the shader has it: from the head that drew the picture, in its camera's axes.
 struct Seen {
@@ -325,6 +441,28 @@ fn rows(m: &Pose) -> [[f32; 4]; 3] {
     std::array::from_fn(|r| [m.m[0][r], m.m[1][r], m.m[2][r], m.at[r]])
 }
 
+/// The picture has only the side of a hand and its weapon that the eyes saw. As long as another one
+/// comes into sight by no more than the first of these the hand turns with the controller, and never
+/// by more than both together: of a barrel seen from behind and turned across only shreds would be
+/// left (radians). The next picture has the rest.
+const SIDES: (f32, f32) = (0.20, 0.25);
+
+/// Turns the hand back by what the picture has nothing for, about the controller.
+fn same_side(h: &Drawn, d: &Pose, eye: V) -> Pose {
+    let at = d.put(h.grip.at);
+    let (saw, sees) = (d.way(sub(eye, h.grip.at)), sub(eye, at));
+    let axis = cross(saw, sees);
+    let s = length(axis);
+    let over = s.atan2(dot(saw, sees)) - SIDES.0;
+    if over <= 0.0 || s < 1e-5 {
+        return *d;
+    }
+    let (sin, cos) = (0.5 * (over - SIDES.1 * (1.0 - (-over / SIDES.1).exp()))).sin_cos();
+    let [x, y, z] = times(axis, sin / s);
+    let back = Pose::of([0.0; 3], Q { x, y, z, w: cos });
+    Pose { at: sub(at, back.way(at)), m: back.m }.then(d)
+}
+
 /// How each hand moved since the pair of pictures was drawn, in the room.
 pub(super) struct Moves {
     hands: [Option<Pose>; 2],
@@ -347,6 +485,8 @@ pub(super) struct Late {
 pub(super) struct Picture {
     /// The head that drew it.
     pub head: (Q, V),
+    /// That of the real pair, which the depth belongs to.
+    pub pair: (Q, V),
     pub tilt: f32,
     pub scale: f32,
     /// Between the eyes (the title's metres).
@@ -371,8 +511,16 @@ impl Track {
     }
     pub(super) fn late(&self, moves: &Moves, shown: &Picture) -> Option<Late> {
         let (_, hands) = self.now?;
-        let moves = moves.hands;
         let seen = Seen::new(shown.head, shown.tilt, shown.scale);
+        let moves: [_; 2] = std::array::from_fn(|k| hands.0[k].zip(moves.hands[k]).map(|(h, d)| {
+            // Of a hand that was only just coming into the picture there is nothing to show: it
+            // stays there until the next picture has it.
+            let now = d.then(&h.wrist);
+            let missing = seen_of(&h, &now, &seen, shown.view) - seen_of(&h, &h.wrist, &seen, shown.view);
+            let s = 1.0 - ((missing - 0.15) / 0.35).clamp(0.0, 1.0);
+            let d = if s >= 1.0 { d } else { Pose::between(&h.wrist, &now, s * s * (3.0 - 2.0 * s)).then(&h.wrist.back()) };
+            same_side(&h, &d, shown.head.1)
+        }));
         let mut words = vec![0u32; WORDS];
         let mut any = false;
         for k in 0..2 {
@@ -449,9 +597,13 @@ impl Track {
             let arm = cut(elbow, wrist);
             // In the rows' last words.
             let places = if old.is_some() { 3.0 } else { 1.0 };
-            for (row, x) in [(ELBOW_ROW, arm), (BEND_ROWS, long), (BEND_ROWS + 1, boxes as f32), (BEND_ROWS + 2, places), (BEND_ROWS + 3, wide)] {
+            let glass = f32::from(h.glass && h.boxes[1].is_some());
+            for (row, x) in [(ELBOW_ROW, arm), (BEND_ROWS, long), (BEND_ROWS + 1, boxes as f32), (BEND_ROWS + 2, places), (BEND_ROWS + 3, wide), (SHIFT_ROWS + 1, glass)] {
                 word[4 * row + 3] = x.to_bits();
             }
+        }
+        if any {
+            self.skin_rows(&hands, &Seen::new(shown.pair, shown.tilt, shown.scale), &mut words[2 * HAND..]);
         }
         // For both hands, in the first one's rows.
         for (word, v) in words[4 * JITTER_ROW..].iter_mut().zip(shown.jitter.as_flattened()) {
@@ -459,6 +611,70 @@ impl Track {
         }
         any.then_some(Late { words })
     }
+}
+impl Track {
+    /// For `CS_People`: in the axes of the camera that the depth belongs to.
+    fn skin_rows(&self, hands: &Hands, seen: &Seen, word: &mut [u32]) {
+        let mut put = |row: usize, v: [f32; 4]| (0..4).for_each(|i| word[4 * row + i] = v[i].to_bits());
+        let mut things = 0;
+        for (k, h) in hands.0.iter().enumerate() {
+            let Some(h) = h else { continue };
+            let [x, y, z] = seen.place(h.wrist.at);
+            put(1 + k, [x, y, z, 1.0]);
+            if let Some(b) = h.boxes[1] {
+                things |= 1 << k;
+                for (i, row) in cube(&b, &h.wrist, seen).into_iter().enumerate() {
+                    put(THING_ROWS + 3 * k + i, row);
+                }
+                if h.glass {
+                    things |= 4 << k;
+                    for (i, limb) in bottle(&b).into_iter().enumerate() {
+                        for e in 0..2 {
+                            let [x, y, z] = seen.place(h.wrist.put(limb.ends[e]));
+                            put(THING_ROWS + 6 + 4 * k + 2 * i + e, [x, y, z, limb.thick[e] * seen.scale]);
+                        }
+                    }
+                }
+            }
+        }
+        let mut count = [0usize; 2];
+        if let Some(skin) = &self.skin {
+            let hands = skin.hands.iter().flatten().take(HAND_LIMBS);
+            for (n, limb) in hands.map(|l| (0, l)).chain(skin.body.iter().take(BODY_LIMBS).map(|l| (1, l))) {
+                let row = THING_ROWS + 14 + 2 * (count[0] + count[1]);
+                for e in 0..2 {
+                    let [x, y, z] = seen.place(limb.ends[e]);
+                    put(row + e, [x, y, z, limb.thick[e] * seen.scale]);
+                }
+                count[n] += 1;
+            }
+        }
+        put(0, [count[0] as f32, count[1] as f32, things as f32, 0.0]);
+    }
+}
+/// A bottle by its box, which has `BOTTLE_ROOM` around it: its body and its neck.
+fn bottle(b: &Crate) -> [Limb; 2] {
+    let up = b.axes[2];
+    let (tall, thick) = (b.half[2] - BOTTLE_ROOM, b.half[0].min(b.half[1]) - BOTTLE_ROOM);
+    let at = |s: f32| add(b.at, times(up, s * tall));
+    [
+        Limb { ends: [at(-1.0), at(0.25)], thick: [thick; 2] },
+        Limb { ends: [at(0.25), at(1.0)], thick: [thick * 0.95, thick * 0.42] },
+    ]
+}
+/// How far the boxes of what is held reach past it (m).
+pub const BOTTLE_ROOM: f32 = 0.025;
+
+/// How much of a hand with its wrist `on` there the picture has room for.
+fn seen_of(h: &Drawn, on: &Pose, seen: &Seen, view: [f32; 2]) -> f32 {
+    let Some(b) = h.boxes[0] else { return 1.0 };
+    let mut inside = 0;
+    for n in 0..27 {
+        let by: V = std::array::from_fn(|i| [-0.6, 0.0, 0.6][n / 3usize.pow(i as u32) % 3]);
+        let at = seen.place(on.put((0..3).fold(b.at, |p, i| add(p, times(b.axes[i], by[i] * b.half[i])))));
+        inside += i32::from(at[2] < -0.02 && at[0].abs() < view[0] * -at[2] && at[1].abs() < view[1] * -at[2]);
+    }
+    inside as f32 / 27.0
 }
 /// The edge of the picture that cuts the forearm off on its way to the elbow: 1 the bottom, 2 the
 /// top, 3 the left, 4 the right, 0 none.
@@ -565,10 +781,17 @@ pub(super) mod tests {
             [ELBOW[0].copysign(self.0.at[0]), ELBOW[1], ELBOW[2]]
         }
         pub(in super::super) fn with(&self, left: &Self) -> Hands {
-            Hands([left.hands().0[1], self.hands().0[1]])
+            Hands([left.hands().0[1], self.hands().0[1]], 0)
         }
         pub(in super::super) fn hands(&self) -> Hands {
             self.roomy(0.02)
+        }
+        /// Drawn as part of a skeleton, whose `body` is not the hand's.
+        pub(in super::super) fn worn(&self, track: &mut Track, serial: u64, body: Vec<Limb>) {
+            let palm = Limb { ends: [self.0.at, self.0.put([0.16, 0.0, 0.0])], thick: [0.045, 0.040] };
+            let arm = Limb { ends: [self.elbow(), self.0.at], thick: [NARROW; 2] };
+            let skin = Skin { hands: [Vec::new(), vec![palm, arm]], body };
+            track.wears(serial, self.roomy(0.06), Some(Arc::new(skin)));
         }
         /// With boxes that reach `by` past what they hold.
         pub(in super::super) fn roomy(&self, by: f32) -> Hands {
@@ -578,8 +801,8 @@ pub(super) mod tests {
             let tall = |b: Crate| if self.1 { Crate { at: add(b.at, [0.0, -0.08, 0.0]), half: [b.half[0], b.half[1] + 0.08, b.half[2] + 0.03], ..b } } else { b };
             Hands([None, Some(Drawn {
                 grip: Pose::of(at, q), wrist: self.0, elbow: self.elbow(),
-                boxes: [Some(wider(HAND)), Some(wider(tall(self.thing())))], goes: Goes::Free, calm: false,
-            })])
+                boxes: [Some(wider(HAND)), Some(wider(tall(self.thing())))], goes: Goes::Free, calm: false, glass: false,
+            })], 0)
         }
         /// The forearm, the hand and the pistol: from their own axes into the room, and half their size.
         pub(in super::super) fn boxes(&self) -> [(Map, V); 3] {
@@ -639,6 +862,32 @@ pub(super) mod tests {
         let far = Wrist::new([2.0, 1.2, -0.4], [0.0; 3]);
         let m = track.moves([None, Some(far.grip())]).unwrap().hands[1].unwrap();
         close(m.put(was.0.at), add(was.0.at, [FAR, 0.0, 0.0]), 1e-3);
+    }
+
+    #[test]
+    fn a_hand_shows_no_side_that_the_picture_has_not() {
+        let was = Wrist::new([0.1, -0.1, -0.5], [0.0; 3]);
+        let h = was.hands().0[1].unwrap();
+        // How much of another side the eye sees, and how far the hand turned.
+        let seen = |now: Wrist| {
+            let (at, q) = now.grip();
+            let d = same_side(&h, &Pose::of(at, q).then(&h.grip.back()), [0.0; 3]);
+            close(d.put(h.grip.at), at, 1e-4);
+            let side = |by: V, at: V| times(by, 1.0 / length(at));
+            let (a, b) = (side(d.way(h.grip.at), h.grip.at), side(at, at));
+            (length(cross(a, b)).atan2(dot(a, b)), 2.0 * d.turn().w.abs().min(1.0).acos())
+        };
+        let turned = |deg: f32| seen(Wrist::new([0.1, -0.1, -0.5], [deg, 0.0, 0.0]));
+        // Small turns are all there.
+        assert!((turned(10.0).1 - 10f32.to_radians()).abs() < 0.002, "{:?}", turned(10.0));
+        let (small, large) = (turned(25.0).0, turned(65.0).0);
+        assert!(small > 0.3 && large > small && large < SIDES.0 + SIDES.1, "{small} {large}");
+        // Rolled about the line of sight it is the same side.
+        let (way, half) = (times(h.grip.at, 1.0 / length(h.grip.at)), 0.6f32);
+        let [x, y, z] = times(way, half.sin());
+        let roll = Pose::of([0.0; 3], Q { x, y, z, w: half.cos() });
+        let d = same_side(&h, &roll, [0.0; 3]);
+        assert!((2.0 * d.turn().w.abs().min(1.0).acos() - 2.0 * half).abs() < 0.002);
     }
 
     #[test]

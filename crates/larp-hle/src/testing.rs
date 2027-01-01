@@ -158,7 +158,7 @@ const DROP: (u64, usize) = (0x1ACC_EB7B_C3D6_19F5, 0x04A8_BBB0);
 const MAKES_ROOM: Duration = Duration::from_millis(1500);
 
 /// The gun that was chosen last, since when, and whether another was dropped for it.
-static WANTED: Mutex<Option<(Tool, u32, Instant, bool)>> = Mutex::new(None);
+static WANTED: Mutex<Option<(Tool, u32, Instant, Room)>> = Mutex::new(None);
 static ON: AtomicU32 = AtomicU32::new(0);
 static SAID: Mutex<Option<(Tool, &'static str)>> = Mutex::new(None);
 
@@ -166,7 +166,7 @@ static SAID: Mutex<Option<(Tool, &'static str)>> = Mutex::new(None);
 pub fn ask(tool: Tool, which: usize) {
     if let Some(&(hash, _)) = tool.guns().get(which) {
         say(tool, "Coming");
-        *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((tool, hash, Instant::now(), false));
+        *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((tool, hash, Instant::now(), Room::Asked));
     } else if let Some(&(model, _)) = tool.rides().get(which) {
         say(tool, "Coming");
         *CALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some((tool, model));
@@ -309,16 +309,15 @@ fn known(base: usize, f: ([u8; 8], usize)) -> bool {
 }
 
 const NO_ROOM: &str = "No Room for It";
+const HAVE: &str = "You Have It";
 /// Puts a weapon in the inventory the way one is picked up.
 pub(super) fn give(base: usize, id: u32, hash: u32, ammo: i32) -> &'static str {
-    #[repr(C, align(16))]
-    struct Block<const N: usize>([u8; N]);
     if !known(base, ADD_WEAPON) || !known(base, CAN_ADD) || !arsenal::known(base) {
         return "Not in This Version";
     }
     let Some(inventory) = arsenal::inventory(base, id) else { return "Not Now" };
     if arsenal::own(base, inventory, hash).is_some() {
-        return "You Have It";
+        return HAVE;
     }
     let Some(info) = arsenal::info(base, hash) else { return "Not in This Version" };
     // SAFETY: on the title's own thread, a live inventory and weapon, and the function was checked.
@@ -337,6 +336,13 @@ pub(super) fn give(base: usize, id: u32, hash: u32, ammo: i32) -> &'static str {
             return NO_ROOM;
         }
     }
+    if add(base, query, hash, ammo) == 0 { NO_ROOM } else { HAVE }
+}
+
+/// Puts so many rounds and the weapon itself, if it is not there, in the inventory of `query`.
+fn add(base: usize, query: usize, hash: u32, ammo: i32) -> u32 {
+    #[repr(C, align(16))]
+    struct Block<const N: usize>([u8; N]);
     let mut request = Block([0u8; 0x90]);
     for (at, word) in [(0x64, hash), (0x70, 0xBC93_F7C8), (0x74, ammo as u32), (0x78, 0xA121_2100)] {
         request.0[at..at + 4].copy_from_slice(&word.to_le_bytes());
@@ -346,42 +352,85 @@ pub(super) fn give(base: usize, id: u32, hash: u32, ammo: i32) -> &'static str {
     // SAFETY: as above; the request and the empty callback are the title's size.
     let add: extern "system" fn(usize, *mut u32, *mut u8, *mut u8) = unsafe { std::mem::transmute(base + ADD_WEAPON.1) };
     add(query, &mut number, request.0.as_mut_ptr(), done.0.as_mut_ptr());
-    if number == 0 { NO_ROOM } else { "You Have It" }
+    number
 }
 
-/// Drops the gun in the hand if it is of the kind that the new one needs the place of.
-fn make_room(base: usize, player: usize, hash: u32) -> bool {
+/// What does not run out has to be there first: two fillings at least for the gun in the hand.
+fn refill(base: usize, id: u32) {
+    /// One that did not get any stays as it is.
+    static IN_VAIN: Mutex<Option<(u32, i32)>> = Mutex::new(None);
+    let Some((hash, total, most)) = gunplay::rounds() else { return };
+    let mut in_vain = IN_VAIN.lock().unwrap_or_else(|e| e.into_inner());
+    if *in_vain == Some((hash, total)) {
+        return;
+    }
+    let Some(inventory) = arsenal::inventory(base, id).filter(|_| total < 2 * most && known(base, ADD_WEAPON)) else { return };
+    *in_vain = Some((hash, total));
+    let given = add(base, inventory + QUERY, hash, 4 * most);
+    vr::log_msg(&format!("vr: test tools: {hash:08x} had {total} rounds, {} more, given={given}, now {:?}", 4 * most, gunplay::rounds().map(|r| r.1)));
+}
+
+/// How far it is with making room for a new weapon: one of its kind has to be in the hand to be
+/// dropped.
+#[derive(Clone, Copy, PartialEq)]
+enum Room {
+    Asked,
+    Drawn,
+    Dropped,
+}
+
+/// Drops the gun in the hand if it is of the kind that the new one needs the place of. If not, draws
+/// the one of that kind that was held last.
+fn make_room(base: usize, player: usize, id: u32, hash: u32, far: Room) -> Option<Room> {
     static KNOWN: OnceLock<bool> = OnceLock::new();
     if !*KNOWN.get_or_init(|| grab::there(base, &[DROP])) || !arsenal::known(base) {
-        return false;
+        return None;
     }
     let held = arsenal::in_hand(base, player);
-    let kind = |hash| arsenal::group(base, hash).map(|g| g.1);
-    if held == 0 || kind(held).is_none() || kind(held) != kind(hash) {
-        return false;
+    let kind = arsenal::group(base, hash)?.1;
+    if held == 0 || arsenal::group(base, held).is_none_or(|g| g.1 != kind) {
+        if far == Room::Asked {
+            let old = arsenal::latest(base, arsenal::inventory(base, id)?, kind)?;
+            return arsenal::hold(base, id, old).then_some(Room::Drawn);
+        }
+        return Some(far);
     }
     let args = grab::Args::default().entity(grab::handle(base, player)).yes(false).yes(false);
     // SAFETY: on the title's own thread with a live player, and the command was checked.
     unsafe { grab::run(base, DROP, args, 0) };
-    true
+    vr::log_msg(&format!("vr: test tools: {held:08x} is dropped for {hash:08x}"));
+    Some(Room::Dropped)
 }
 
 fn give_wanted(base: usize, player: usize, id: u32) {
+    /// The one that was given goes in the hand as soon as it can.
+    static NEW: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+    let mut new = NEW.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((hash, since)) = *new
+        && (since.elapsed() > MAKES_ROOM || arsenal::hold(base, id, hash))
+    {
+        *new = None;
+    }
     let mut wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((tool, hash, since, dropped)) = *wanted else { return };
+    let Some((tool, hash, since, far)) = *wanted else { return };
     let mut how = give(base, id, hash, tool.rounds());
     if how == NO_ROOM {
-        if !dropped && make_room(base, player, hash) {
-            vr::log_msg(&format!("vr: test tools: the gun in the hand is dropped for {hash:08x}"));
-            *wanted = Some((tool, hash, Instant::now(), true));
+        if far != Room::Dropped
+            && since.elapsed() < MAKES_ROOM
+            && let Some(now) = make_room(base, player, id, hash, far)
+        {
+            if now != far {
+                *wanted = Some((tool, hash, Instant::now(), now));
+            }
             return;
         }
-        if dropped && since.elapsed() < MAKES_ROOM {
+        if far == Room::Dropped && since.elapsed() < MAKES_ROOM {
             return;
         }
         how = "Hold One to Swap It";
     }
     *wanted = None;
+    *new = (how == HAVE).then(|| (hash, Instant::now()));
     vr::log_msg(&format!("vr: test tools: {tool:?} {hash:08x}: {how}"));
     say(tool, how);
 }
@@ -457,6 +506,9 @@ pub fn tick() {
         // SAFETY: on the title's own thread, a live inventory, and the function was checked.
         let endless: extern "system" fn(usize, u8) = unsafe { std::mem::transmute(base + ENDLESS.1) };
         endless(inventory + QUERY, u8::from(on & Ammo.bit() != 0));
+    }
+    if on & Ammo.bit() != 0 && arsenal::known(base) {
+        refill(base, id);
     }
     if changed(Police) && known(base, MOST_WANTED) && known(base, FORGIVE) {
         let off = on & Police.bit() != 0;

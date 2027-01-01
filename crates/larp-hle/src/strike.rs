@@ -474,7 +474,7 @@ mod tests {
 
     /// Somebody upright a metre ahead of the player, with the hips a metre over the ground.
     fn somebody() -> Body {
-        let mut joints = [None; 15];
+        let mut joints = [None; 20];
         joints[0] = Some([0.0, 1.0, 1.0]);
         joints[1] = Some([0.0, 1.0, 1.5]);
         joints[2] = Some([0.0, 1.0, 1.6]);

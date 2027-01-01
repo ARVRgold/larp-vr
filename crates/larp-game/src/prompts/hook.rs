@@ -523,7 +523,8 @@ fn combined(
             super::labels_for(Some(bound), controls)
         }).ok()
     });
-    let (movie, exported) = match with_alternates(base_movie, looks, driving.as_deref()) {
+    let face = looks.iter().find(|(style, _)| style.is_none()).and_then(|(_, movie)| super::quest::face(movie).ok());
+    let (movie, exported) = match with_alternates(base_movie, looks, driving.as_deref(), face.as_deref()) {
         Ok(made) => made,
         Err(_) => {
             warn_once(Warning::NoAlternates);
@@ -731,8 +732,11 @@ fn redirected(name: &[u8]) -> Option<&'static [u8]> {
         return Some(LOOK_MARKERS[look_index(pick())]);
     }
     if let Some(number) = super::cap_number(name) {
+        super::note_shown(number);
         let marker = match pick() {
             Some(Style::KeyCaps) => super::KeyCapLayout(super::KEY_CAPS.load(Ordering::Relaxed)).marker(number),
+            None if number == super::FACE_SOURCE && super::TO_THE_MOUTH.load(Ordering::Relaxed) => super::FACE_LOOK,
+            None if super::grip_look(number).is_some() => super::grip_look(number).unwrap_or(0),
             None if super::OTHER_HAND.load(Ordering::Relaxed) & (1 << number) != 0 => super::OTHER_LOOK,
             controller => look_index(controller),
         };

@@ -145,6 +145,9 @@ struct Store {
     /// When the title was last asked about a parachute.
     chute: Option<Instant>,
     food: food::Food,
+    take: take::Take,
+    /// How far each free hand is from what it could take for the title's own prompt.
+    offers: [Option<f32>; 2],
     throw: hurl::Throw,
     ticked: Option<Instant>,
 }
@@ -173,6 +176,8 @@ impl Store {
             swim: swim::Swim::NONE,
             chute: None,
             food: food::Food::NONE,
+            take: take::Take::NONE,
+            offers: [None; 2],
             throw: hurl::Throw::NONE,
             ticked: None,
         }
@@ -214,7 +219,7 @@ pub fn pickup_near() -> bool {
 /// it opens. `free`: that hand has nothing else to do.
 pub fn claim(grips: [bool; 2], free: [bool; 2]) -> [bool; 2] {
     static MINE: Mutex<[Option<bool>; 2]> = Mutex::new([None; 2]);
-    let live = (vr::hand_grab() != 0 || vr::hand_doors() != 0 || vr::hand_people() != 0) && since(&TICKED) < FRESH;
+    let live = (vr::hand_grab() != 0 || vr::hand_take() != 0 || vr::hand_doors() != 0 || vr::hand_people() != 0) && since(&TICKED) < FRESH;
     let mut mine = MINE.lock().unwrap_or_else(|e| e.into_inner());
     ASKED.store(super::now_ms(), Release);
     std::array::from_fn(|k| {
@@ -570,6 +575,12 @@ fn angles(rows: &Matrix) -> V {
     [f[2].clamp(-1.0, 1.0).asin(), (-r[2]).atan2(u[2]), (-f[0]).atan2(f[1])]
 }
 
+/// Where a palm is in this frame.
+pub(super) fn palm_of(frame: &Frame, k: usize) -> Option<V> {
+    let t = frame.targets[k]?;
+    Some(Pose::new(frame.body, t.wrist, t.rotation)?.palm(k))
+}
+
 /// The wrist in the world, and from its axes to the world's and back.
 #[derive(Clone, Copy)]
 struct Pose {
@@ -668,6 +679,18 @@ pub(super) fn hangs(base: usize, entity: usize) -> bool {
     // SAFETY: takes a live entity and gives a yes or no.
     unsafe { run(base, ATTACHED, Args::default().entity(handle(base, entity)), 1) as u32 != 0 }
 }
+/// Takes it off what the title has it on, puts it where it was drawn and lets it fly. Whether it does.
+pub(super) fn release(base: usize, entity: usize, rows: &Matrix, v: V) -> bool {
+    let e = handle(base, entity);
+    // SAFETY: each command with its own arguments and a live object.
+    unsafe {
+        run(base, DETACH, Args::default().entity(e).yes(true).yes(true), 0);
+        run(base, PLACE, Args::default().entity(e).vector(world(rows[3])).yes(false).yes(false).yes(false).slot(0), 0);
+        run(base, TURN, Args::default().entity(e).vector(angles(rows)).slot(2).yes(true), 0);
+        run(base, WAKE, Args::default().entity(e), 0);
+    }
+    set_velocity(base, entity, v) && !hangs(base, entity)
+}
 /// Puts something that is free there, with this velocity.
 pub(super) fn fling(base: usize, entity: usize, at: V, v: V) -> bool {
     // SAFETY: the command's own arguments and a live object.
@@ -703,7 +726,7 @@ fn let_go(base: usize, side: usize, t: Thing, v: V) {
 pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let base = BASE.load(Acquire);
     let (things, doors) = (vr::hand_grab() != 0, vr::hand_doors() != 0);
-    let on = things || doors || vr::hand_people() != 0 || vr::hand_climb() != 0 || vr::hand_swim() != 0 || vr::hand_chute() != 0 || vr::hand_food() != 0 || vr::hand_throws() != 0 || strike::on() || strike::swings();
+    let on = things || doors || vr::hand_people() != 0 || vr::hand_climb() != 0 || vr::hand_swim() != 0 || vr::hand_chute() != 0 || vr::hand_food() != 0 || vr::hand_take() != 0 || vr::hand_throws() != 0 || strike::on() || strike::swings();
     if base == 0 || (!on && !holds(0) && !holds(1)) || !known(base) {
         return;
     }
@@ -742,7 +765,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     // The hand with the food in it is not a free one.
     let palms = std::array::from_fn(|k| frame.and_then(|f| f.targets[k].and_then(|t| Pose::new(f.body, t.wrist, t.rotation))).map(|p| p.palm(k)));
     let palms: [Option<V>; 2] = palms;
-    s.food.tick(base, player, palms, frame.map(|f| f.view), now);
+    s.food.tick(base, player, palms, frame.map(|f| (f.when, f.view)), now);
     if s.throw.tick(base, player, frame.zip(palms[1]).map(|(f, p)| (f.when, p)), now) {
         vr::pulse(1, 0.4, 40);
     }
@@ -765,6 +788,14 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         let pressed = closed[k] && !s.was[k];
         s.was[k] = closed[k];
         presses[k] = pressed;
+        if s.food.reaches[k] && matches!(s.hand[k], Hand::Empty) {
+            s.near[k] = None;
+            if pressed {
+                vr::log_msg(&format!("vr: food: hand {k} takes one out of the pack"));
+                vr::press(vr::Presses::Eats, 150);
+                vr::pulse(k, 0.7, 60);
+            }
+        }
         s.hand[k] = match std::mem::replace(&mut s.hand[k], Hand::Empty) {
             Hand::Held(t) if !pool.alive(t) => {
                 HOLDS[k].store(0, Release);
@@ -821,6 +852,11 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
             },
         };
     }
+    let empty = |k: usize| matches!(s.hand[k], Hand::Empty) && !s.food.reaches[k] && !s.people.busy(k);
+    let offers = std::array::from_fn(|k| s.offers[k].filter(|_| empty(k)));
+    // What lies loose the hand itself takes.
+    let takes = std::array::from_fn(|k| presses[k] && s.near[k].is_none());
+    s.take.tick(offers, takes, closed, now);
     let dt = s.ticked.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
     let feet = frame.and_then(|_| read::<[f32; 4]>(player + 0x70)).map(world);
     let mut hands: [door::Palm; 2] = std::array::from_fn(|k| door::Palm {
@@ -835,7 +871,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     // Then somebody, then a door.
     let felt = s.people.step(base, player, feet, hands, now);
     let hits = if let Some((feet, frame)) = feet.zip(frame) {
-        let hand = |k: usize| palms[k].filter(|_| matches!(s.hand[k], Hand::Empty) && !s.people.holds_on(k) && !s.door_hands.holds(k));
+        let hand = |k: usize| palms[k].filter(|_| matches!(s.hand[k], Hand::Empty) && !s.people.holds_on(k) && !s.door_hands.holds(k) );
         s.fists.step(base, player, feet, [hand(0), hand(1)], strike::edge(&frame), &frame.view, s.people.around(), now)
     } else {
         s.fists.rest(base, player, now);
@@ -862,7 +898,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         } else if s.door_near[k] && !had.0[k] {
             vr::pulse(k, 0.35, 50);
         }
-        NEAR[k].store(s.near[k].is_some() || s.door_near[k] || s.people.busy(k), Release);
+        NEAR[k].store(s.near[k].is_some() || s.door_near[k] || s.people.busy(k) || s.food.reaches[k] || s.take.reaches[k], Release);
     }
     // There are tens of thousands of them, most of them far away: a part each time.
     let began = Instant::now();
@@ -888,7 +924,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         let within = if vr::hand_marks() != 0 && vr::current_weapon() == 0 { f32::max(CLOSE, MARKED + LARGE) } else { CLOSE };
         let close = |t: &&Thing| pool.alive(**t) && read::<[f32; 4]>(t.at + 0x70).map(world).is_some_and(|p| points.iter().any(|&q| length(sub(p, q)) < within));
         let at_hand = |t: &Thing| read::<[f32; 4]>(t.at + 0x70).map(world).is_some_and(|p| points.iter().any(|&q| length(sub(p, q)) < CLOSE));
-        let near: Vec<Thing> = if things { s.around.iter().filter(close).copied().collect() } else { Vec::new() };
+        let near: Vec<Thing> = if things || vr::hand_take() != 0 { s.around.iter().filter(close).copied().collect() } else { Vec::new() };
         PICKUP.store(near.iter().any(|t| read::<u32>(t.at + 0x9c).is_some_and(|id| is_pickup(base, id)) && at_hand(t)), Release);
         look(base, s, &pool, near, poses, closed, frame.map(|f| world(f.view[3])), now);
     }
@@ -897,13 +933,27 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
 /// Finds what is in reach of the open hands among `things`.
 #[allow(clippy::too_many_arguments)]
 fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Option<Pose>; 2], closed: [bool; 2], eye: Option<V>, now: Instant) {
-    let seeks: [bool; 2] = std::array::from_fn(|k| poses[k].is_some() && !closed[k] && matches!(s.hand[k], Hand::Empty));
+    let seeks: [bool; 2] = std::array::from_fn(|k| vr::hand_grab() != 0 && poses[k].is_some() && !closed[k] && matches!(s.hand[k], Hand::Empty));
     let palms: Vec<V> = (0..2).filter(|&k| seeks[k]).filter_map(|k| poses[k].map(|p| p.palm(k))).collect();
     let took = std::mem::take(&mut s.took);
 
     // Each: how near its box is to a palm.
     let boxes: Vec<_> = things.iter().filter_map(|&t| Some((t, model(t)?, read::<Matrix>(t.at + 0x40)?))).collect();
     for k in 0..2 {
+        // Next to what: the title's prompts do not say what they are about.
+        let mut next: Vec<(f32, usize)> = Vec::new();
+        if let Some(pose) = poses[k].filter(|_| vr::hand_take() != 0) {
+            let palm = pose.palm(k);
+            next.extend(boxes.iter().filter_map(|(t, (_, lo, hi), rows)| {
+                let axes = basis(*rows)?;
+                let p = axes.map(|a| dot(a, sub(palm, world(rows[3]))));
+                let far = length(sub(p, nearest(*lo, *hi, p)));
+                let lies = far < take::LIES && read::<u32>(t.at + 0x9c).is_some_and(|id| is_pickup(base, id));
+                (sub(*hi, *lo).iter().all(|s| *s < take::LARGE) && (far < take::NEXT_TO || lies)).then_some((far, t.at))
+            }));
+            next.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        s.offers[k] = next.into_iter().take(6).find(|n| !hangs(base, n.1)).map(|n| n.0);
         let had = s.near[k];
         s.near[k] = poses[k].filter(|_| seeks[k]).and_then(|pose| {
             let palm = pose.palm(k);
@@ -920,6 +970,10 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
             // Hats, phones and what a passer-by carries hang on someone.
             reach.into_iter().map(|r| r.1).find(|t| loose(base, *t))
         });
+        // Goods on a shelf that the title sells are its own affair.
+        if s.take.reaches[k] && s.near[k].is_some_and(|t| frozen(base, t)) {
+            s.near[k] = None;
+        }
         if s.near[k].is_some() && s.near[k] != had {
             vr::pulse(k, 0.35, 50);
         }

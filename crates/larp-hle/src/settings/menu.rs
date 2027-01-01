@@ -250,6 +250,7 @@ enum VrRow {
     HeadLead,
     LateWarp,
     LateHands,
+    HandLead,
     ViewTilt,
     AfwNear,
     AfwNearVeh,
@@ -300,6 +301,7 @@ enum VrRow {
     ScopeZoom,
     ScopeDamping,
     WeaponDamping,
+    ReloadArrows,
     ShotgunPump,
     RifleBolt,
     WeaponSync,
@@ -410,6 +412,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::ScopeZoom,
     VrRow::ScopeDamping,
     VrRow::WeaponDamping,
+    VrRow::ReloadArrows,
     VrRow::ShotgunPump,
     VrRow::RifleBolt,
     VrRow::WeaponSync,
@@ -488,6 +491,7 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::HeadLead,
     VrRow::LateWarp,
     VrRow::LateHands,
+    VrRow::HandLead,
     VrRow::ExactFrames,
     VrRow::ViewTilt,
     VrRow::RtHistoryFix,
@@ -623,7 +627,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
                 VrRow::HybridFill => pd_afw && !hybrid,
                 VrRow::NativeDeferLists | VrRow::SharedMotion | VrRow::WaterDepth => native,
                 VrRow::CameraPrediction => pd_afw,
-                VrRow::HeadLead | VrRow::LateWarp | VrRow::LateHands | VrRow::ViewTilt => native,
+                VrRow::HeadLead | VrRow::LateWarp | VrRow::LateHands | VrRow::HandLead | VrRow::ViewTilt => native,
                 VrRow::ExactFrames => native && larp_gpu::vr::native_rate() > 1 && !larp_gpu::vr::native_dlss(),
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
                 VrRow::AsymAer => larp_gpu::vr::stereo_mode() == 8,
@@ -795,7 +799,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::AfwNearVeh => vec!["Off".into(), "On (1.35 m)".into()],
         VrRow::HybridReflect => vec!["Off".into(), "On".into(), "Debug (Magenta = Fixed, Cyan = Missed)".into()],
         VrRow::HybridDebug => vec!["Off".into(), "No reconstruction (flat)".into(), "Color paths".into()],
-        VrRow::CameraPrediction | VrRow::HybridFill | VrRow::LateWarp | VrRow::LateHands | VrRow::ViewTilt => vec!["Off".into(), "On".into()],
+        VrRow::CameraPrediction | VrRow::HybridFill | VrRow::LateWarp | VrRow::LateHands | VrRow::HandLead | VrRow::ViewTilt => vec!["Off".into(), "On".into()],
         VrRow::HeadLead => vec!["Off".into(), "Half".into(), "Full".into()],
         VrRow::WristPitch => (-18..=18).map(|i| match i {
             0 => "Auto (0 deg)".into(), _ => format!("{:+} deg", i*5)
@@ -900,12 +904,13 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::Recenter => vec!["Recenter Now".into()],
         VrRow::WeaponCalibration => vec!["Open >".into()],
         VrRow::WeaponSeat => vec!["Tilted Down (Earlier)".into(), "As the Game Holds It".into()],
-        VrRow::ManualReload => vec!["Off".into(), "From Your Belt".into(), "From Your Belt, Exact".into(), "Under the Weapon".into()],
+        VrRow::ManualReload => vec!["Off".into(), "On".into(), "On, Exact".into()],
         VrRow::WeaponFingers | VrRow::HandFingers | VrRow::PistolSpin | VrRow::BarrelShots => vec!["Off".into(), "On".into()],
         VrRow::AimDot => vec!["Off".into(), "Dot".into(), "Crosshair".into(), "Large Crosshair".into()],
         VrRow::RevolverReload => vec!["Round by Round".into(), "All Together".into()],
         VrRow::WeaponRecoil => vec!["Off".into(), "Light".into(), "Medium".into(), "Strong".into()],
         VrRow::RifleBolt => vec!["Automatic".into(), "To Reload".into(), "After Each Shot".into()],
+        VrRow::ReloadArrows => vec!["Off".into(), "On".into()],
         VrRow::ShotgunPump => vec!["Automatic".into(), "By Hand".into()],
         VrRow::ScopeZoom => vec!["As the Game Has It".into(), "3x and 6x".into(), "4x and 8x".into(), "6x and 12x".into(), "8x and 16x".into()],
         VrRow::ScopeUpright => vec!["Turns With the Rifle".into(), "Always Upright".into()],
@@ -1020,6 +1025,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::HeadLead => vr::head_lead() as usize,
         VrRow::LateWarp => vr::late_warp() as usize,
         VrRow::LateHands => vr::late_hands() as usize,
+        VrRow::HandLead => vr::hand_lead() as usize,
         // 3 and 4 are 1 and 2 with marks, from the file.
         VrRow::ExactFrames => match vr::exact_frames() { n @ 0..=2 => n as usize, n => n as usize - 2 },
         VrRow::ViewTilt => vr::view_tilt() as usize,
@@ -1110,6 +1116,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::BikeLean => vr::bike_lean() as usize,
         VrRow::PlaneLean => vr::plane_lean() as usize,
         VrRow::VehicleLean => vr::vehicle_lean() as usize,
+        VrRow::ReloadArrows => vr::reload_arrows() as usize,
         VrRow::ShotgunPump => vr::shotgun_pump() as usize,
         VrRow::RifleBolt => vr::bolt_by_hand() as usize,
         VrRow::RifleScope => vr::rifle_scope() as usize,
@@ -1361,6 +1368,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::HeadLead => vr::set_head_lead(idx as u32),
         VrRow::LateWarp => vr::set_late_warp(idx as u32),
         VrRow::LateHands => vr::set_late_hands(idx as u32),
+        VrRow::HandLead => vr::set_hand_lead(idx as u32),
         VrRow::ExactFrames => vr::set_exact_frames(idx as u32),
         VrRow::ViewTilt => vr::set_view_tilt(idx as u32),
         VrRow::AfwNear => vr::set_afw_near(idx as u32),
@@ -1536,6 +1544,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::BikeLean => vr::set_bike_lean(idx as u32),
         VrRow::PlaneLean => vr::set_plane_lean(idx as u32),
         VrRow::VehicleLean => vr::set_vehicle_lean(idx as u32),
+        VrRow::ReloadArrows => vr::set_reload_arrows(idx as u32),
         VrRow::ShotgunPump => vr::set_shotgun_pump(idx as u32),
         VrRow::RifleBolt => vr::set_bolt_by_hand(idx as u32),
         VrRow::RifleScope => vr::set_rifle_scope(idx as u32),
@@ -1630,6 +1639,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::CameraPrediction => ("Camera Motion Prediction", "Experimental. Guesses how the game's camera moves next, for Hybrid and PureDark AFW. Turn it off if you notice edges shimmer."),
         VrRow::HeadLead => ("Head Latency Compensation", "Experimental, Native Stereo only. Draws each picture for where your head will be when you see it, so that the edge of the view keeps up with fast turns. Try Half if the view overshoots when you stop."),
         VrRow::LateWarp => ("Late Head Warp", "Native Stereo with DLSS only. Moves each picture to where your head is just before you see it, so that leaning and walking around keep up with you. Fills the edge that a fast turn uncovers."),
+        VrRow::HandLead => ("Hand Prediction", "On foot the game draws your hands where they will be when you see the picture, not where they were. Off: they follow a little later, but never move too far."),
         VrRow::LateHands => ("Late Hands", "With Late Head Warp: your hands and weapons are shown where the controllers are just before you see the picture, and the crosshair goes with them. Costs a little frame rate while they move."),
         VrRow::ExactFrames => ("Pictures In Between", "With Native Output Hybrid. By the Game's Motion: everything stands where the game says it was between two drawn pictures, so that nothing smears or tears beside a roof or a mirror while you drive. It also leaves the card more time to draw. Ahead: each drawn picture is shown at once and carried on from there, which takes away delay, but what comes out from behind something near is guessed. Searched For: found by comparing two pictures, as before."),
         VrRow::ViewTilt => ("View Tilt", "Native Stereo only. Headsets show more ground than sky, but the game draws as much of both. This leaves out the sky that you cannot see, which saves some work and video memory at the same sharpness."),
@@ -1640,8 +1650,8 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HybridDebug => ("Kestrel debug view", "For finding halos in Kestrel Hybrid. No reconstruction: both eyes show the same flat picture; a halo that stays is not Kestrel's. Color paths: red/blue filled from the side, magenta/cyan from this eye's last picture, green far, yellow near."),
         VrRow::WeaponCalibration => ("Weapon Calibration", "Moves and turns a weapon in your right hand until it sits right. Hold the weapon, then open this. Every weapon keeps its own values."),
         VrRow::VirtualStock => ("Virtual Stock", "Steadies the aim while you hold a weapon with both hands. Higher is steadier; fast turns stay direct."),
-        VrRow::ManualReload if by_hand => ("Manual Reload", "From Your Belt: take a new magazine there with the left grip and bring it to the weapon. Under the Weapon: it waits there; close the left grip on it and lift. An empty weapon drops the old one by itself, else press B. Then draw the slide or bolt, or press B. Exact: nothing helps your hand."),
-        VrRow::ManualReload => ("Manual Reload", "The right stick's click drops the magazine or opens the cylinder. Take a new load with the left trigger, at your belt or under the weapon, and bring it to the weapon. With an empty chamber draw the slide, or click again; a click closes a cylinder. Exact: nothing helps your hand."),
+        VrRow::ManualReload if by_hand => ("Manual Reload", "Take a new magazine from your left pocket with the left grip and lift it to the weapon. An empty weapon drops the old one by itself, else press B. Then draw the slide or bolt, or press B. Exact: nothing helps your hand."),
+        VrRow::ManualReload => ("Manual Reload", "The right stick's click drops the magazine or opens the cylinder. Take a new load from your left pocket with the left trigger and lift it to the weapon. With an empty chamber draw the slide, or click again; a click closes a cylinder. Exact: nothing helps your hand."),
         VrRow::WeaponFingers => ("Weapon Hand Poses", "Fingers close around each weapon, its foregrip, magazine and slide."),
         VrRow::HandFingers => ("Fingers Follow Yours", "Your fingers in the game do what yours do on the controllers. Lift the index finger off the trigger to point, lift the thumb for a thumbs up, squeeze the grip to close the hand. With a gun, the index finger lies along it until you touch the trigger."),
         VrRow::PistolSpin => ("Spin Pistols", "Flick your wrist up or down with a pistol in your hand and it comes loose and spins on your finger. Keep it going with your wrist. Squeeze the grip or the trigger to catch it."),
@@ -1691,6 +1701,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::WeaponDamping => ("Weapon Damping", "Holds back the trembling of your hands in every gun you aim without a scope. When you turn it quickly it follows at once. More percent is calmer."),
         VrRow::RifleBolt if by_hand => ("Rifle Bolt", "Bolt-action rifles, with Manual Reload on. To Reload: empty, pull the bolt back with the left grip and the old magazine drops; pull it once more behind the new one. After Each Shot: before every next round as well. B works it too."),
         VrRow::RifleBolt => ("Rifle Bolt", "Bolt-action rifles, with Manual Reload on. To Reload: empty, pull the bolt back with the left trigger and the old magazine drops; pull it once more behind the new one. After Each Shot: before every next round as well. A click of the right stick works it too."),
+        VrRow::ReloadArrows => ("Reload Arrows", "With Manual Reload: a blue arrow shows what your left hand does next, at the weapon or toward your pocket. The practice has it on."),
         VrRow::ShotgunPump if by_hand => ("Shotgun Pump", "By hand: after each shot pull the fore-end back and push it ahead with the left hand, or press B."),
         VrRow::ShotgunPump => ("Shotgun Pump", "By hand: after each shot pull the fore-end back and push it ahead with the left hand, or click the right stick."),
         VrRow::WeaponSync => ("Weapon Sync", "Newest keeps the weapon still in your hand while you walk. If it shakes, try the other."),
@@ -1849,6 +1860,8 @@ pub(super) struct Menu {
     /// Per page: the option the cursor is on and the first one shown.
     cursor: [usize; PAGE_COUNT],
     top: [usize; PAGE_COUNT],
+    /// The first page lists the settings from A to Z and not by what they are about.
+    by_name: bool,
     /// While a value is being chosen: the one shown, its index in the
     /// option's picks (0 the default on settings pages).
     edit: Option<usize>,
@@ -2151,7 +2164,10 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
 }
 
 fn open(s: &mut State) {
-    if larp_gpu::vr::active() { s.menu.page = START_PAGE; }
+    if larp_gpu::vr::active() {
+        s.menu.page = START_PAGE;
+        (s.menu.cursor[START_PAGE], s.menu.top[START_PAGE], s.menu.by_name) = (0, 0, false);
+    }
     s.menu.open = true;
     s.menu.swallow = None;
     s.menu.pointer = pointer::Pointer::opened();
@@ -3849,7 +3865,7 @@ mod tests {
             (VrRow::LateTick,"late_tick",1),
             (VrRow::CameraPrediction,"camera_prediction",1),
             (VrRow::HeadLead,"head_lead",2),
-            (VrRow::LateWarp,"late_warp",1), (VrRow::LateHands,"late_hands",1),
+            (VrRow::LateWarp,"late_warp",1), (VrRow::LateHands,"late_hands",1), (VrRow::HandLead,"hand_lead",1),
             (VrRow::ViewTilt,"view_tilt",1),
             (VrRow::AfwNear,"afw_near",5),
             (VrRow::HybridFill,"hybrid_fill",1),

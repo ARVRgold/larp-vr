@@ -165,7 +165,13 @@ float4 mark(float4 c, float3 tint) {
     return marked != 0u ? float4(lerp(c.rgb, tint, 0.35), c.a) : c;
 }
 
-float4 PS(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+// Where what belongs at `uv` is: in the real picture or in the one before.
+struct Found {
+    float2 at;
+    bool old;
+    float3 tint;
+};
+Found find(float2 uv) {
     int3 tile = int3(uv * render / (float)TILE, 0);
     float4 front = near_tiles.Load(tile), back = far_tiles.Load(tile);
     float2 q, other;
@@ -179,18 +185,38 @@ float4 PS(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
             if (n > best) { best = n; q = other; }
         }
     }
-    if (best >= 0.0)
-        return mark(sharp(real, q), float3(0.0, 1.0, 0.0));
-    // It has left the picture since, or something has come over it: the picture before still has it.
-    float2 was = uv + back.xy * (1.0 - left);
-    float most = lerp(back.z, front.z, 0.5);
-    if (best > LOST) {
-        was = uv + (uv - q) / left * (1.0 - left);
-        most = -1.3 * best;
+    Found f;
+    f.at = q;
+    f.old = false;
+    f.tint = float3(0.0, 1.0, 0.0);
+    [branch] if (best < 0.0) {
+        // It has left the picture since, or something has come over it: the picture before still has it.
+        bool lost = best <= LOST;
+        float2 was = lost ? uv + back.xy * (1.0 - left) : uv + (uv - q) / left * (1.0 - left);
+        float most = lost ? lerp(back.z, front.z, 0.5) : -1.3 * best;
+        f.old = inside(was) && was_near(was) <= most;
+        f.at = was;
+        f.tint = float3(0.0, 0.0, 1.0);
+        // Neither has it.
+        [branch] if (!f.old) {
+            f.at = saturate(lost ? behind(uv - back.xy * left, most) : q);
+            f.tint = float3(1.0, 0.0, 0.0);
+        }
     }
-    if (inside(was) && was_near(was) <= most)
-        return mark(sharp(before, was), float3(0.0, 0.0, 1.0));
-    // Neither has it.
-    if (best <= LOST) q = behind(uv - back.xy * left, most);
-    return mark(sharp(real, saturate(q)), float3(1.0, 0.0, 0.0));
+    return f;
+}
+
+float4 PS(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    Found f = find(uv);
+    float4 c;
+    [branch] if (f.old) c = sharp(before, f.at);
+    else c = sharp(real, f.at);
+    return mark(c, f.tint);
+}
+
+// The depth of the same picture. Its texels show their own places in it, without a jitter.
+float PS_Depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    Found f = find(uv);
+    int3 p = int3(clamp(f.at * render - (f.old ? before_jitter : jitter), 0.5, render - 0.5), 0);
+    return f.old ? before_depth.Load(p) : depth.Load(p);
 }

@@ -50,16 +50,16 @@ impl Part {
 
 pub(super) struct Map {
     parts: Vec<Part>,
-    rest: Vec<(Q, V)>,
+    pub(super) rest: Vec<(Q, V)>,
     /// The title's rest pose looked the other way.
     turned: bool,
-    pelvis: usize,
-    spine: Vec<usize>,
-    neck: usize,
+    pub(super) pelvis: usize,
+    pub(super) spine: Vec<usize>,
+    pub(super) neck: usize,
     /// Clavicle, upper arm, forearm, hand; left and right.
-    arms: [[usize; 4]; 2],
+    pub(super) arms: [[usize; 4]; 2],
     /// Thigh, calf, foot.
-    legs: [[usize; 3]; 2],
+    pub(super) legs: [[usize; 3]; 2],
 }
 
 const SIDES: [&str; 2] = ["l", "r"];

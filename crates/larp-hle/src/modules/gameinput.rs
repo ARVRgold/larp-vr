@@ -38,6 +38,7 @@ mod haptics;
 mod grips;
 mod hands;
 mod holster;
+mod pause;
 mod idle;
 pub(crate) mod menumouse;
 pub mod mnk;
@@ -3190,6 +3191,8 @@ mod host {
             keys,
             busy: crate::arm_ik::gunplay::left_hand_busy(),
             pickup: place == Place::Foot && !phone && crate::arm_ik::grab::pickup_near(),
+            full: crate::arm_ik::food::full(1) && !armed,
+            eats: crate::arm_ik::food::eats(),
             triggers: [trig_dz(vr.left_trigger), trig_dz(vr.right_trigger)],
         };
         let Given { mut buttons, crouch, cover, draws, mut aims, stick_taken, right_taken, left_trigger: mut brake, right_trigger: gas } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
@@ -3274,7 +3277,8 @@ mod host {
         }
         let pointed = menumouse::vr_pointer(larp_gpu::vr::map_pointer_uv(), trig_dz(vr.right_trigger), right_y);
         buttons |= pointed.buttons;
-        let mut triggers = [brake, gas];
+        // They hold on to what is in the hand, and throw it.
+        let mut triggers = if place == Place::Foot && crate::arm_ik::food::holds_triggers() { [0.0; 2] } else { [brake, gas] };
         // On the weapon wheel it chooses, also for the laser, and the hand points instead of steering.
         let chooses = larp_gpu::vr::radial_wheel_open();
         if place == Place::Air && larp_gpu::vr::hand_flying() != 0 && crate::firstperson::on() && !chooses {
@@ -3321,14 +3325,21 @@ mod host {
                 (*grip, *squeeze) = (false, 0.0);
             }
         }
+        static PAUSE: std::sync::Mutex<super::pause::Pause> = std::sync::Mutex::new(super::pause::Pause::new());
+        let paused = (larp_gpu::vr::menu_screen_open() || crate::mouselook::map_active()) && !super::f10_open();
+        let back;
+        (vr.menu, back) = PAUSE.lock().unwrap_or_else(|e| e.into_inner()).step(vr.menu, paused, Instant::now());
         let mut pad = pad_of(vr)?;
+        if back {
+            pad.buttons |= B;
+        }
         let keys = gesture::keys();
         for (key, button) in [(gesture::HELLO, A), (gesture::TAUNT, X)] {
             if keys & key != 0 {
                 pad.buttons |= button;
             }
         }
-        if keys & gesture::TRIGGER != 0 {
+        if keys & gesture::TRIGGER != 0 || crate::arm_ik::scope::glasses() {
             pad.left_trigger = 1.0;
         }
         if crate::arm_ik::phone_out() {

@@ -2559,6 +2559,12 @@ impl OpenXrSession {
         }
     }
 
+    /// The hands as `poll_controllers` gives them (`VrControllerState::grips`), at another time.
+    pub(super) fn grips_at(&self, time: XrTime) -> [Option<XrPosef>; 2] {
+        let HandPoses { left_grip, left_aim, right_grip, right_aim } = self.locate_hands(time);
+        [(left_grip, left_aim), (right_grip, right_aim)].map(|(grip, aim)| hand_pose(grip.0, grip.1, grip.2, aim.0, aim.2))
+    }
+
     /// Raw grip and aim poses of both controllers at `display_time`, for the optional pose
     /// export (`pose_export.rs`). Call after [`Self::poll_controllers`] in the same frame, which
     /// has already synced the actions. Each entry is (pose, position valid, orientation valid).

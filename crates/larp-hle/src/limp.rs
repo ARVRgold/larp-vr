@@ -37,6 +37,15 @@ const ACROSS: f32 = 0.05;
 const LEARNS: f32 = 500.0;
 const LEARNS_OF: f32 = 0.5;
 const STRONG: f32 = 1300.0;
+/// The rest of them comes to rest where the hand is: how soon what it swings and spins is taken from
+/// it (1/s), at most this share at once, and how much of its weight. Every part counts for so much
+/// (kg), less than it weighs, and these places for more: hips, belly, chest and thighs.
+const CALMS: f32 = 9.0;
+const CALMS_MOST: f32 = 0.4;
+const EASED: f32 = 0.5;
+const LIGHT: f32 = 0.7;
+const HEAVY: [f32; 5] = [7.0, 6.0, 6.0, 5.0, 5.0];
+const PARTS: usize = 64;
 /// This far behind the palm (m) for this long, the hand has lost them.
 const FAR: f32 = 1.1;
 const LOST: Duration = Duration::from_millis(700);
@@ -91,6 +100,27 @@ fn parts(entity: usize) -> Option<(V, Vec<([V; 3], V)>)> {
     Some((at, parts.collect::<Option<Vec<_>>>()?))
 }
 
+/// Which parts are the heavy ones, by where the joints are ([`people::Body`]).
+fn heavy(joints: &[Option<V>], parts: &[([V; 3], V)]) -> [Option<usize>; HEAVY.len()] {
+    let between = |a: usize, b: usize, t: f32| Some(add(scale(joints[a]?, 1.0 - t), scale(joints[b]?, t)));
+    let places = [joints[0], between(0, 1, 0.4), between(0, 1, 0.8), between(9, 10, 0.4), between(12, 13, 0.4)];
+    let mut taken = Vec::new();
+    places.map(|place| {
+        let place = place?;
+        let far = |i: &usize| length(sub(parts[*i].1, place));
+        let nearest = (0..parts.len()).filter(|i| !taken.contains(i)).min_by(|a, b| far(a).total_cmp(&far(b))).filter(|i| far(i) < 0.3)?;
+        taken.push(nearest);
+        Some(nearest)
+    })
+}
+
+/// The push (N s) that takes its swing from a part of `kg` that moves this fast past the hand, and a
+/// part of its weight.
+fn calm(past: V, kg: f32, dt: f32) -> V {
+    let past = if length(past) > MOST { scale(past, MOST / length(past)) } else { past };
+    add(scale(past, -kg * (CALMS * dt).min(CALMS_MOST)), [0.0, 0.0, kg * 9.81 * EASED * dt])
+}
+
 /// One hand's hold of a body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Hold {
@@ -98,8 +128,14 @@ pub(super) struct Hold {
     /// The part, and where on it (along its axes) the hand has it.
     part: usize,
     on: V,
+    /// Where that was in the world when it began, and how many parts there are.
+    pub at: V,
+    count: usize,
     /// Where that was, and when.
     was: Option<(Instant, V)>,
+    /// Where every part was then, and which are heavy.
+    were: [V; PARTS],
+    heavy: [Option<usize>; HEAVY.len()],
     /// What the weight takes (N).
     load: V,
     near: Instant,
@@ -124,8 +160,8 @@ fn push(way: V, speed: V, hand: V, load: V, held: f32, dt: f32) -> (V, V) {
 }
 
 impl Hold {
-    /// Takes hold of the part nearest to `at`, a point on the body.
-    pub(super) fn new(base: usize, entity: usize, at: V, now: Instant) -> Option<Self> {
+    /// Takes hold of the part nearest to `at`, a point on the body with these joints.
+    pub(super) fn new(base: usize, entity: usize, at: V, joints: &[Option<V>], now: Instant) -> Option<Self> {
         if !ready(base) {
             return None;
         }
@@ -135,12 +171,19 @@ impl Hold {
         let (part, (axes, place)) = parts.iter().enumerate().min_by(|a, b| far(a.1.1).total_cmp(&far(b.1.1)))?;
         let off = sub(at, *place);
         let off = scale(off, (0.12 / length(off).max(0.001)).min(1.0));
-        vr::log_msg(&format!("vr: limp: part {part} of {}, {:.2} m from there", parts.len(), far(*place)));
-        Some(Self { since: now, part, on: axes.map(|a| dot(a, off)), was: None, load: [0.0; 3], near: now })
+        let heavy = heavy(joints, &parts);
+        vr::log_msg(&format!("vr: limp: part {part} of {}, {:.2} m from there, heavy {heavy:?}", parts.len(), far(*place)));
+        Some(Self { since: now, part, on: axes.map(|a| dot(a, off)), at: add(*place, off), count: parts.len(), was: None, were: [[0.0; 3]; PARTS], heavy, load: [0.0; 3], near: now })
     }
 
-    /// After the title's tick. Gives how far behind the palm it is, or why it is lost.
-    pub(super) fn step(&mut self, base: usize, entity: usize, palm: V, hand: V, now: Instant) -> Result<f32, &'static str> {
+    /// The part, if it is one of a person's.
+    pub(super) fn part(&self) -> Option<usize> {
+        (self.count == people::MOVES.len()).then_some(self.part)
+    }
+
+    /// After the title's tick. Gives how far behind the palm it is, or why it is lost. `calms`: not
+    /// what the other hand does already.
+    pub(super) fn step(&mut self, base: usize, entity: usize, palm: V, hand: V, calms: bool, now: Instant) -> Result<f32, &'static str> {
         // The title may have them get up from the ground or lie down in its own way for a moment.
         let Some(only_now) = go_limp(base, entity) else {
             self.was = None;
@@ -153,12 +196,17 @@ impl Hold {
         let (axes, place) = *parts.get(self.part).ok_or("other parts")?;
         let at = add(place, std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * self.on[k]).sum()));
         let way = sub(palm, at);
-        let Some((when, was)) = self.was.replace((now, at)) else { return Ok(length(way)) };
-        let dt = now.saturating_duration_since(when).as_secs_f32();
+        let before = self.was.replace((now, at));
+        let dt = before.map_or(1.0, |b| now.saturating_duration_since(b.0).as_secs_f32());
         if dt < 0.002 {
-            self.was = Some((when, was));
+            self.was = before;
             return Ok(length(way));
         }
+        let were = self.were;
+        for (at, part) in self.were.iter_mut().zip(&parts) {
+            *at = part.1;
+        }
+        let Some((_, was)) = before else { return Ok(length(way)) };
         let dt = dt.min(0.05);
         let (give, load) = push(way, scale(sub(at, was), 1.0 / dt), hand, self.load, now.saturating_duration_since(self.since).as_secs_f32(), dt);
         self.load = load;
@@ -169,10 +217,21 @@ impl Hold {
         if !far.is_finite() || now.saturating_duration_since(self.near) > LOST {
             return Err("too far away");
         }
-        let args = grab::Args::default().entity(grab::handle(base, entity)).slot(AT_ONCE).vector(give).vector(sub(at, own));
-        let args = args.slot(self.part as u64).yes(false).yes(false).yes(false).yes(false).yes(false);
-        // SAFETY: the command's own arguments, on the title's thread with a live person.
-        unsafe { grab::run(base, PUSH, args, 0) };
+        let whom = grab::handle(base, entity);
+        let push = |part: usize, give: V, at: V| {
+            let args = grab::Args::default().entity(whom).slot(AT_ONCE).vector(give).vector(sub(at, own));
+            let args = args.slot(part as u64).yes(false).yes(false).yes(false).yes(false).yes(false);
+            // SAFETY: the command's own arguments, on the title's thread with a live person.
+            unsafe { grab::run(base, PUSH, args, 0) };
+        };
+        push(self.part, give, at);
+        if calms {
+            for (i, (_, place)) in parts.iter().enumerate().filter(|(i, _)| *i != self.part) {
+                let kg = self.heavy.iter().position(|h| *h == Some(i)).map_or(LIGHT, |k| HEAVY[k]);
+                let past = sub(scale(sub(*place, were[i]), 1.0 / dt), hand);
+                push(i, calm(past, kg, dt), *place);
+            }
+        }
         Ok(far)
     }
 }
@@ -244,6 +303,24 @@ mod tests {
                 assert!(at.abs() < 0.11, "{dt} s, {load} N: at {at} after {i}");
             }
             assert!(at.abs() < 0.01, "{dt} s, {load} N: still at {at}");
+        }
+    }
+
+    /// What swings past the hand gets slower with every push and never turns round for it, and the
+    /// ease never lifts anything.
+    #[test]
+    fn the_rest_of_a_body_comes_to_rest() {
+        for dt in [1.0 / 60.0, 1.0 / 28.0, 1.0 / 18.0] {
+            for (kg, weighs) in [(LIGHT, 0.5), (LIGHT, 3.0), (7.0, 14.0)] {
+                let mut v = 3.0f32;
+                for _ in 0..(1.0 / dt) as usize {
+                    let next = v + calm([v, 0.0, 0.0], kg, dt)[0] / weighs;
+                    assert!(next >= 0.0 && next < v, "{dt} s, {kg} of {weighs} kg: {v} to {next}");
+                    v = next;
+                }
+                assert!(v < 1.0, "{dt} s, {kg} of {weighs} kg: still {v}");
+            }
+            assert!(calm([0.0; 3], LIGHT, dt)[2] / 0.5 < 9.81 * dt);
         }
     }
 

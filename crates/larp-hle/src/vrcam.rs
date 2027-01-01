@@ -868,6 +868,12 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         look_from_outside(f);
         // Through a rifle's scope the camera goes to its muzzle and looks along it, for both eyes.
         let scope = crate::arm_ik::scope::view().filter(|_| !is_third_person && !in_vehicle && !in_cutscene && shot == Shot::Eyes);
+        // The title's own view through binoculars stays as it is, in a round window as well.
+        let glasses = crate::arm_ik::scope::binoculars(aim_zoom && scope.is_none() && walks && !is_third_person && !in_vehicle && !in_cutscene && shot == Shot::Eyes);
+        let glasses = glasses.and_then(|lens| {
+            let axes = [norm3(f[0])?, norm3(f[1])?, norm3(f[2])?];
+            Some((through_scope(f, hd.roll, hd.head_q, crate::arm_ik::place(f[3]), axes).1, hd.aim.through(lens)))
+        });
         let scope = scope.map(|s| {
             let (moved, q) = through_scope(f, hd.roll, hd.head_q, s.at, s.axes);
             for i in 0..3 {
@@ -877,7 +883,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             unsafe { (frame as *mut u8).add(0x50).cast::<f32>().write_unaligned(s.fov) };
             aim_zoom = true;
             (q, hd.aim.through(s.lens))
-        });
+        }).or(glasses);
 
         // 3. True Geometric Stereo (AER / Synced Sequential) eye shift + bit-exact OpenXR pose
         //    tag stamped into `camFrame.near` bits `1..6` (64-slot ring) for ALL VR modes (Depth 3D,

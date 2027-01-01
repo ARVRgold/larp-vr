@@ -284,10 +284,8 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         key("Hold right grip + right stick", "Weapon wheel", pad::RIGHT_GRIP | pad::RIGHT_STICK, "Hold the right grip, point at a weapon or push the right stick to it, and let go. The left grip changes between weapons and items. B drops what you chose!"),
         key("Hold left trigger", "Aim", pad::LEFT_TRIGGER, "Hold it and point your right hand. With binoculars it looks through them."),
         key("Right trigger", "Shoot", pad::RIGHT_TRIGGER, "Shoots at where the weapon points."),
-        if vr::manual_reload() == 3 {
-            key("Left grip under the weapon", "Reload by hand", pad::LEFT_GRIP, "The new magazine waits there: close the grip on it and lift. It goes in by itself. If the weapon was empty, draw the slide back then. B drops a magazine that is not empty yet.")
-        } else if vr::manual_reload() != 0 {
-            key("Left grip at your belt", "Reload by hand", pad::LEFT_GRIP | pad::BELT, "Takes a new magazine. Bring it to the weapon from below: it goes in by itself. If the weapon was empty, draw the slide back then. B drops a magazine that is not empty yet.")
+        if vr::manual_reload() != 0 {
+            key("Left grip at your left pocket", "Reload by hand", pad::LEFT_GRIP | pad::BELT, "Takes a new magazine. Lift it to the weapon: it goes in by itself. If the weapon was empty, draw the slide back then. B drops a magazine that is not empty yet.")
         } else {
             key("X", "Reload", pad::X, "Reloads the weapon in your hand.")
         },
@@ -516,6 +514,7 @@ pub(super) fn view(s: &State, item: Item) -> (&'static str, String, String) {
         Item::Practice => ("", s.menu.lesson.practice.as_ref().map_or(String::new(), Practice::place), "The menu closes and a small board shows both controllers with the button to press. Do what it says, and it goes on by itself. Both grips + B leaves a step out.".into()),
         Item::Learn => ("", String::new(), "Opens the page with every button. Start there if you are new to this mod.".into()),
         Item::Tools => ("", String::new(), "Goes down to them: weapons and vehicles at once, ammunition that does not run out, no danger and no police.".into()),
+        Item::Find => ("", String::new(), "Goes down to the alphabet and to what the settings are about. Choose one and the settings for it follow.".into()),
         _ => ("", String::new(), String::new()),
     }
 }
@@ -712,15 +711,12 @@ fn weapon_steps() -> Vec<Step> {
                 step("Right stick click", DROPS, pad::RIGHT_CLICK, 0, |n| n.pad.right_stick_click)
             }),
             // Held first, and then let go.
-            if by_hand && vr::manual_reload() == 3 {
-                after((Now::takes, "Left hand under the gun, then hold its grip"),
-                    step("Left grip under the gun", "Takes a new magazine. Lift it and it goes in, then let go of the grip.", pad::LEFT_GRIP, 0, |n| !n.takes()))
-            } else if by_hand {
-                after((Now::takes, "Left hand down to your belt, then hold its grip"),
-                    step("Left grip at your belt", "Takes a new magazine. Bring it to the gun from below, then let go of the grip.", pad::LEFT_GRIP | pad::BELT, 0, |n| !n.takes()))
+            if by_hand {
+                after((Now::takes, "Left hand down to your pocket, then hold its grip"),
+                    step("Left grip at your left pocket", "Takes a new magazine. Lift it to the gun, then let go of the grip.", pad::LEFT_GRIP | pad::BELT, 0, |n| !n.takes()))
             } else {
-                after((Now::takes, "Left hand to your belt, then hold the left trigger"),
-                    step("Left trigger at your belt", "Takes a new magazine. Push it into the gun from below, then let go of the trigger.", pad::LEFT_TRIGGER | pad::BELT, 0, |n| !n.takes()))
+                after((Now::takes, "Left hand to your pocket, then hold the left trigger"),
+                    step("Left trigger at your left pocket", "Takes a new magazine. Push it into the gun from below, then let go of the trigger.", pad::LEFT_TRIGGER | pad::BELT, 0, |n| !n.takes()))
             },
             if by_hand {
                 after(ARMED, step("Left grip at the slide", "Only when the gun was empty: hold it on top of the gun, pull back and let go.", pad::LEFT_GRIP, 0, Now::takes))
@@ -1162,7 +1158,7 @@ mod tests {
         start::tests::draw_panel(&practice.panel(practice.blocked(&Now::default())), "practice-first");
         practice.done = Some(Instant::now());
         start::tests::draw_panel(&practice.panel(None), "practice-done");
-        for (on, name) in [("at your body", "practice-places"), ("at your belt", "practice-belt")] {
+        for (on, name) in [("at your body", "practice-places"), ("at your left pocket", "practice-belt")] {
             vr::set_holsters(2);
             let mut practice = Practice::new(Course::All);
             practice.at = practice.steps.iter().position(|s| s.on.ends_with(on)).unwrap();
@@ -1275,8 +1271,7 @@ mod tests {
             assert_eq!(reload, [match vr::manual_reload() {
                 0 => "X",
                 _ if !by_hand => "Right stick click",
-                3 => "Left grip under the weapon",
-                _ => "Left grip at your belt",
+                _ => "Left grip at your left pocket",
             }]);
             // No button of one layout in what is told about the other.
             let steps = steps(Course::All);
@@ -1302,7 +1297,7 @@ mod tests {
         }
         vr::set_manual_reload(1);
         let mut practice = Practice::new(Course::All);
-        practice.at = practice.steps.iter().position(|s| s.on.ends_with("at your belt")).unwrap();
+        practice.at = practice.steps.iter().position(|s| s.on.ends_with("at your left pocket")).unwrap();
         let t0 = Instant::now();
         let mut n = Now { play: true, foot: true, armed: true, ..Now::default() };
         assert!(practice.poll(&n, t0) && practice.done.is_none() && practice.blocked(&n).is_some());

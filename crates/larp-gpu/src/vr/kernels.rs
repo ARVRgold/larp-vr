@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use windows::core::{PCSTR, s};
 
+/// Whether `LARP_TEST_<NAME>_HLSL` names a changed source to try, without building anew.
+const TRIES: bool = cfg!(any(test, feature = "lab"));
+
 /// The kernels of one source file. [`Kernels::prewarm`] gets them ready on background threads at
 /// device start. After the first run they come from disk, keyed by the source and its entries, so
 /// whoever needs them only creates pipelines.
@@ -57,8 +60,7 @@ impl<const N: usize> Kernels<N> {
     /// Every kernel on a thread of its own. Its source knows which one it is for: `FOR_` and its name.
     fn compile(&self) -> Result<[Vec<u8>; N], String> {
         let mut out = [const { Vec::new() }; N];
-        // To try a changed one without building the tests anew.
-        let tried = std::env::var(format!("LARP_TEST_{}_HLSL", self.name.to_uppercase())).ok().filter(|_| cfg!(test));
+        let tried = std::env::var(format!("LARP_TEST_{}_HLSL", self.name.to_uppercase())).ok().filter(|_| TRIES);
         let tried = tried.map(|path| std::fs::read_to_string(path).unwrap());
         let source = tried.as_deref().unwrap_or(self.source);
         std::thread::scope(|scope| {
@@ -82,8 +84,8 @@ impl<const N: usize> Kernels<N> {
 
     fn path(&self) -> Option<PathBuf> {
         use std::hash::{Hash, Hasher};
-        // Tests leave the player's cache alone.
-        if cfg!(test) {
+        // These leave the player's cache alone.
+        if TRIES {
             return None;
         }
         let mut h = std::hash::DefaultHasher::new();

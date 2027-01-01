@@ -235,6 +235,25 @@ pub(crate) fn quest(
     movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
 }
 
+/// `movie` with a face in place of the button for eating and drinking: dark around it, white, and
+/// its eyes and the open mouth.
+#[cfg_attr(not(any(windows, test)), expect(dead_code, reason = "only the Windows hook draws it"))]
+pub(crate) fn face(movie: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let Icons { movie, icons } = read_icons(movie)?;
+    let (_, shapes) = icons.iter().find(|(number, _)| controls(*number) == Some(&[PadControl::RightShoulder][..])).ok_or(Refusal::NothingDrawn)?;
+    let [back, between @ .., front] = &shapes[..] else { return Err(Refusal::NothingDrawn) };
+    let cell = f64::from(CELL_TWIPS);
+    let at = |x: f64, y: f64, radius: f64| circle([CELL_MIDDLE[0] + x * cell, CELL_MIDDLE[1] + y * cell], radius * cell, true);
+    let head = rounded(&[at(0.0, 0.0, 0.38)]);
+    let around = rounded(&[at(0.0, 0.0, 0.43)]);
+    let features = rounded(&[at(-0.14, -0.09, 0.055), at(0.14, -0.09, 0.055), at(0.0, 0.15, 0.115)]);
+    let mut bodies = vec![if between.is_empty() { gfx::shape(*back, WHITE, &head) } else { gfx::shape(*back, BLACK, &around) }];
+    bodies.extend(between.iter().enumerate().map(|(n, &shape)| gfx::shape(shape, WHITE, if n == 0 { &head } else { &[] })));
+    bodies.push(gfx::shape(*front, BLACK, &features));
+    let bodies: Vec<ShapeBody> = bodies.into_iter().collect::<Option<_>>().ok_or(Refusal::Unreadable)?;
+    movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
+}
+
 #[cfg(test)]
 mod tests {
     use larp_core::pad::PadControl;

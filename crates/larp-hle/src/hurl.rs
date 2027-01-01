@@ -6,14 +6,14 @@
 use super::*;
 use std::collections::VecDeque;
 
-/// What the title has to throw: the fire bottle, the stick grenade, the frag grenade, and one that
-/// comes without a model.
-const THROWN: [u32; 4] = [0x517A_B3F0, 0x82AC_E2D4, 0xC24E_18BF, 0x7834_603F];
+/// What the title has to throw: the fire bottle, the stick grenade, the frag grenade, an empty bottle,
+/// and the basketball.
+const THROWN: [u32; 5] = [0x517A_B3F0, 0x82AC_E2D4, 0xC24E_18BF, 0x7834_603F, 0x665A_20B5];
 /// The trigger holds it from here on, and lets go of it here.
 const PULLED: f32 = 0.5;
 const LET_GO: f32 = 0.2;
 /// The hand has to be this fast to throw (m/s), the thing flies so much faster, at most this fast.
-const SWING: f32 = 1.3;
+pub(super) const SWING: f32 = 1.3;
 const GAIN: f32 = 2.2;
 const MOST: f32 = 26.0;
 const GRAVITY: V = [0.0, 0.0, -9.81];
@@ -137,19 +137,19 @@ impl Throw {
 }
 
 /// How fast the hand is right now.
-fn latest(path: &VecDeque<(Instant, V)>) -> f32 {
+pub(super) fn latest(path: &VecDeque<(Instant, V)>) -> f32 {
     let mut last = path.iter().rev();
     let (Some(b), Some(a)) = (last.next(), last.next()) else { return 0.0 };
     length(sub(b.1, a.1)) / b.0.saturating_duration_since(a.0).as_secs_f32().max(0.001)
 }
 
 /// Whether the hand gives it away now: it swung and slows down, or nothing more is to come.
-fn leaves(best: f32, latest: f32, waited: Duration) -> bool {
+pub(super) fn leaves(best: f32, latest: f32, waited: Duration) -> bool {
     waited >= LATE || best >= SWING && latest < 0.85 * best
 }
 
 /// How fast it leaves a hand that was this fast.
-fn flies(hand: V) -> V {
+pub(super) fn flies(hand: V) -> V {
     let s = length(hand).max(0.001);
     scale(hand, (s * GAIN).min(MOST) / s)
 }

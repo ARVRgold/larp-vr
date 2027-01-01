@@ -30,14 +30,18 @@ option!(TWO_HAND_GRAB, two_hand_grab, set_two_hand_grab, 1);
 // turns it alone, at 100 it points from the right hand to the left. Through a scope it is always 0.
 option!(LEFT_HAND_AIMS, left_hand_aims, set_left_hand_aims, 100, 50);
 // Weapon magazines, slides and finger poses by hand.
-// 1 a magazine near its well is drawn to it and goes home by itself, 2 only the hand moves it, 3 as 1
-// but the new one waits under the weapon and goes in when it is lifted.
-// The launcher only knows it on or off and writes that back at every start, so which of the three it
-// is has a key of its own.
+// 1 a magazine near its well is drawn to it and goes home by itself, 2 only the hand moves it. (3 was
+// one that waited under the weapon; players took it for a bug and it is 1 now.)
+// The launcher only knows it on or off and writes that back at every start, so which of them it is has
+// a key of its own.
 option!(RELOAD_ON, reload_on, set_reload_on, 1);
 option!(RELOAD_STYLE, reload_style, set_reload_style, 3, 1);
 pub fn manual_reload() -> u32 {
-    if reload_on() != 0 { reload_style().max(1) } else { 0 }
+    match (reload_on(), reload_style()) {
+        (0, _) => 0,
+        (_, 2) => 2,
+        _ => 1,
+    }
 }
 pub fn set_manual_reload(n: u32) {
     set_reload_on(n);
@@ -62,6 +66,8 @@ option!(PISTOL_SPIN, pistol_spin, set_pistol_spin, 1, 1);
 option!(REVOLVER_RELOAD, revolver_reload, set_revolver_reload, 1, 1);
 // Pump shotguns: 0 the title pumps, 1 the left hand does after each shot.
 option!(SHOTGUN_PUMP, shotgun_pump, set_shotgun_pump, 1);
+// Blue arrows to what the left hand does next in a reload. The practice has them on.
+option!(RELOAD_ARROWS, reload_arrows, set_reload_arrows, 1);
 // Bolt-action rifles, with Manual Reload: 0 the title works the bolt, 1 the left hand does to reload, 2 after each shot, too.
 option!(BOLT_BY_HAND, bolt_by_hand, set_bolt_by_hand, 2, 1);
 // The settings menu: 0 on a flat screen without the world, 1 hanging in the live world.
@@ -166,6 +172,8 @@ option!(HAND_CHUTE, hand_chute, set_hand_chute, 1, 1);
 // A wave greets people and a raised middle finger taunts them, in either button layout.
 option!(HAND_GESTURES, hand_gestures, set_hand_gestures, 1, 1);
 option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);
+// The grip of a hand next to a thing takes what the title has a prompt with Y for.
+option!(HAND_TAKE, hand_take, set_hand_take, 1, 1);
 // The right controller points at the settings menu's rows and its trigger chooses them.
 option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
 // How far the player is with the controls: 0 never told where to learn them, 1 told, 2 practised.
@@ -234,6 +242,12 @@ option!(MIRROR_FRAMES, mirror_frames, set_mirror_frames, 2, 1);
 // real ones, 2 ahead of the newest real one, which is then shown sooner. 3 and 4 are the same with
 // marks where each pixel is from: green the newest real picture, blue the one before, red neither.
 option!(EXACT_FRAMES, exact_frames, set_exact_frames, 4, 1);
+// Late Head Warp goes by the depth of such a picture itself (1), not by that of the pair after it.
+option!(EXACT_DEPTH, exact_depth, set_exact_depth, 1, 1);
+// Somebody limp in a hand is drawn at the palm, wherever the title's physics have them by then.
+option!(BODY_IN_HAND, body_in_hand, set_body_in_hand, 1, 1);
+// Hand Prediction (`pose_lead::hand`).
+option!(HAND_LEAD, hand_lead, set_hand_lead, 1, 1);
 static PLACES: std::sync::Mutex<super::mirror_frames::Places> = std::sync::Mutex::new([None; 3]);
 pub(super) fn mirror_places() -> super::mirror_frames::Places {
     *PLACES.lock().unwrap_or_else(|e| e.into_inner())
@@ -883,12 +897,14 @@ mod tests {
     /// The launcher writes 1 for whatever is on.
     #[test]
     fn the_launcher_does_not_change_how_one_reloads() {
-        set_manual_reload(3);
-        assert_eq!((reload_on(), reload_style()), (1, 3));
+        set_manual_reload(2);
+        assert_eq!((reload_on(), reload_style()), (1, 2));
         load_manual_reload(1);
-        assert_eq!(manual_reload(), 3);
+        assert_eq!(manual_reload(), 2);
         load_manual_reload(0);
-        assert_eq!((manual_reload(), reload_style()), (0, 3));
+        assert_eq!((manual_reload(), reload_style()), (0, 2));
+        load_manual_reload(3);
+        assert_eq!(manual_reload(), 1);
         load_manual_reload(2);
         assert_eq!(manual_reload(), 2);
         set_manual_reload(1);

@@ -43,6 +43,8 @@ diagnostics = []
 replay = []
 # NVIDIA's Aftermath (`aftermath.rs`): off in every build unless asked for.
 aftermath = []
+# Changed shaders from a file (`vr/kernels.rs`).
+lab = []
 
 [lints]
 workspace = true

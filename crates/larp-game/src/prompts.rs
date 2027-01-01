@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering};
 
 use larp_core::pad::{
     PadControl, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
@@ -310,6 +310,19 @@ const LITERAL_LOOK: usize = DRIVE_LOOK + DRIVE_SOURCES.len();
 /// ([`on_the_other_hand`]).
 const OTHER_LOOK: usize = LITERAL_LOOK + 1;
 const OTHER_PLATFORM: &[u8] = b"platform_hand";
+/// The picture of a face, for what is done by bringing it to the mouth ([`to_the_mouth`]).
+const FACE_LOOK: usize = OTHER_LOOK + 1;
+const FACE_PLATFORM: &[u8] = b"platform_face";
+/// The title's button for eating and drinking: RB.
+const FACE_SOURCE: u8 = 11;
+/// The pictures of the left and the right grip, for what lies next to that hand and is picked up by
+/// closing it ([`within_reach`]).
+const GRIP_LOOK: usize = FACE_LOOK + 1;
+const GRIP_PLATFORMS: [&[u8]; 2] = [b"platform_gripl", b"platform_gripr"];
+/// The title's buttons for taking things: Y, and A out of a list of them. And those whose pictures
+/// are the grips': LB and RB.
+const TAKE_SOURCES: [u8; 2] = [4, 6];
+const GRIP_SOURCES: [u8; 2] = [8, 11];
 
 /// The button at the same place in the other hand: LB and RB, A and X, B and Y.
 fn other_hand(number: u32) -> Option<u32> {
@@ -333,6 +346,53 @@ pub fn on_the_other_hand(sources: u16) {
     if OTHER_HAND.load(Ordering::Relaxed) != sources {
         OTHER_HAND.store(sources, Ordering::Relaxed);
     }
+}
+
+static TO_THE_MOUTH: AtomicBool = AtomicBool::new(false);
+
+/// Shows the button for eating and drinking as a face, for as long as a VR player has food in the
+/// hand and brings it to the mouth instead.
+pub fn to_the_mouth(on: bool) {
+    if TO_THE_MOUTH.load(Ordering::Relaxed) != on {
+        TO_THE_MOUTH.store(on, Ordering::Relaxed);
+    }
+}
+
+static WITHIN_REACH: AtomicU8 = AtomicU8::new(0);
+
+/// Shows a button for taking things, 4 (Y) or 6 (A), as the grip of the VR hand (0 left, 1 right)
+/// that has one of them within reach.
+pub fn within_reach(hand: Option<(usize, u8)>) {
+    let hand = hand.map_or(0, |(k, source)| 1 + k.min(1) as u8 + (source << 4));
+    if WITHIN_REACH.load(Ordering::Relaxed) != hand {
+        WITHIN_REACH.store(hand, Ordering::Relaxed);
+    }
+}
+
+/// The look for that one of the title's sources, if it is shown as a grip.
+fn grip_look(source: u8) -> Option<usize> {
+    let (hand, of) = (WITHIN_REACH.load(Ordering::Relaxed) & 15, WITHIN_REACH.load(Ordering::Relaxed) >> 4);
+    (hand != 0 && of == source && TAKE_SOURCES.contains(&source)).then(|| GRIP_LOOK - 1 + usize::from(hand))
+}
+
+/// When an icon of each source was last asked for, which those on the screen do with every frame.
+static ASKED_FOR: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+
+fn now_ms() -> u64 {
+    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_millis() as u64 + 1
+}
+
+fn note_shown(source: u8) {
+    if let Some(at) = ASKED_FOR.get(usize::from(source)) {
+        at.store(now_ms(), Ordering::Relaxed);
+    }
+}
+
+/// Whether the title shows a prompt with the button of that source (4 Y, 5 B, 6 A, 7 X).
+pub fn shown(source: u8) -> bool {
+    let at = ASKED_FOR.get(usize::from(source)).map_or(0, |at| at.load(Ordering::Relaxed));
+    at != 0 && now_ms().saturating_sub(at) < 200
 }
 const _: () = assert!(FOOT_SOURCES[FOOT_SOURCES.len() - 1] == DRIVE_SOURCES[0] && LITERAL_LOOK - 2 <= 15);
 
@@ -803,12 +863,14 @@ pub(crate) const LIVE_PLATFORM: &[u8] = b"platform_live";
 /// with the marker of the look picked now ([`LOOK_MARKERS`]).
 pub(crate) const LOOK_PROBE: &[u8] = b"larp_look.Current";
 
-/// Three standard looks, the current on-foot and driving key caps, and the other hand's button.
-pub(crate) const LOOK_MARKERS: [&[u8]; OTHER_LOOK + 1] = [
+/// Three standard looks, the current on-foot and driving key caps, the other hand's button, the
+/// face, and the grips.
+pub(crate) const LOOK_MARKERS: [&[u8]; GRIP_LOOK + 2] = [
     b"larp_look.L0", b"larp_look.L1", b"larp_look.L2", b"larp_look.L3", b"larp_look.L4",
     b"larp_look.L5", b"larp_look.L6", b"larp_look.L7", b"larp_look.L8", b"larp_look.L9",
     b"larp_look.L10", b"larp_look.L11", b"larp_look.L12", b"larp_look.L13",
     b"larp_look.L14", b"larp_look.L15", b"larp_look.L16", b"larp_look.L17", b"larp_look.L18",
+    b"larp_look.L19", b"larp_look.L20", b"larp_look.L21",
 ];
 
 const CAP_PROBE: &[u8] = b"larp_look.Cap";
@@ -1001,7 +1063,7 @@ fn live_base(
     Some(())
 }
 
-fn add_gameplay_caps(classes: &mut Vec<Vec<u8>>, number: u32, key_icons: u64, driving_icons: u64, other_icons: u64) {
+fn add_gameplay_caps(classes: &mut Vec<Vec<u8>>, number: u32, key_icons: u64, driving_icons: u64, other_icons: u64, face_icons: u64, grips: bool) {
     let keyboard = alternate_platform(Some(Style::KeyCaps));
     for source in FOOT_SOURCES {
         let icon = PAD_ICONS[usize::from(source)];
@@ -1029,6 +1091,8 @@ fn add_gameplay_caps(classes: &mut Vec<Vec<u8>>, number: u32, key_icons: u64, dr
     } else {
         icon_class(alternate_platform(None), number)
     });
+    classes.push(icon_class(if face_icons & (1 << number) != 0 { FACE_PLATFORM } else { alternate_platform(None) }, number));
+    classes.extend(GRIP_PLATFORMS.map(|grip| icon_class(if grips { grip } else { alternate_platform(None) }, number)));
 }
 
 /// `base` (an icon movie, as the title's or redrawn) with a copy of each
@@ -1045,6 +1109,7 @@ pub(crate) fn with_alternates(
     base: &[u8],
     looks: &[(Option<Style>, &[u8])],
     driving: Option<&[u8]>,
+    face: Option<&[u8]>,
 ) -> Result<(Vec<u8>, Vec<Exported>), Refusal> {
     let movie = Movie::parse(base).ok_or(Refusal::NotIconMovie)?;
     let read: Vec<(Option<Style>, Icons)> = looks
@@ -1053,7 +1118,7 @@ pub(crate) fn with_alternates(
         .collect::<Result<_, Refusal>>()?;
     let mut copies = Vec::new();
     let mut exported = Vec::with_capacity(read.len());
-    let mut other_icons = 0u64;
+    let (mut other_icons, mut grip_icons) = (0u64, 0u64);
     for (style, icons) in &read {
         let mut sprites: HashMap<u32, u16> = HashMap::new();
         for (sprite, name) in icons.movie.classes().ok_or(Refusal::Unreadable)? {
@@ -1078,6 +1143,19 @@ pub(crate) fn with_alternates(
             {
                 copies.push(gfx::SpriteCopy { from: &icons.movie, sprite, class: icon_class(OTHER_PLATFORM, number) });
                 other_icons |= 1 << number;
+            }
+        }
+        if style.is_none()
+            && let [Some(&left), Some(&right)] = GRIP_SOURCES.map(|source| {
+                let number = PAD_ICONS[usize::from(source)];
+                sprites.get(&number).filter(|_| numbers & (1 << number) != 0)
+            })
+        {
+            for take in TAKE_SOURCES.map(|source| PAD_ICONS[usize::from(source)]).into_iter().filter(|take| numbers & (1 << take) != 0) {
+                for (sprite, platform) in [left, right].into_iter().zip(GRIP_PLATFORMS) {
+                    copies.push(gfx::SpriteCopy { from: &icons.movie, sprite, class: icon_class(platform, take) });
+                }
+                grip_icons |= 1 << take;
             }
         }
         exported.push(Exported { style: *style, numbers });
@@ -1115,6 +1193,17 @@ pub(crate) fn with_alternates(
             driving_icons |= 1 << number;
         }
     }
+    let face = face.and_then(|bytes| read_icons(bytes).ok());
+    let mut face_icons = 0u64;
+    if let Some(icons) = &face {
+        let number = PAD_ICONS[usize::from(FACE_SOURCE)];
+        let classes = icons.movie.classes().ok_or(Refusal::Unreadable)?;
+        let sprite = classes.iter().find(|(_, name)| name.strip_prefix(ICON_CLASS).and_then(|_| icon_number(name)) == Some(number));
+        if let Some(&(sprite, _)) = sprite.filter(|_| icons.icons.iter().any(|icon| icon.0 == number)) {
+            copies.push(gfx::SpriteCopy { from: &icons.movie, sprite, class: icon_class(FACE_PLATFORM, number) });
+            face_icons |= 1 << number;
+        }
+    }
     let mut abc = Abc::new();
     for copy in &copies {
         abc.sprite_asset(&copy.class).ok_or(Refusal::Unreadable)?;
@@ -1139,7 +1228,7 @@ pub(crate) fn with_alternates(
             };
             let mut classes = LOOKS.map(class).to_vec();
             if key_icons & (1 << number) != 0 && PAD_ICONS.contains(&number) {
-                add_gameplay_caps(&mut classes, number, key_icons, driving_icons, other_icons);
+                add_gameplay_caps(&mut classes, number, key_icons, driving_icons, other_icons, face_icons, grip_icons & (1 << number) != 0);
             }
             (number, classes)
         })
@@ -1375,7 +1464,7 @@ mod tests {
             let labels = [30, 32, 31, 33].map(|number| {
                 let source = cap_number(&cap_probe(number).unwrap()).unwrap();
                 let mut names = super::LOOKS.map(|style| icon_class(alternate_platform(style), number)).to_vec();
-                add_gameplay_caps(&mut names, number, u64::MAX, 0, 0);
+                add_gameplay_caps(&mut names, number, u64::MAX, 0, 0, 0, false);
                 let class = &names[layout.marker(source)];
                 assert!(class.starts_with(alternate_platform(Some(super::Style::KeyCaps))));
                 let icon = icon_number(class).unwrap();
@@ -1870,7 +1959,7 @@ mod tests {
         ];
         let draw = |glyph: &dyn Fn(char) -> Option<Glyph>| {
             let driving = draw_key_caps(&own, glyph, &|c| labels_for(Some(&bindings), c)).unwrap();
-            super::with_alternates(&keys, &looks, Some(&driving)).unwrap().0
+            super::with_alternates(&keys, &looks, Some(&driving), Some(&super::quest::face(&own).unwrap())).unwrap().0
         };
         let combined = draw(&square);
         let movie = Movie::parse(&combined).unwrap();
@@ -1883,7 +1972,7 @@ mod tests {
             let mut names = super::LOOKS
                 .map(|style| super::icon_class(super::alternate_platform(style), number))
                 .to_vec();
-            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, 0);
+            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, 0, 0, false);
             let name = &names[layout.marker(source)];
             let &(id, _) = classes.iter().find(|(_, class)| *class == name.as_slice()).unwrap();
             let sprite = sprites.iter().find(|s| s.id == id).unwrap();
@@ -1927,12 +2016,40 @@ mod tests {
         for (number, other) in [(30, 32), (32, 30), (31, 33), (33, 31), (34, 36), (36, 34)] {
             assert_eq!(super::other_hand(number), Some(other));
             let mut names = Vec::new();
-            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, u64::MAX);
+            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, u64::MAX, 0, false);
             let class = super::icon_class(super::OTHER_PLATFORM, number);
             assert_eq!(names[super::OTHER_LOOK - super::FOOT_LOOK], class);
             assert_eq!(shown(&class), shown(&super::icon_class(super::alternate_platform(None), other)));
         }
         assert_eq!(super::other_hand(35), None);
+        // Only eating and drinking has the face.
+        let eats = super::PAD_ICONS[usize::from(super::FACE_SOURCE)];
+        assert_eq!(super::controls(eats), Some(&[PadControl::RightShoulder][..]));
+        let face = shown(&super::icon_class(super::FACE_PLATFORM, eats));
+        assert_ne!(face, shown(&super::icon_class(super::alternate_platform(None), eats)));
+        assert_eq!(classes.iter().filter(|(_, name)| name.starts_with(super::FACE_PLATFORM)).count(), 1);
+        for (number, with) in [(eats, true), (30, false)] {
+            let mut names = Vec::new();
+            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, u64::MAX, 1 << eats, false);
+            assert_eq!(names[super::FACE_LOOK - super::FOOT_LOOK].starts_with(super::FACE_PLATFORM), with);
+        }
+        // Taking things has the two grips.
+        for take in super::TAKE_SOURCES.map(|source| super::PAD_ICONS[usize::from(source)]) {
+            for (k, platform) in super::GRIP_PLATFORMS.into_iter().enumerate() {
+                let grip = super::PAD_ICONS[usize::from(super::GRIP_SOURCES[k])];
+                assert_eq!(super::controls(grip), Some(&[[PadControl::LeftShoulder, PadControl::RightShoulder][k]][..]));
+                assert_eq!(shown(&super::icon_class(platform, take)), shown(&super::icon_class(super::alternate_platform(None), grip)));
+                assert_eq!(classes.iter().filter(|(_, name)| name.starts_with(platform)).count(), 2);
+                let mut names = Vec::new();
+                super::add_gameplay_caps(&mut names, take, u64::MAX, driving_icons, u64::MAX, 0, true);
+                assert!(names[super::GRIP_LOOK + k - super::FOOT_LOOK].starts_with(platform) && names.len() + super::FOOT_LOOK == super::LOOK_MARKERS.len());
+            }
+        }
+        // And only the button that is meant becomes one.
+        super::within_reach(Some((1, 6)));
+        assert_eq!([4, 6, 8].map(super::grip_look), [None, Some(super::GRIP_LOOK + 1), None]);
+        super::within_reach(None);
+        assert_eq!(super::grip_look(6), None);
         let missing = draw(&|ch| if ch == '\u{21B5}' { None } else { square(ch) });
         let missing = Movie::parse(&missing).unwrap();
         assert!(!missing.classes().unwrap().iter().any(|(_, name)| *name == literal.as_slice()));
@@ -1949,7 +2066,7 @@ mod tests {
         let keys = Style::KeyCaps.redraw(&own, &square).unwrap();
         let looks: [(Option<Style>, &[u8]); 2] = [(None, &own), (Some(Style::KeyCaps), &keys)];
 
-        let (combined, exported) = with_alternates(&keys, &looks, Some(&keys)).unwrap();
+        let (combined, exported) = with_alternates(&keys, &looks, Some(&keys), None).unwrap();
 
         let movie = Movie::parse(&combined).expect("a whole movie, its length in its header");
         let classes = movie.classes().unwrap();

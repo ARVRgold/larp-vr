@@ -1,5 +1,5 @@
 //! The right controller on the menu in the headset: the row it points at is chosen, the trigger
-//! presses it, the right stick scrolls.
+//! presses it, the right stick scrolls. So does the trigger held while the pointer moves up or down.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -36,8 +36,22 @@ pub(super) struct Pointer {
     down: bool,
     /// The trigger drags the slider.
     drag: bool,
+    /// It was pulled on the list and is still held.
+    pull: Option<Pull>,
     /// What the trigger or stick holds, and when it does it again.
     again: Option<(u32, Instant)>,
+}
+
+/// A pull of the trigger on the list: a press once it is let go of, unless the list was dragged.
+#[derive(Clone, Copy)]
+struct Pull {
+    /// The row the pointer has the list at.
+    row: usize,
+    /// On something to press.
+    press: bool,
+    dragged: bool,
+    /// Rows it moved that the list has not yet: a large button goes by as a whole.
+    rest: isize,
 }
 
 impl Pointer {
@@ -83,7 +97,7 @@ pub(super) fn there() -> bool {
 pub(super) fn hints(keys: &'static str, edit: bool) -> &'static str {
     match (there(), edit) {
         (false, _) => keys,
-        (true, false) => "Point and pull the trigger   Right stick scrolls   B or X at the top closes",
+        (true, false) => "Point and pull the trigger   Hold it and move to scroll   B or X at the top closes",
         (true, true) => "Pull on < or > to change it. It counts at once.   B: done",
     }
 }
@@ -140,6 +154,24 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
                 !down
             }
         };
+    }
+
+    if let Some(mut pull) = s.menu.pointer.pull {
+        if !down {
+            s.menu.pointer.pull = None;
+            return !pull.dragged && press(s, pull.press);
+        }
+        // The pointer trembles while a finger pulls: one row is no dragging yet.
+        let row = hit.filter(|hit| hit.part == 1).map_or(pull.row, |hit| hit.row);
+        let by = pull.row as isize - row as isize;
+        if by == 0 || (!pull.dragged && by.abs() < 2) {
+            return false;
+        }
+        (pull.row, pull.dragged) = (row, true);
+        let moved = dragged(s, pull.rest + by);
+        pull.rest = moved.1;
+        s.menu.pointer.pull = Some(pull);
+        return moved.0;
     }
 
     let close = hit.is_some_and(|hit| hit.part == 0 && hit.row == 0 && hit.column >= f32::from(CLOSE_AT));
@@ -224,7 +256,7 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
     if front {
         let moved = start::pointed(s, hit, pulled);
         let other = ended != Some(s.menu.cursor[page]);
-        return press(s, moved.1 && other, pulled) || moved.0 || lit;
+        return pull(s, hit, moved.1 && other, pulled) || moved.0 || lit;
     }
     let count = rows(s);
     let row = (hit.part == 1 && hit.row < VISIBLE).then(|| s.menu.top[page] + hit.row).filter(|&row| row < count);
@@ -238,12 +270,40 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
         return true;
     }
     let other = ended != Some(s.menu.cursor[page]);
-    press(s, row.is_some() && other, pulled) || moved || lit
+    pull(s, hit, row.is_some() && other, pulled) || moved || lit
+}
+
+/// The trigger was pulled: on the list it is a press when it is let go of.
+fn pull(s: &mut State, hit: MenuHit, on: bool, pulled: bool) -> bool {
+    if pulled && hit.part == 1 {
+        s.menu.pointer.pull = Some(Pull { row: hit.row, press: on, dragged: false, rest: 0 });
+    }
+    false
+}
+
+/// The list goes along with the pointer, by so many rows down (negative: up). Whether it moved, and
+/// what is left over.
+fn dragged(s: &mut State, mut by: isize) -> (bool, isize) {
+    let page = s.menu.page;
+    let was = s.menu.top[page];
+    if matches!(page, START_PAGE | LEARN_PAGE) {
+        let down = by > 0;
+        while let Some(rows) = start::next_rows(s, down).filter(|&rows| by.unsigned_abs() >= rows) {
+            by -= rows as isize * by.signum();
+            start::scroll(s, down);
+        }
+        return (s.menu.top[page] != was, by);
+    }
+    let last = rows(s).saturating_sub(VISIBLE);
+    s.menu.top[page] = (was as isize + by).clamp(0, last as isize) as usize;
+    let top = s.menu.top[page];
+    s.menu.cursor[page] = s.menu.cursor[page].clamp(top, top + VISIBLE - 1);
+    (top != was, 0)
 }
 
 /// The trigger on the row the cursor is on.
-fn press(s: &mut State, on: bool, pulled: bool) -> bool {
-    if !on || !pulled {
+fn press(s: &mut State, on: bool) -> bool {
+    if !on {
         return false;
     }
     let switch = switches(s);
@@ -290,6 +350,13 @@ mod tests {
         }
         let count = rows(&s);
         assert_eq!((s.menu.top[VR_PAGE], s.menu.cursor[VR_PAGE]), (count - VISIBLE, count - 1));
+        // Held, it takes the list along; let go of then, it presses nothing.
+        (s.menu.top[VR_PAGE], s.menu.cursor[VR_PAGE]) = (0, 5);
+        at(&mut s, 430, on(1, 5, 5.0), 0.0, still);
+        assert!(!at(&mut s, 431, on(1, 5, 5.0), 1.0, still) && !at(&mut s, 432, on(1, 4, 5.0), 1.0, still) && s.menu.top[VR_PAGE] == 0);
+        assert!(at(&mut s, 433, on(1, 2, 5.0), 1.0, still) && s.menu.top[VR_PAGE] == 3);
+        assert!(at(&mut s, 434, on(1, 3, 5.0), 1.0, still) && s.menu.top[VR_PAGE] == 2);
+        assert!(!at(&mut s, 435, on(1, 3, 5.0), 0.0, still) && s.menu.edit.is_none());
         // Another tab, in the row below the title, and nothing below the list.
         let tab = tab_columns(VR_ADV_PAGE);
         assert!(!at(&mut s, 490, on(0, 0, tab.start + 1.0), 1.0, still) && !at(&mut s, 495, None, 0.0, still));
@@ -323,9 +390,17 @@ mod tests {
         assert!(switches(&s));
         let was = row_of(&mut s, |r| matches!(r, VrRow::PhoneSize));
         assert!(!switches(&s));
-        assert!(step(&mut s, on(1, 0, 5.0), 1.0, [0.0; 2], t0) && s.menu.edit == Some(was));
+        let click = |s: &mut State, hit: Option<MenuHit>| {
+            let pulled = step(s, hit, 1.0, [0.0; 2], t0);
+            step(s, hit, 0.0, [0.0; 2], t0) || pulled
+        };
+        assert!(click(&mut s, on(1, 0, 5.0)) && s.menu.edit == Some(was));
         let arrow = |next| Some(MenuHit { next: Some(next), ..on(1, 0, 40.0).unwrap() });
         // Slid there with the trigger still down: nothing.
+        step(&mut s, on(1, 3, 5.0), 1.0, [0.0; 2], t0);
+        s.menu.pointer.pull = None;
+        assert_eq!(row_of(&mut s, |r| matches!(r, VrRow::PhoneSize)), was);
+        s.menu.edit = Some(was);
         assert!(!step(&mut s, arrow(true), 1.0, [0.0; 2], t0) && s.menu.edit == Some(was));
         step(&mut s, arrow(true), 0.0, [0.0; 2], t0);
         assert!(step(&mut s, arrow(true), 1.0, [0.0; 2], t0) && s.menu.edit == Some(was + 1));
@@ -337,16 +412,13 @@ mod tests {
         assert_eq!(larp_gpu::vr::phone_larger() as usize, was + 1);
         // On its name the trigger ends the choosing, on another line it goes on there.
         step(&mut s, None, 0.0, [0.0; 2], t0);
-        assert!(step(&mut s, on(1, 0, 5.0), 1.0, [0.0; 2], t0) && s.menu.edit.is_none());
-        step(&mut s, on(1, 0, 5.0), 0.0, [0.0; 2], t0);
-        assert!(step(&mut s, on(1, 0, 5.0), 1.0, [0.0; 2], t0) && s.menu.edit == Some(was + 1));
-        step(&mut s, on(1, 0, 5.0), 0.0, [0.0; 2], t0);
+        assert!(click(&mut s, on(1, 0, 5.0)) && s.menu.edit.is_none());
+        assert!(click(&mut s, on(1, 0, 5.0)) && s.menu.edit == Some(was + 1));
         let (page, first) = (VR_PAGE, s.menu.cursor[VR_PAGE]);
         s.menu.top[page] = first - 1;
         let held = larp_gpu::vr::phone_controls() as usize;
-        assert!(step(&mut s, on(1, 0, 5.0), 1.0, [0.0; 2], t0));
+        assert!(click(&mut s, on(1, 0, 5.0)));
         assert_eq!((s.menu.cursor[page], s.menu.edit), (first - 1, Some(held)));
-        step(&mut s, on(1, 1, 5.0), 0.0, [0.0; 2], t0);
         // The line that says what it was takes it back there.
         act_on(&mut s, BACK);
         assert!(s.menu.edit.is_none());

@@ -1,15 +1,100 @@
 //! For Late Hands (`larp-gpu` `vr/late_hands.rs`): which controller poses the hands of this camera
 //! were worked out from, and which boxes they, what they hold and the forearms fill. Only of hands
 //! that go with their controller, or are on the weapon in the other hand: one on a wheel, a door or
-//! a person stays where the title draws it.
+//! a person stays where the title draws it. And, once the skeleton is posed, along which lines the
+//! hands and the rest of the body lie.
 
 use super::*;
-use vr::{Crate, Goes, LateHand};
+use std::collections::HashMap;
+use vr::{Crate, Goes, LateHand, Limb, Skin};
 
 /// Further than this from the controller (m, radians) a hand was put somewhere.
 const PUT: (f32, f32) = (0.05, 0.35);
 /// The boxes reach this far past what they hold (m).
-const ROUND: f32 = 0.025;
+const ROUND: f32 = vr::BOTTLE_ROOM;
+
+/// Two bones, or a place on the second (in its own axes), and how thick it is around them (m).
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    from: usize,
+    to: usize,
+    off: V,
+    thick: [f32; 2],
+}
+/// The skeleton's.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Limbs {
+    hands: [Vec<Line>; 2],
+    body: Vec<Line>,
+}
+impl Limbs {
+    pub(super) fn of(map: &body::Map, fingers: &[Option<gunplay::FingerRig>; 2]) -> Self {
+        let line = |from: usize, to: usize, a: f32, b: f32| Line { from, to, off: [0.0; 3], thick: [a, b] };
+        // On past a bone, in the axes of the rest pose.
+        let past = |from: usize, way: V, a: f32, b: f32| Line { from, to: from, off: qrot(conj(map.rest[from].0), way), thick: [a, b] };
+        let hands = [0, 1].map(|side| {
+            let [_, _, elbow, hand] = map.arms[side];
+            let mut out = vec![line(elbow, hand, 0.058, 0.040)];
+            for (f, chain) in fingers[side].iter().flat_map(|r| r.chains.iter().enumerate()) {
+                let (Some(&first), Some(&last)) = (chain.first(), chain.last()) else { continue };
+                let wide = if f == 0 { 0.0025 } else { 0.0 };
+                out.push(line(hand, first, 0.020, 0.018));
+                // The first of four lies in the palm.
+                let palm = chain.len().saturating_sub(3);
+                for (j, pair) in chain.windows(2).enumerate() {
+                    let (a, b) = if j < palm { (0.018, 0.012) } else { (0.0115, 0.0095) };
+                    out.push(line(pair[0], pair[1], a + wide, b + wide));
+                }
+                if let [.., before, _] = chain[..]
+                    && let Some(way) = unit(sub(map.rest[last].1, map.rest[before].1))
+                {
+                    out.push(past(last, scale(way, 0.020), 0.0095 + wide, 0.0075 + wide));
+                }
+            }
+            out
+        });
+        let mut body = Vec::new();
+        let spine: Vec<usize> = std::iter::once(map.pelvis).chain(map.spine.iter().copied()).chain([map.neck]).collect();
+        for pair in spine.windows(2) {
+            body.push(line(pair[0], pair[1], 0.125, if pair[1] == map.neck { 0.07 } else { 0.125 }));
+        }
+        body.push(line(map.legs[0][0], map.legs[1][0], 0.11, 0.11));
+        for side in 0..2 {
+            let [clavicle, shoulder, elbow, _] = map.arms[side];
+            let [thigh, knee, foot] = map.legs[side];
+            body.extend([
+                line(clavicle, shoulder, 0.07, 0.07), line(shoulder, elbow, 0.062, 0.052),
+                line(thigh, knee, 0.095, 0.068), line(knee, foot, 0.062, 0.042), past(foot, [0.0, 0.17, -0.05], 0.045, 0.04),
+            ]);
+        }
+        Self { hands, body }
+    }
+}
+
+/// Called when the player's skin was posed for a camera: `changes` over `poses`, each bone at its `index`.
+pub(super) fn skinned(frame: &Frame, changes: &[(usize, Bone)], index: impl Fn(usize) -> Option<i16>, poses: &[Bone]) {
+    if vr::late_hands() == 0 || frame.late == 0 {
+        return;
+    }
+    let cache = RIG.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(limbs) = cache.as_ref().map(|c| &c.limbs).filter(|l| !l.body.is_empty()) else { return };
+    let moved: HashMap<usize, &Bone> = changes.iter().map(|(i, b)| (*i, b)).collect();
+    let bone = |i: usize| {
+        let idx = usize::try_from(index(i)?).ok()?;
+        let b = *moved.get(&idx).copied().or_else(|| poses.get(idx))?;
+        valid(b).then_some(b)
+    };
+    // The title draws the skeleton larger or smaller.
+    let limb = |l: &Line| {
+        let (a, b) = (bone(l.from)?, bone(l.to)?);
+        let to = add(position(b), qrot(qnorm(orientation(b)), l.off));
+        Some(Limb { ends: [position(a), to].map(|v| scale(v, frame.size)), thick: l.thick })
+    };
+    vr::note_late_skin(frame.late, Skin {
+        hands: limbs.hands.each_ref().map(|h| h.iter().filter_map(limb).collect()),
+        body: limbs.body.iter().filter_map(limb).collect(),
+    });
+}
 
 pub(super) struct Hands {
     pub room: [Option<vr::RoomPose>; 2],
@@ -94,7 +179,10 @@ fn weapon(c: &Carried) -> Option<Crate> {
         let most = sub(scale(middle, 2.0), least);
         // A stock folded over the top stands up furthest.
         let most = [most[0] + 0.08, most[1], most[2].max(0.17)];
-        least = [least[0].min(-0.36), least[1], least[2].min(-0.10)];
+        least = [least[0].min(-0.36), least[1], least[2].min(-0.13)];
+        let [low, high] = gunplay::beside_model(c.handle).unwrap_or([least, most]);
+        least = std::array::from_fn(|i| least[i].min(low[i]));
+        let most: V = std::array::from_fn(|i| most[i].max(high[i]));
         middle = scale(add(least, most), 0.5);
     }
     let mut half = sub(middle, least).map(|v| v * size + ROUND);
@@ -109,11 +197,12 @@ fn weapon(c: &Carried) -> Option<Crate> {
     })
 }
 
-pub(super) fn note(hands: Hands, carried: Option<&Carried>, body: Matrix, cam: Matrix) {
+/// Gives the number that this camera's skin goes by (`skinned`).
+pub(super) fn note(hands: Hands, carried: Option<&Carried>, body: Matrix, cam: Matrix) -> u32 {
     if vr::late_hands() == 0 {
-        return;
+        return 0;
     }
-    let (Some(axes), Some(view)) = (basis(body), basis(cam)) else { return vr::note_late_hands([None, None]) };
+    let (Some(axes), Some(view)) = (basis(body), basis(cam)) else { return vr::note_late_hands([None, None], None) };
     // Of the arms posed last, as the body is drawn.
     let elbows = WRISTS.lock().unwrap_or_else(|e| e.into_inner()).each_ref().map(|w| w.as_ref().map(|w| w.motion.elbow));
     let out = |v: V| add(add(scale(axes[0], v[0]), scale(axes[1], v[1])), scale(axes[2], v[2]));
@@ -151,15 +240,29 @@ pub(super) fn note(hands: Hands, carried: Option<&Carried>, body: Matrix, cam: M
             thing,
             goes,
             calm: gun.is_some_and(|c| gunplay::is_gun(c.handle)),
+            glass: gun.is_none() && in_hand(k).is_some_and(|b| bottle(&b)),
         })
     });
-    vr::note_late_hands(made);
+    vr::note_late_hands(made, Some(vr::Body { at: seen(from), axes: axes.map(seen) }))
+}
+
+/// Whether a thing in the hand has the shape of a bottle, standing along the last of its axes.
+fn bottle(b: &Crate) -> bool {
+    let [x, y, z] = b.half.map(|h| h - ROUND);
+    (0.022..0.060).contains(&x) && (x - y).abs() < 0.006 && (0.08..0.20).contains(&z) && z > 2.2 * x
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     const UPRIGHT: Q = [0.0, 0.0, 0.0, 1.0];
+
+    #[test]
+    fn a_bottle_is_told_from_a_can_and_a_book() {
+        let of = |half: V| bottle(&Crate { half: half.map(|h| h + ROUND), ..from_to([0.0; 3], [0.1; 3]) });
+        assert!(of([0.031, 0.031, 0.12]) && of([0.038, 0.037, 0.15]));
+        assert!(!of([0.033, 0.033, 0.06]) && !of([0.07, 0.015, 0.1]) && !of([0.1, 0.1, 0.12]));
+    }
 
     #[test]
     fn a_hand_that_was_put_somewhere_stays_there() {
