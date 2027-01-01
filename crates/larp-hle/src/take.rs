@@ -109,9 +109,10 @@ impl Take {
         given
     }
 
-    /// After the title's tick, as [`Take::step`]. `radio`: how far each free hand is from one.
-    /// `packs`: the hand that can take one out of a pack.
-    pub(super) fn tick(&mut self, near: [Option<f32>; 2], radio: [Option<f32>; 2], pressed: [bool; 2], closed: [bool; 2], packs: Option<usize>, now: Instant) {
+    /// After the title's tick, as [`Take::step`]. `doors`: whether each free hand is on a door it can
+    /// move by itself. `radio`: how far each free hand is from one. `packs`: the hand that can take one
+    /// out of a pack.
+    pub(super) fn tick(&mut self, near: [Option<f32>; 2], doors: [bool; 2], radio: [Option<f32>; 2], pressed: [bool; 2], closed: [bool; 2], packs: Option<usize>, now: Instant) {
         let on = vr::hand_take() != 0;
         let was: [bool; 2] = std::array::from_fn(|k| self.reaches[k] || self.plays[k]);
         let turns = on && larp_game::prompts::shown(LEFT);
@@ -119,7 +120,9 @@ impl Take {
         let near = std::array::from_fn(|k| near[k].filter(|_| on && !self.plays[k]));
         let given = self.step(near, pressed, closed, [Y, B, A].map(larp_game::prompts::shown), now);
         let plays = (0..2).find(|&k| self.plays[k]);
-        larp_game::prompts::within_reach(given.shows.or(plays.map(|k| (k, LEFT))).or(packs.map(|k| (k, RB))));
+        // The grip opens a door as well as the button the title shows there.
+        let doors = (0..2).find(|&k| doors[k]).filter(|_| larp_game::prompts::shown(Y)).map(|k| (k, Y));
+        larp_game::prompts::within_reach(given.shows.or(plays.map(|k| (k, LEFT))).or(packs.map(|k| (k, RB))).or(doors));
         if let Some(k) = (0..2).find(|&k| self.plays[k] && pressed[k]) {
             vr::log_msg(&format!("vr: take: hand {k} turns to the radio"));
             vr::press(Presses::Left, OPENS_MS);

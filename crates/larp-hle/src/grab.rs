@@ -947,7 +947,9 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     // What lies loose the hand itself takes.
     let takes = std::array::from_fn(|k| presses[k] && s.near[k].is_none());
     let radio = std::array::from_fn(|k| s.radio[k].filter(|_| empty(k)));
-    s.take.tick(offers, radio, takes, closed, s.food.packs(), now);
+    // A door the hand moves itself: the title's button would have the player walk through it.
+    let doorway = std::array::from_fn(|k| empty(k) && (s.door_near[k] || s.door_hands.holds(k)));
+    s.take.tick(offers, doorway, radio, takes, closed, s.food.packs(), now);
     let dt = s.ticked.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
     let feet = frame.and_then(|_| read::<[f32; 4]>(player + 0x70)).map(world);
     let mut hands: [door::Palm; 2] = std::array::from_fn(|k| door::Palm {
@@ -1046,7 +1048,9 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
         let mut next: Vec<(f32, usize)> = Vec::new();
         if let Some(pose) = poses[k].filter(|_| vr::hand_take() != 0) {
             let palm = pose.palm(k);
-            next.extend(boxes.iter().filter_map(|(t, (_, lo, hi), rows)| {
+            let by_door = s.door_near[k] || s.door_hands.holds(k);
+            let small = |lo: &V, hi: &V| sub(*hi, *lo).iter().all(|s| *s < take::SMALL);
+            next.extend(boxes.iter().filter(|(t, (_, lo, hi), _)| !by_door || small(lo, hi) && !s.doors.iter().any(|d| d.t.at == t.at)).filter_map(|(t, (_, lo, hi), rows)| {
                 let axes = basis(*rows)?;
                 let p = axes.map(|a| dot(a, sub(palm, world(rows[3]))));
                 let far = length(sub(p, nearest(*lo, *hi, p)));
