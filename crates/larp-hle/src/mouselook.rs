@@ -1056,6 +1056,13 @@ pub fn menu_or_paused() -> Option<&'static str> {
     screen_shown(BASE.load(Ordering::Acquire), false)
 }
 
+/// Whether there is a player in the world: not on the title's start and loading screens.
+pub(crate) fn has_player() -> bool {
+    let base = SCREENS.load(Ordering::Acquire);
+    // SAFETY: as in `photo_mode_active`.
+    base != 0 && ptr_ok(unsafe { ((base + LOCAL_PLAYER) as *const u64).read_unaligned() })
+}
+
 /// True while GTA VI's Photo Studio (or another paused live-camera view that is neither the
 /// Pause Menu card nor the 3D Pause Map) is active, so VR drops to the flat 2D panel with
 /// true un-stretched `src` aspect and hands 100% of camera/FOV/DoF/stick input back.
@@ -1211,6 +1218,8 @@ const MAP_DRAG_SENS: f32 = 2.5;
 
 const UI_SCREENS_LOOP: usize = 0x022b_f310;
 const UI_SCREENS_LOOP_PROLOGUE: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20];
+const UI_PAGES_CHANGE: usize = 0x0583_fe00;
+const UI_PAGES_CHANGE_PROLOGUE: [u8; 9] = [0x56, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xce];
 const FWUI_GET_BOUNDS: usize = 0x0108_abf0;
 const FWUI_GET_BOUNDS_PROLOGUE: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40, 0x48];
 const FWUI_IS_FOCUSABLE_1: usize = 0x0232_f250;
@@ -1652,6 +1661,19 @@ unsafe fn top_root_widget(mut w: u64) -> u64 {
     w
 }
 
+/// Whether the list of a widget's components can be gone through (`0x14230a660`): one that is still
+/// being built has none.
+unsafe fn has_components(w: u64) -> bool {
+    // SAFETY: a live widget; each pointer is checked before it is read.
+    unsafe {
+        let all = ((w + 0x78) as *const u64).read_unaligned();
+        ptr_ok(all) && {
+            let (list, count) = ((all as *const u64).read_unaligned(), ((all + 8) as *const u16).read_unaligned());
+            count == 0 || count <= 64 && ptr_ok(list)
+        }
+    }
+}
+
 unsafe fn widget_bounds(base: usize, w: u64) -> Option<[f32; 4]> {
     let mut rect = Vec4::default();
     // SAFETY: a live widget; the prologue checked.
@@ -1729,6 +1751,7 @@ unsafe fn hovered_list_item(
     py: f32,
     depth: usize,
     clip: Option<[f32; 4]>,
+    items: usize,
 ) -> Option<(i32, f32)> {
     // SAFETY: live widgets; the prologues checked.
     unsafe {
@@ -1742,7 +1765,11 @@ unsafe fn hovered_list_item(
         }
         let dyn_list: unsafe extern "C" fn(u64) -> u64 = std::mem::transmute(base + FWUI_DYN_LIST_WIDGET);
         let item_id0: unsafe extern "C" fn(u64, i32) -> i32 = std::mem::transmute(base + FWUI_LIST_ITEM_ID0);
-        let is_list = dyn_list(root) != 0;
+        let dynamic = dyn_list(root) != 0;
+        // A list of fixed rows, like the pause menu's first page, is no such widget: its first
+        // `items` children are the rows, each with its highlight.
+        let fixed = !dynamic && depth == 0 && items <= count as usize;
+        let is_list = dynamic || fixed;
         // Only filter out non-highlight rows (Settings headers/separators) when the
         // list actually uses the selectable highlight child vtable; other lists keep
         // normal fallback hover behavior.
@@ -1757,13 +1784,14 @@ unsafe fn hovered_list_item(
             if !widget_visible(child) {
                 continue;
             }
-            if let Some((id, area)) = hovered_list_item(base, child, px, py, depth + 1, clip)
+            if let Some((id, area)) = hovered_list_item(base, child, px, py, depth + 1, clip, 0)
                 && best.is_none_or(|(_, a)| area < a)
             {
                 best = Some((id, area));
             }
             if is_list
-                && (!filter_highlight || row_has_highlight(base, child))
+                && (dynamic || i < items)
+                && (dynamic && !filter_highlight || row_has_highlight(base, child))
                 && let Some(bounds) = widget_bounds(base, child)
                 && rect_inside(bounds, clip)
                 && let Some(area) = rect_area_at(bounds, px, py)
@@ -1800,7 +1828,9 @@ unsafe fn walk_focus(
         if depth > 6 || !focus_input_active(node) {
             return;
         }
-        let focusable: unsafe extern "C" fn(u64) -> u8 = std::mem::transmute(focusable);
+        // Of a widget, as the title asks for each child's own (`0x14232edcd`), not of its focus node.
+        let asked: unsafe extern "C" fn(u64) -> u8 = std::mem::transmute(focusable);
+        let focusable = |w: u64| has_components(w) && asked(w) != 0;
         let count = ((node + count_at) as *const u16).read_unaligned() as usize;
         let children = ((node + children_at) as *const u64).read_unaligned();
         if (1..=256).contains(&count) && ptr_ok(children) {
@@ -1817,12 +1847,13 @@ unsafe fn walk_focus(
                 if sub > 0 {
                     walk_focus(base, mgr, root, child, px, py, depth + 1, best);
                 }
-                if focusable(child) == 0 {
+                if !focusable(w) {
                     continue;
                 }
-                if ((child + list_at) as *const u32).read_unaligned() != 0 {
+                let items = ((child + list_at) as *const u32).read_unaligned() as usize;
+                if items != 0 {
                     let clip = widget_bounds(base, w);
-                    if let Some((id0, area)) = hovered_list_item(base, w, px, py, 0, clip) {
+                    if let Some((id0, area)) = hovered_list_item(base, w, px, py, 0, clip, items) {
                         consider(best, area, Hover::ListItem { mgr, root, list: child, list_widget: w, id0 });
                     }
                 } else if sub == 0
@@ -1832,44 +1863,115 @@ unsafe fn walk_focus(
                     consider(best, area, Hover::Widget { mgr, root, widget: w });
                 }
             }
-        } else if ((node + list_at) as *const u32).read_unaligned() != 0
-            && focusable(node) != 0
+        } else if let items @ 1.. = ((node + list_at) as *const u32).read_unaligned() as usize
             && let Some(w) = widget_from_holder(((node + 0x30) as *const u64).read_unaligned())
-            && let Some((id0, area)) = hovered_list_item(base, w, px, py, 0, widget_bounds(base, w))
+            && focusable(w)
+            && let Some((id0, area)) = hovered_list_item(base, w, px, py, 0, widget_bounds(base, w), items)
         {
             consider(best, area, Hover::ListItem { mgr, root, list: node, list_widget: w, id0 });
         }
     }
 }
 
-/// The title's screens take their focus (`0x1422bf310`, `ecx` the count,
-/// `rdx` the screens): first, what the cursor moved onto is selected.
-unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
+/// The title keeps its open pages in stacks, the pause menu's and the map's apart: how many there are,
+/// and the list. Each page has its screens' focus objects, the same way. Noted when a page comes or
+/// goes (`0x14583fe00`, `rcx`), with the table that says what it is: the map's is gone with the map.
+static STACKS: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
+const PAGES_COUNT: u64 = 0x5c;
+const PAGES_LIST: u64 = 0x60;
+const PAGE_SCREENS_COUNT: u64 = 0x2c;
+const PAGE_SCREENS: u64 = 0x30;
+unsafe extern "C" fn ui_pages_change(regs: *mut Regs) {
+    // SAFETY: `callhook`'s saved registers.
+    let stack = unsafe { (*regs).rcx };
+    let Some(is) = live::<u64>(stack) else { return };
+    let mut stacks = STACKS.lock().unwrap_or_else(|e| e.into_inner());
+    stacks.retain(|s| s.0 != stack);
+    if stacks.len() > 7 {
+        stacks.remove(0);
+    }
+    stacks.push((stack, is));
+}
+fn live<T: Copy + Default>(at: u64) -> Option<T> {
+    crate::arm_ik::read(at as usize)
+}
+
+/// The focus objects of so many screens, and whether each is a manager.
+unsafe fn screens_of(count: u32, screens: u64) -> Vec<(u64, bool)> {
+    if !(1..=64).contains(&count) || !ptr_ok(screens) {
+        return Vec::new();
+    }
+    (0..u64::from(count))
+        // SAFETY: the title's list of so many screens, each checked as read.
+        .filter_map(|i| unsafe {
+            let wrapper = ((screens + i * 8) as *const u64).read_unaligned();
+            let (obj, kind) = ptr_ok(wrapper).then(|| ((wrapper as *const u64).read_unaligned(), ((wrapper + 8) as *const u8).read()))?;
+            (kind <= 1 && ptr_ok(obj)).then_some((obj, kind == 1))
+        })
+        .collect()
+}
+
+/// After the title's tick, on its thread: what the cursor moved onto is selected on the page that is
+/// open. The title itself goes through its screens only when a page comes or goes.
+pub fn hover_tick() {
     if ui_mode() != UiMode::Menu {
         return;
     }
-    let Some([nx, ny]) = mm::take_hover_if_moved() else { return };
+    let stacks = {
+        let mut stacks = STACKS.lock().unwrap_or_else(|e| e.into_inner());
+        stacks.retain(|&(stack, is)| live(stack) == Some(is));
+        stacks.clone()
+    };
+    for (stack, _) in stacks {
+        let pages = live::<u32>(stack + PAGES_COUNT).zip(live::<u64>(stack + PAGES_LIST)).filter(|(count, _)| (1..=64).contains(count));
+        let Some((count, list)) = pages else { continue };
+        // The page that is open is not always the last of them, but only it listens.
+        let screens: Vec<(u64, bool)> = (0..u64::from(count))
+            .filter_map(|i| live::<u64>(list + i * 8).filter(|&page| ptr_ok(page)))
+            .filter_map(|page| live::<u32>(page + PAGE_SCREENS_COUNT).zip(live::<u64>(page + PAGE_SCREENS)))
+            // SAFETY: the title's own lists on its thread; each pointer is checked.
+            .flat_map(|(count, screens)| unsafe { screens_of(count, screens) })
+            // SAFETY: as in `hover_on`.
+            .filter(|&(screen, _)| unsafe { focus_input_active(screen) })
+            .collect();
+        if !screens.is_empty() {
+            LISTENS.store(crate::arm_ik::now_ms(), Ordering::Relaxed);
+        }
+        hover_on(stack, &screens);
+    }
+}
+/// When a page of the title's last listened.
+static LISTENS: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn a_page_listens() -> bool {
+    let at = LISTENS.load(Ordering::Relaxed);
+    at != 0 && crate::arm_ik::now_ms().saturating_sub(at) < 300
+}
+
+/// The title's screens take their focus (`0x1422bf310`, `ecx` the count,
+/// `rdx` the screens): first, what the cursor moved onto is selected.
+unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
+    if ui_mode() == UiMode::Menu {
+        // SAFETY: `callhook`'s saved registers.
+        let (count, screens) = unsafe { ((*regs).rcx as u32, (*regs).rdx) };
+        // SAFETY: the title's own list, which it goes through next.
+        hover_on(screens, &unsafe { screens_of(count, screens) });
+    }
+}
+
+/// Selects on these screens what the cursor has moved onto.
+fn hover_on(group: u64, screens: &[(u64, bool)]) {
     let base = BASE.load(Ordering::Acquire);
-    // SAFETY: `callhook`'s saved registers.
-    let regs = unsafe { &*regs };
-    let count = regs.rcx as u32 as usize;
-    let screens = regs.rdx;
-    if base == 0 || !(1..=64).contains(&count) || !ptr_ok(screens) {
+    if base == 0 || screens.is_empty() {
         return;
     }
+    let Some([nx, ny]) = mm::take_hover_if_moved(group) else { return };
     let _ = std::panic::catch_unwind(|| {
         // SAFETY: the screens' live focus objects, checked as read; every
         // function called had its prologue checked at install.
         unsafe {
             let mut best = None;
-            for i in 0..count {
-                let wrapper = ((screens + (i * 8) as u64) as *const u64).read_unaligned();
-                if !ptr_ok(wrapper) {
-                    continue;
-                }
-                let kind = ((wrapper + 8) as *const u8).read();
-                let obj = (wrapper as *const u64).read_unaligned();
-                if kind > 1 || !focus_input_active(obj) {
+            for &(obj, mgr) in screens {
+                if !focus_input_active(obj) {
                     continue;
                 }
                 let Some(root_w) = widget_from_holder(((obj + 0x30) as *const u64).read_unaligned()) else {
@@ -1882,7 +1984,10 @@ unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
                     Some([rx, ry, rw, rh]) => (rx + nx * rw, ry + ny * rh),
                     None => (nx, ny),
                 };
-                walk_focus(base, kind == 1, obj, obj, px, py, 0, &mut best);
+                walk_focus(base, mgr, obj, obj, px, py, 0, &mut best);
+                #[cfg(feature = "lab")]
+                larp_gpu::vr::log_msg(&format!("vr: menu: screen {obj:x} mgr={mgr} cursor {nx:.3} {ny:.3} is {px:.0} {py:.0} top={:.0?} own={:.0?} children={} found={}",
+                    widget_bounds(base, top_root_widget(root_w)), widget_bounds(base, root_w), ((obj + if mgr { 0x60 } else { 0x68 }) as *const u16).read_unaligned(), best.is_some()));
             }
             let Some((_, hover)) = best else { return };
             let set_target = |mgr: bool, root: u64, widget: u64| {
@@ -1995,7 +2100,13 @@ unsafe fn install_menus(base: usize) {
         tracing::warn!("menu mouse: no hover-to-select (the menus' code is not as expected)");
     } else {
         match unsafe { callhook::hook_entry(base + UI_SCREENS_LOOP, &UI_SCREENS_LOOP_PROLOGUE, ui_screens_before) } {
-            Ok(()) => tracing::info!("menu mouse: hover-to-select on the title's menus hooked"),
+            Ok(()) => {
+                tracing::info!("menu mouse: hover-to-select on the title's menus hooked");
+                let others = unsafe { callhook::hook_entry(base + UI_PAGES_CHANGE, &UI_PAGES_CHANGE_PROLOGUE, ui_pages_change) };
+                if let Err(e) = others {
+                    tracing::warn!("menu mouse: some menus do not follow the cursor ({e})");
+                }
+            }
             Err(e) => tracing::warn!("menu mouse: no hover-to-select ({e})"),
         }
     }

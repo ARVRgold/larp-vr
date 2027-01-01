@@ -13,6 +13,7 @@ pub(crate) use pointer::trigger_spent;
 mod pointer;
 mod start;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use larp_game::settings::{Page, Target, When};
@@ -519,6 +520,7 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::Test(Tool::Travel),
     VrRow::Test(Tool::Unhurt),
     VrRow::Test(Tool::Police),
+    VrRow::Test(Tool::Fireworks),
 ];
 
 /// The Weapon Calibration submenu, opened from its row on the VR page.
@@ -1668,7 +1670,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HandFists => ("Real Punches", "With empty hands. Hold a trigger to make a fist and hit someone: the punch lands where your hand does, and a fast one hurts more. Hold both fists up before your face to block. Off: a swing only starts the game's own punch."),
         VrRow::Test(tool) => (tool.about().0, tool.about().1),
         VrRow::HandBlades => ("Real Blades", "A knife or a club in your hand hits where it touches someone, and a fast swing hurts more. No button needed. X is still the game's own attack, also against cars and windows. Off: hold the trigger and swing, and the game strikes."),
-        VrRow::HandThrows => ("Real Throws", "Grenades and bottles fly the way your hand swings: hold the right trigger, swing, and let go of the trigger. The faster the swing, the further. Without a swing they fly to where you look, as in the game."),
+        VrRow::HandThrows => ("Real Throws", "Grenades, bottles and knives fly where your hand points when you pull the right trigger and let go. Swing your arm as you let go and they fly that way: the faster, the further. Off: they fly to where you look, as in the game."),
         VrRow::KnifeGrip => ("Knife Grip", "Point Forward: the blade stands up and ahead out of your fist. As the Game: it points down, for stabbing from above."),
         VrRow::GunThreat => ("Pointing Threatens", "Point a gun at someone and they notice: the game takes aim for as long as it is on them. Off: hold the left trigger to aim."),
         VrRow::PeopleStagger => ("People Stagger", "Run into someone, or they into you, and they stumble: the faster, the harder. At a walk you only stop. Off: people stand like posts."),
@@ -2027,9 +2029,19 @@ fn poll_with_pad_ids(s: &mut State, held: u32, anything: bool, raw_vks: &[u8], i
         }
     }
     s.menu.back_ids = ids;
-    let taken = poll(s, held, anything, raw_vks);
+    let mut taken = poll(s, held, anything, raw_vks);
+    if ASKED.swap(false, Ordering::AcqRel) && !s.menu.open {
+        open(s);
+        taken = true;
+    }
     learn::poll(s, Instant::now());
     taken
+}
+
+static ASKED: AtomicBool = AtomicBool::new(false);
+/// Opens the menu with the next poll.
+pub(crate) fn ask_open() {
+    ASKED.store(true, Ordering::Release);
 }
 
 fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
@@ -2167,6 +2179,11 @@ fn open(s: &mut State) {
     if larp_gpu::vr::active() {
         s.menu.page = START_PAGE;
         (s.menu.cursor[START_PAGE], s.menu.top[START_PAGE], s.menu.by_name) = (0, 0, false);
+        // While practising the first thing there is to stop.
+        if s.menu.lesson.practice.is_some() {
+            s.menu.page = LEARN_PAGE;
+            (s.menu.cursor[LEARN_PAGE], s.menu.top[LEARN_PAGE]) = (0, 0);
+        }
     }
     s.menu.open = true;
     s.menu.swallow = None;

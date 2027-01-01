@@ -396,7 +396,7 @@ pub fn tick() {
     }
     let vehicle = crate::vehicle::vehicle().filter(|_| drives());
     helm::tick(base, vehicle.filter(|_| on()));
-    let Some(vehicle) = vehicle.filter(|_| FIRES.load(Acquire)) else { return };
+    let Some(vehicle) = vehicle.filter(|_| FIRES.load(Acquire) && grab::settled(base)) else { return };
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.is_some_and(|at| at.elapsed() < AGAIN) || !grab::there(base, &[RUNS, START]) {

@@ -491,6 +491,10 @@ impl Update {
     /// Apply as one new version. Returning releases the turn before
     /// publishing status, which can run title code immediately.
     fn apply(&self, _turn: order::Turn<'_>) -> HRESULT {
+        if crate::arm_ik::outing::holds_back(&self.name) {
+            larp_gpu::vr::log_msg(&format!("vr: practice: {} is not written", self.name));
+            return S_OK;
+        }
         let mut current = match current(&self.dir) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -560,6 +564,7 @@ impl Update {
         if let Some(old) = &current {
             let _ = std::fs::remove_dir_all(&old.dir);
         }
+        crate::arm_ik::outing::saved(&self.name);
         S_OK
     }
 }

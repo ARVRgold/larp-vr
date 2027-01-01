@@ -325,16 +325,20 @@ impl Hands {
     }
 
     fn look(&mut self, base: usize, player: usize, feet: V) {
-        let Some(pool) = grab::Pool::at(base + PEOPLE) else { return };
+        self.around = self.find(base, player, feet, feet);
+    }
+
+    /// Who is round `at`, the nearest first. `feet`: the player's own point.
+    pub(super) fn find(&mut self, base: usize, player: usize, feet: V, at: V) -> Vec<Body> {
+        let Some(pool) = grab::Pool::at(base + PEOPLE) else { return Vec::new() };
         let mut found = Vec::new();
-        pool.near(0..pool.slots, &[feet], AROUND, &mut found);
-        let far = |t: &grab::Thing| read::<[f32; 4]>(t.at + 0x70).map_or(f32::INFINITY, |p| length(sub(world(p), feet)));
+        pool.near(0..pool.slots, &[at], AROUND, &mut found);
+        let far = |t: &grab::Thing| read::<[f32; 4]>(t.at + 0x70).map_or(f32::INFINITY, |p| length(sub(world(p), at)));
         let mut found: Vec<_> = found.into_iter().filter(|t| t.at != player).map(|t| (far(&t), t)).collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         let names = self.names.get_or_insert_default();
         let held = self.grips.map(|g| if let Grip::Holds { who, .. } = g { Some(who) } else { None });
-        self.around.clear();
-        self.around.extend(found.iter().take(MOST).filter_map(|(_, t)| Body::new(*t, names.joints(t.at)?, world(read(t.at + 0x70)?), feet, is_out(base, t.at), held.contains(&Some(*t)))));
+        found.iter().take(MOST).filter_map(|(_, t)| Body::new(*t, names.joints(t.at)?, world(read(t.at + 0x70)?), feet, is_out(base, t.at), held.contains(&Some(*t)))).collect()
     }
 
     /// Somebody taken into that hand, moved with it and let go of.

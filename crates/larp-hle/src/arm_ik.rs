@@ -33,7 +33,7 @@ mod limp;
 #[path = "inhand.rs"]
 mod inhand;
 #[path = "hurl.rs"]
-mod hurl;
+pub mod hurl;
 #[path = "strike.rs"]
 pub mod strike;
 #[path = "bump.rs"]
@@ -62,6 +62,10 @@ pub mod spin;
 pub mod aim;
 #[path = "testing.rs"]
 pub mod testing;
+#[path = "fireworks.rs"]
+mod fireworks;
+#[path = "outing.rs"]
+pub mod outing;
 #[path = "threat.rs"]
 pub mod threat;
 #[path = "scope.rs"]
@@ -251,6 +255,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     spin::step(pistol.map_or(0, |c| c.handle), loose, catches);
     gunplay::hold_pose(carried.as_ref(), [supported, busy], &cs);
     vr::set_melee_in_hand(carried.is_some_and(|c| gunplay::is_melee(c.handle)));
+    vr::set_hand_aims(vr::hand_throws() != 0 && !vr::in_vehicle() && carried.is_some_and(|c| !gunplay::is_gun(c.handle) && gunplay::hash_of(c.handle) != Some(scope::BINOCULARS)));
     if let Some(c) = &carried {
         gunplay::recoil(&mut targets, c.hold.turn, supported);
     }
@@ -1912,6 +1917,16 @@ fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[
     Some(Plan { changes, wrists, watch, moved })
 }
 
+/// Says once each time why the arms are the title's from now on, or ours again.
+fn told_why([third, seat, headset, cinema, looks]: [bool; 5], late: bool) {
+    static WAS: AtomicUsize = AtomicUsize::new(0);
+    static SAID: AtomicUsize = AtomicUsize::new(0);
+    let now = [third, seat, headset, cinema, looks, late].iter().fold(0, |bits, &b| bits << 1 | usize::from(b));
+    if WAS.swap(now, Relaxed) != now && SAID.fetch_add(1, Relaxed) < 300 {
+        vr::log_msg(&format!("vr: arms posed={} third_person={third} seat={seat} headset_off={headset} cinema={cinema} title_looks={looks} late={late}", now == 0));
+    }
+}
+
 fn primary(instance: usize, out: usize) -> bool {
     instance != 0 && matches!(out.checked_sub(instance), Some(0x268 | 0x2a8))
 }
@@ -1977,21 +1992,16 @@ pub unsafe fn before(s: usize, out: usize) -> Option<Restore> {
         let parents = unsafe { std::slice::from_raw_parts(parents as *const i16, bones) };
         keep_names(gunplay::read_skeleton(data, parents).as_ref().map(|(names, _)| names), parents);
     }
-    if !crate::firstperson::on()
-        || arms_are_the_titles()
-        || !vr::head_tracking_live()
-        || crate::vehicle::is_cinematic_camera_active()
-        || title_looks()
-    {
+    let whose = [!crate::firstperson::on(), arms_are_the_titles(), !vr::head_tracking_live(), crate::vehicle::is_cinematic_camera_active(), title_looks()];
+    let frame = (*ACTOR.lock().unwrap_or_else(|e| e.into_inner())).filter(|f| f.instance == instance && f.player == player);
+    let late = frame.is_none_or(|f| f.when.elapsed() >= Duration::from_millis(300));
+    if main {
+        told_why(whose, late);
+    }
+    if whose.contains(&true) || late {
         return None;
     }
-    let frame = (*ACTOR.lock().unwrap_or_else(|e| e.into_inner()))?;
-    if frame.instance != instance
-        || frame.player != player
-        || frame.when.elapsed() >= Duration::from_millis(300)
-    {
-        return None;
-    }
+    let frame = frame?;
     let base = BASE.load(Acquire);
     if base == 0
         || read::<usize>(base.checked_add(PLAYER_SLOT)?)? != player
@@ -3314,7 +3324,7 @@ fn weapon_points(entity: usize, model: u32, size: f32) -> (V, V) {
     if k.points.is_none() && k.tries < 5 && (k.tries == 0 || k.at.elapsed() > Duration::from_secs(1)) {
         k.tries += 1;
         k.at = Instant::now();
-        let (points, grip) = find_skeleton(entity).map_or((None, None), |(_, s, n)| grip_points(&read_points(s, n)));
+        let (points, grip) = gunplay::title_skeleton(entity).or_else(|| find_skeleton(entity)).map_or((None, None), |(_, s, n)| grip_points(&read_points(s, n)));
         (k.points, k.grip) = (points, grip.or(k.grip));
         vr::log_msg(&format!("vr: weapon hold model={model:08x} size={size:.2} try={} grip,support={points:.3?} grip={:.3?}", k.tries, k.grip));
     }
@@ -3755,7 +3765,7 @@ fn known_long_weapon(entity: usize) -> bool {
 /// When the phone was last drawn in the player's hand, in milliseconds.
 static PHONE_SEEN: AtomicU64 = AtomicU64::new(0);
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
     START.elapsed().as_millis() as u64 + 1
 }

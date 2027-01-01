@@ -117,7 +117,11 @@ impl Fixed {
 }
 
 struct Store {
-    player: usize,
+    /// The player's entity and its number, and whether the world stood still.
+    player: (usize, u32),
+    still: bool,
+    /// When it went on again (`now_ms`).
+    back: Option<u64>,
     /// When each hand was last seen.
     seen: [Option<Instant>; 2],
     hand: [Hand; 2],
@@ -146,15 +150,22 @@ struct Store {
     chute: Option<Instant>,
     food: food::Food,
     take: take::Take,
+    /// The weapon on the ground that each hand could take, and the one being taken.
+    guns: [Option<Thing>; 2],
+    picks: take::Picks,
     /// How far each free hand is from what it could take for the title's own prompt.
     offers: [Option<f32>; 2],
+    /// And how far from a radio, while the title offers to turn one on.
+    radio: [Option<f32>; 2],
     throw: hurl::Throw,
     ticked: Option<Instant>,
 }
 impl Store {
-    const fn new(player: usize) -> Self {
+    const fn new(player: (usize, u32)) -> Self {
         Self {
             player,
+            still: true,
+            back: None,
             seen: [None; 2],
             hand: [Hand::Empty, Hand::Empty],
             near: [None; 2],
@@ -177,13 +188,39 @@ impl Store {
             chute: None,
             food: food::Food::NONE,
             take: take::Take::NONE,
+            guns: [None; 2],
+            picks: take::Picks::NONE,
             offers: [None; 2],
+            radio: [None; 2],
             throw: hurl::Throw::NONE,
             ticked: None,
         }
     }
 }
-static STORE: Mutex<Store> = Mutex::new(Store::new(0));
+/// So long after somebody else is the player nobody is touched yet.
+const SETTLES: Duration = Duration::from_millis(1500);
+
+/// The world goes on, and with the same player for a while. Not in a menu, and not while a game is
+/// loaded: then people and things go without a word, and the title shows somebody for a moment
+/// before it is ready.
+pub(super) fn settled(base: usize) -> bool {
+    static IS: Mutex<((usize, u32), Option<Instant>)> = Mutex::new(((0, 0), None));
+    if !crate::vehicle::in_world() {
+        return false;
+    }
+    let is = player_is(base);
+    let mut last = IS.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 != is {
+        *last = (is, Some(Instant::now()));
+    }
+    is.0 != 0 && last.1.is_some_and(|at| at.elapsed() > SETTLES)
+}
+/// The player's entity, and its number.
+pub(super) fn player_is(base: usize) -> (usize, u32) {
+    let player = read::<usize>(base + PLAYER_SLOT).filter(|&p| p >= 65536).unwrap_or(0);
+    (player, read::<u32>(player + 0x9c).filter(|_| player != 0).unwrap_or(0))
+}
+static STORE: Mutex<Store> = Mutex::new(Store::new((0, 0)));
 
 /// What each hand holds, how it sits there, and where it was last drawn.
 static HOLDS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
@@ -197,6 +234,7 @@ static FREE: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static MARKS: Mutex<(Vec<(V, bool)>, Option<Instant>)> = Mutex::new((Vec::new(), None));
 /// Something the title picks up itself lies at the feet of the player.
 static PICKUP: AtomicBool = AtomicBool::new(false);
+static GUN_NEAR: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicU64 = AtomicU64::new(0);
 static TICKED: AtomicU64 = AtomicU64::new(0);
 
@@ -213,6 +251,11 @@ pub fn holds(side: usize) -> bool {
 /// Whether the title has something there for its own button, a weapon on the ground for one.
 pub fn pickup_near() -> bool {
     PICKUP.load(Acquire) && since(&TICKED) < FRESH
+}
+
+/// Whether the right hand, with something in it, reaches for a weapon on the ground.
+pub fn gun_near() -> bool {
+    GUN_NEAR.load(Acquire) && since(&TICKED) < FRESH
 }
 
 /// The grips as the title may have them. One that closes with something in reach is for that, until
@@ -679,14 +722,15 @@ pub(super) fn hangs(base: usize, entity: usize) -> bool {
     // SAFETY: takes a live entity and gives a yes or no.
     unsafe { run(base, ATTACHED, Args::default().entity(handle(base, entity)), 1) as u32 != 0 }
 }
-/// Takes it off what the title has it on, puts it where it was drawn and lets it fly. Whether it does.
-pub(super) fn release(base: usize, entity: usize, rows: &Matrix, v: V) -> bool {
+/// Takes it off what the title has it on and lets it fly from there. Whether it does.
+///
+/// It is not placed first: what comes out of the title's own hand then stands 0.9 m lower and does
+/// not take the velocity.
+pub(super) fn release(base: usize, entity: usize, v: V) -> bool {
     let e = handle(base, entity);
     // SAFETY: each command with its own arguments and a live object.
     unsafe {
         run(base, DETACH, Args::default().entity(e).yes(true).yes(true), 0);
-        run(base, PLACE, Args::default().entity(e).vector(world(rows[3])).yes(false).yes(false).yes(false).slot(0), 0);
-        run(base, TURN, Args::default().entity(e).vector(angles(rows)).slot(2).yes(true), 0);
         run(base, WAKE, Args::default().entity(e), 0);
     }
     set_velocity(base, entity, v) && !hangs(base, entity)
@@ -734,9 +778,15 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let s = &mut *store;
     let now = Instant::now();
     TICKED.store(super::now_ms(), Release);
-    let player = read::<usize>(base + PLAYER_SLOT).filter(|&p| p >= 65536).unwrap_or(0);
+    if !settled(base) {
+        (s.still, s.back) = (true, None);
+        larp_game::prompts::within_reach(None);
+        return;
+    }
+    let is = player_is(base);
+    let player = is.0;
     let Some(pool) = Pool::objects(base) else { return };
-    if player != s.player {
+    if is != s.player {
         // Nobody there, or someone else: what the last one held stays behind.
         for (k, hand) in s.hand.iter().enumerate() {
             match hand {
@@ -745,10 +795,19 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
             }
         }
         let fixed = std::mem::replace(&mut s.fixed, Fixed::NONE);
-        *s = Store { fixed, ..Store::new(player) };
+        *s = Store { fixed, ..Store::new(is) };
     }
-    if player == 0 {
-        return;
+    if s.still {
+        // What a closed hand has stays in it: its grip and its place have to be known again first.
+        let back = *s.back.get_or_insert_with(super::now_ms);
+        let known = ASKED.load(Acquire) > back + 20 && ACTOR.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|f| f.player == player && f.when.elapsed() < FRESH);
+        if !known && super::now_ms() < back + LOST.as_millis() as u64 {
+            return;
+        }
+        s.still = false;
+        s.seen = [Some(now); 2];
+        s.swing.iter_mut().for_each(VecDeque::clear);
+        s.fists.rest(base, player, now);
     }
     for (k, _) in climb::tick(&mut s.climb, base, player, now).into_iter().enumerate().filter(|(_, held)| *held) {
         vr::pulse(k, 0.5, 40);
@@ -765,10 +824,12 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     // The hand with the food in it is not a free one.
     let palms = std::array::from_fn(|k| frame.and_then(|f| f.targets[k].and_then(|t| Pose::new(f.body, t.wrist, t.rotation))).map(|p| p.palm(k)));
     let palms: [Option<V>; 2] = palms;
-    s.food.tick(base, player, palms, frame.map(|f| (f.when, f.view)), now);
-    if s.throw.tick(base, player, frame.zip(palms[1]).map(|(f, p)| (f.when, p)), now) {
+    s.food.tick(base, player, palms, closed, frame.map(|f| (f.when, f.view)), now);
+    if s.throw.tick(base, player, frame.zip(palms[1]).map(|(f, p)| (f.when, p)), frame.map(|f| f.view), now) {
         vr::pulse(1, 0.4, 40);
     }
+    let own = read::<[f32; 4]>(player + 0x70).map_or([0.0; 3], world);
+    s.throw.meets(base, player, |at| s.people.find(base, player, own, at), now);
     let mut presses = [false; 2];
     for k in 0..2 {
         if poses[k].is_some() {
@@ -788,11 +849,18 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         let pressed = closed[k] && !s.was[k];
         s.was[k] = closed[k];
         presses[k] = pressed;
-        if s.food.reaches[k] && matches!(s.hand[k], Hand::Empty) {
+        if (s.food.reaches[k] || s.food.pages[k]) && matches!(s.hand[k], Hand::Empty) {
             s.near[k] = None;
-            if pressed {
+            if pressed && s.food.reaches[k] {
                 vr::log_msg(&format!("vr: food: hand {k} takes one out of the pack"));
                 vr::press(vr::Presses::Eats, 150);
+                vr::pulse(k, 0.7, 60);
+            }
+        }
+        if let Some(t) = s.guns[k].filter(|t| pool.alive(*t) && matches!(s.hand[k], Hand::Empty)) {
+            s.near[k] = None;
+            if pressed {
+                s.picks.take(base, player, t.at, now);
                 vr::pulse(k, 0.7, 60);
             }
         }
@@ -852,11 +920,13 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
             },
         };
     }
-    let empty = |k: usize| matches!(s.hand[k], Hand::Empty) && !s.food.reaches[k] && !s.people.busy(k);
+    s.picks.tick(base, player, now);
+    let empty = |k: usize| matches!(s.hand[k], Hand::Empty) && s.guns[k].is_none() && !s.food.reaches[k] && !s.food.pages[k] && !s.people.busy(k);
     let offers = std::array::from_fn(|k| s.offers[k].filter(|_| empty(k)));
     // What lies loose the hand itself takes.
     let takes = std::array::from_fn(|k| presses[k] && s.near[k].is_none());
-    s.take.tick(offers, takes, closed, now);
+    let radio = std::array::from_fn(|k| s.radio[k].filter(|_| empty(k)));
+    s.take.tick(offers, radio, takes, closed, (0..2).find(|&k| s.food.reaches[k]), now);
     let dt = s.ticked.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
     let feet = frame.and_then(|_| read::<[f32; 4]>(player + 0x70)).map(world);
     let mut hands: [door::Palm; 2] = std::array::from_fn(|k| door::Palm {
@@ -898,7 +968,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         } else if s.door_near[k] && !had.0[k] {
             vr::pulse(k, 0.35, 50);
         }
-        NEAR[k].store(s.near[k].is_some() || s.door_near[k] || s.people.busy(k) || s.food.reaches[k] || s.take.reaches[k], Release);
+        NEAR[k].store(s.near[k].is_some() || s.door_near[k] || s.people.busy(k) || s.food.reaches[k] || s.food.pages[k] || s.take.reaches[k] || s.take.plays[k] || s.guns[k].is_some(), Release);
     }
     // There are tens of thousands of them, most of them far away: a part each time.
     let began = Instant::now();
@@ -926,6 +996,17 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         let at_hand = |t: &Thing| read::<[f32; 4]>(t.at + 0x70).map(world).is_some_and(|p| points.iter().any(|&q| length(sub(p, q)) < CLOSE));
         let near: Vec<Thing> = if things || vr::hand_take() != 0 { s.around.iter().filter(close).copied().collect() } else { Vec::new() };
         PICKUP.store(near.iter().any(|t| read::<u32>(t.at + 0x9c).is_some_and(|id| is_pickup(base, id)) && at_hand(t)), Release);
+        let had = s.guns;
+        s.guns = palms.map(|palm| {
+            let palm = palm.filter(|_| vr::hand_take() != 0)?;
+            let far = |t: &Thing| read::<[f32; 4]>(t.at + 0x70).map(|p| length(sub(world(p), palm))).filter(|far| *far < take::LIES);
+            let lies = |t: &Thing| read::<u32>(t.at + 0x9c).is_some_and(|id| is_pickup(base, id) && gunplay::on_its_own(id));
+            near.iter().filter_map(|t| Some((far(t)?, *t))).filter(|(_, t)| lies(t)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|n| n.1)
+        });
+        GUN_NEAR.store(s.guns[1].is_some(), Release);
+        for k in (0..2).filter(|&k| s.guns[k].is_some() && s.guns[k] != had[k]) {
+            vr::pulse(k, 0.35, 50);
+        }
         look(base, s, &pool, near, poses, closed, frame.map(|f| world(f.view[3])), now);
     }
 }
@@ -953,6 +1034,13 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
             }));
             next.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
+        // The title offers to take something, and there is something small: a chair beside it does not count.
+        let offered = larp_game::prompts::shown(take::Y) && next.iter().take(6).any(|&(far, at)| {
+            far < take::SMALL_AT && boxes.iter().any(|(t, (_, lo, hi), _)| t.at == at && sub(*hi, *lo).iter().all(|s| *s < take::SMALL)) && !hangs(base, at)
+        });
+        s.radio[k] = next.iter().filter(|_| larp_game::prompts::shown(take::LEFT)).find(|&&(far, at)| {
+            far < take::RADIO_AT && boxes.iter().any(|(t, (_, lo, hi), _)| t.at == at && take::like_a_radio(sub(*hi, *lo)))
+        }).map(|n| n.0);
         s.offers[k] = next.into_iter().take(6).find(|n| !hangs(base, n.1)).map(|n| n.0);
         let had = s.near[k];
         s.near[k] = poses[k].filter(|_| seeks[k]).and_then(|pose| {
@@ -964,21 +1052,22 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
                 let far = length(sub(p, nearest(*lo, *hi, p)));
                 let fixed = s.fixed.has(*hash, at, now);
                 let mine = HOLDS.iter().any(|h| h.load(Acquire) == t.at);
-                (fits(*lo, *hi) && !fixed && !mine && far < if had == Some(*t) { REACH_ON } else { REACH }).then_some((far, *t))
+                let in_the_way = offered && sub(*hi, *lo).iter().any(|s| *s >= take::SMALL);
+                (fits(*lo, *hi) && !fixed && !mine && !in_the_way && far < if had == Some(*t) { REACH_ON } else { REACH }).then_some((far, *t))
             }).collect();
             reach.sort_by(|a, b| a.0.total_cmp(&b.0));
             // Hats, phones and what a passer-by carries hang on someone.
             reach.into_iter().map(|r| r.1).find(|t| loose(base, *t))
         });
-        // Goods on a shelf that the title sells are its own affair.
-        if s.take.reaches[k] && s.near[k].is_some_and(|t| frozen(base, t)) {
+        // Goods on a shelf that the title sells are its own affair, and a radio is played, not carried off.
+        if s.take.plays[k] || s.take.reaches[k] && s.near[k].is_some_and(|t| frozen(base, t)) {
             s.near[k] = None;
         }
         if s.near[k].is_some() && s.near[k] != had {
             vr::pulse(k, 0.35, 50);
         }
     }
-    let own = read::<[f32; 4]>(s.player + 0x70).map(world);
+    let own = read::<[f32; 4]>(s.player.0 + 0x70).map(world);
     let shown = eye.filter(|_| vr::hand_marks() != 0 && !palms.is_empty() && vr::current_weapon() == 0 && !vr::radial_wheel_open()).map(|eye| {
         // What is in reach, then the nearest.
         let mut all: Vec<_> = boxes.iter().filter(|(t, (_, lo, hi), _)| fits(*lo, *hi) && !HOLDS.iter().any(|h| h.load(Acquire) == t.at)).filter_map(|(t, (hash, lo, hi), rows)| {

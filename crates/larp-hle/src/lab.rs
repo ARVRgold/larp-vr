@@ -3,7 +3,7 @@
 //! build with the feature `lab`.
 //!
 //! `cmd HASH RVA RESULTS ARGS...` a script command, `fn RVA ARGS...` a function of up to six numbers,
-//! `opt KEY=VALUE...` settings as in the settings file, `give HASH AMMO` a weapon, `hold HASH` takes one that is carried in the hand.
+//! `bits N` the switches of `vr::lab_bits`, `opt KEY=VALUE...` settings as in the settings file, `give HASH AMMO` a weapon, `hold HASH` takes one that is carried in the hand.
 //! Arguments: `ped` and `veh` the player and their vehicle as commands know them, `ped*` and `veh*`
 //! where they are, `ped#` and `veh#` their numbers, `@NAME` the hash of a name, `1.5f`, `0x10`, `-3`,
 //! `v1,2,3` a vector, `out` 256 bytes for an answer, which is written as well.
@@ -37,11 +37,30 @@ fn line(base: usize, player: usize, line: &str) -> Option<String> {
         vr::take_settings(&words.collect::<Vec<_>>().join("\n"));
         return Some("taken".to_owned());
     }
+    if kind == "bits" {
+        vr::set_lab_bits(u32::try_from(number(words.next()?)?).ok()?);
+        return Some("set".to_owned());
+    }
     // A test tool by its place in the list, and which of its things.
     if kind == "ask" {
         let (tool, which) = (usize::try_from(number(words.next()?)?).ok()?, usize::try_from(number(words.next()?)?).ok()?);
-        testing::ask(*testing::Tool::ALL.get(tool)?, which);
+        let tool = *testing::Tool::ALL.get(tool)?;
+        if tool.stays() {
+            testing::set(tool, which != 0);
+        } else {
+            testing::ask(tool, which);
+        }
         return Some("asked".to_owned());
+    }
+    // The practice's places: 1 to 4, 0 back, 5 saves first.
+    if kind == "scene" {
+        let n = number(words.next()?)?;
+        match outing::Scene::from(u32::try_from(n).ok()?) {
+            Some(scene) => outing::go(scene),
+            None if n == 5 => outing::begin(),
+            None => outing::end(),
+        }
+        return Some(format!("{:?}", outing::status()));
     }
     if kind == "give" {
         let (hash, ammo) = (u32::try_from(number(words.next()?)?).ok()?, i32::try_from(number(words.next()?)?).ok()?);

@@ -1,5 +1,5 @@
 //! Each weapon the player carries has its own place on the body: pistols at the hips, long guns
-//! behind the shoulders, what is swung or thrown at the chest (LarpCity VR, `holsters = 2`).
+//! behind the shoulders, what is swung or thrown at the left hip (LarpCity VR, `holsters = 2`).
 //!
 //! What goes where and the title's equip request are from gta6-vr's vivr/src/holster.rs, how the
 //! inventory is read from viper-community/viper (both GPL-3.0-or-later).
@@ -54,14 +54,15 @@ fn class(group: u32, kind: u32) -> Option<Class> {
     }
 }
 
-/// Where a weapon of that class is at home: pistols at the right hip, everything else behind the
-/// right shoulder. The places after the first are for what finds it taken. A pistol put away in haste
-/// beside the shoulder is not looked for there, nor a rifle at the hip.
+/// Where a weapon of that class is at home: pistols at the right hip, long guns behind the right
+/// shoulder, knives and what is thrown at the left hip. The places after the first are for what finds
+/// it taken. A pistol put away in haste beside the shoulder is not looked for there, nor a rifle at
+/// the hip.
 fn homes(class: Class) -> &'static [usize] {
     match class {
         Class::Side => &[0, 1],
         Class::Long => &[2, 3],
-        Class::Other => &[2, 3, CHEST],
+        Class::Other => &[1, CHEST, 0],
     }
 }
 fn at_home(carried: &[(u32, Class)], weapon: u32, place: usize) -> bool {
@@ -251,6 +252,16 @@ fn items(inventory: usize) -> Option<Vec<Item>> {
         }
     }
     Some(out)
+}
+
+/// The weapons the player with that number has on them; `known` first.
+pub(super) fn carried(base: usize, id: u32) -> Vec<u32> {
+    let Some(inventory) = inventory(base, id) else { return Vec::new() };
+    let mut all: Vec<u32> = items(inventory).unwrap_or_default().iter().filter(|i| i.weapon && ![0, HANDS, UNARMED].contains(&i.hash)).map(|i| i.hash).collect();
+    all.sort_unstable();
+    all.dedup();
+    all.retain(|&h| own(base, inventory, h).is_some());
+    all
 }
 
 /// The inventory of the entity with that number, and what the title knows of a weapon; `known` first.
@@ -460,10 +471,10 @@ mod tests {
         assert_eq!(assign(&[(2, Side)], &[(2, 1)], all), [0, 2, 0, 0, 0]);
         // A pistol left beside the shoulder is looked for at the hip.
         assert_eq!(assign(&[(1, Side), (3, Long)], &[(1, 2)], [3, 0, 1, 0, 0]), [1, 0, 3, 0, 0]);
-        // Without a long gun the shoulder has the knife, which makes room for one.
-        assert_eq!(assign(&[(1, Side), (5, Other)], &[], [0; PLACES]), [1, 0, 5, 0, 0]);
-        assert_eq!(assign(&[(5, Other), (7, Other)], &[], [0; PLACES]), [0, 0, 5, 7, 0]);
-        assert_eq!(assign(&[(3, Long), (4, Long), (5, Other)], &[], [0; PLACES]), [0, 0, 3, 4, 5]);
+        // A knife is at the left hip, never behind a shoulder.
+        assert_eq!(assign(&[(1, Side), (5, Other)], &[], [0; PLACES]), [1, 5, 0, 0, 0]);
+        assert_eq!(assign(&[(5, Other), (7, Other)], &[], [0; PLACES]), [0, 5, 0, 0, 7]);
+        assert_eq!(assign(&[(3, Long), (4, Long), (5, Other)], &[(5, 2)], [0, 0, 5, 0, 0]), [0, 5, 3, 4, 0]);
     }
 
     #[test]
@@ -489,8 +500,9 @@ mod tests {
         assert_eq!([0, 1, 4].map(|p| decide(p, 0, &[], &slots)), [Act::Draw(1), Act::Nothing, Act::Draw(5)]);
         assert_eq!([0, 1, 2, 4].map(|p| decide(p, 1, side, &slots)), [Act::Away(false), Act::Away(true), Act::Draw(3), Act::Nothing]);
         assert_eq!([0, 4].map(|p| decide(p, 5, other, &slots)), [Act::Draw(1), Act::Away(false)]);
-        // Behind the right shoulder any of them is put away, and is there the next time.
-        assert_eq!([(5, other), (4, long)].map(|(held, homes)| decide(2, held, homes, &slots)), [Act::Away(true); 2]);
+        // At the first place of its class any of them is put away, and is there the next time.
+        assert_eq!([(1, 5, other), (2, 4, long)].map(|(place, held, homes)| decide(place, held, homes, &slots)), [Act::Away(true); 2]);
+        assert_eq!(decide(2, 5, other, &slots), Act::Draw(3));
         assert_eq!(decide(2, 1, side, &slots), Act::Draw(3));
         // Not at home there: it goes where it belongs.
         assert_eq!(decide(1, 3, long, &slots), Act::Away(false));

@@ -56,7 +56,7 @@ mod rush;
 pub use rush::hand_rush;
 mod marks;
 pub use marks::{MARKS, show_arrow, show_marks};
-pub use wheel_pointer::wheel_pointed;
+pub use wheel_pointer::{Station, set_stations_open, station_pointed, wheel_pointed};
 pub use crosshair::{camera_from, camera_level, crosshair_choice, set_aim_distance, set_aim_line, set_crosshair_choice, title_aim};
 mod weapon_calib;
 pub use weapon_calib::{note_weapon_in_hand, note_tool, note_gun, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
@@ -73,7 +73,9 @@ mod holster;
 pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
 mod menu_pointer;
 mod menu_sheet;
+mod menu_button;
 pub use menu_pointer::menu_pointed;
+pub use menu_button::{menu_button_pointed, offer_menu_button};
 mod ofxr_osr;
 pub mod framegen;
 pub mod late_tick;
@@ -1138,14 +1140,53 @@ pub enum Presses {
     Horn,
     /// A: both fists before the face in a fight, and a grip that takes something out of a list.
     Blocks,
+    /// LB: a page back.
+    Leafs,
+    /// The direction pad's left: a hand on a radio.
+    Left,
 }
-static PRESSED_UNTIL_MS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static PRESSED_UNTIL_MS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 /// Holds it for so long from now, whatever was said before; 0 lets go of it.
 pub fn press(which: Presses, ms: u64) {
     PRESSED_UNTIL_MS[which as usize].store(if ms == 0 { 0 } else { elapsed_ms() + ms }, Ordering::Relaxed);
 }
 pub fn pressed(which: Presses) -> bool {
     active() && PRESSED_UNTIL_MS[which as usize].load(Ordering::Relaxed) > elapsed_ms()
+}
+
+static LAB_BITS: AtomicU32 = AtomicU32::new(0);
+/// Things to switch off one by one while looking for what is wrong. Always 0 but in a lab build.
+pub fn lab_bits() -> u32 {
+    if cfg!(feature = "lab") { LAB_BITS.load(Ordering::Relaxed) } else { 0 }
+}
+pub fn set_lab_bits(bits: u32) {
+    LAB_BITS.store(bits, Ordering::Relaxed);
+}
+
+static HAND_AIMS: AtomicU64 = AtomicU64::new(0);
+/// What is in the right hand has no barrel, like a knife or a bottle: it goes to where the controller
+/// points. Forgotten soon when it is not said again.
+pub fn set_hand_aims(yes: bool) {
+    HAND_AIMS.store(if yes { elapsed_ms() + 200 } else { 0 }, Ordering::Relaxed);
+}
+fn hand_aims() -> bool {
+    HAND_AIMS.load(Ordering::Relaxed) > elapsed_ms()
+}
+/// Where a controller points (0 left, 1 right), along the right, ahead and up of the title's camera.
+pub fn hand_points(hand: usize) -> Option<[f32; 3]> {
+    let cs = controller_state();
+    let grip = |k: usize| cs.grips[k].map(|p| q_norm(p.orientation));
+    let aim = if hand == 1 {
+        cs.right_aim_valid.then(|| q_norm(cs.right_aim_quat))?
+    } else {
+        // The left one is the right one in a mirror.
+        let on = cs.right_aim_valid.then(|| q_norm(cs.right_aim_quat)).zip(grip(1)).map(|(aim, grip)| q_mul(q_conj(grip), aim));
+        let on = on.map_or(XrQuaternionf { x: -0.5, y: 0.0, z: 0.0, w: 0.866 }, |q| XrQuaternionf { x: q.x, y: -q.y, z: -q.z, w: q.w });
+        q_mul(grip(0)?, on)
+    };
+    let [x, y, z, w] = camera_level()?;
+    let v = q_rotate(q_conj(XrQuaternionf { x, y, z, w }), q_rotate(aim, [0.0, 0.0, -1.0]));
+    Some([v[0], -v[2], v[1]]).filter(|v| v.iter().all(|x| x.is_finite()))
 }
 
 static MELEE_IN_HAND: AtomicU64 = AtomicU64::new(0);
@@ -4416,6 +4457,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     // The settings menu in the room, and which part of its picture is on the quad.
     let mut hung: Option<menu_sheet::Hung> = None;
     let (mut menu_part, mut was_hanging): (Option<[u32; 4]>, bool) = (None, false);
+    // The button under the title's own menu is on the quad, lit or not.
+    let mut button_drawn: Option<bool> = None;
     let mut menu_asked = 0;
 
     loop {
@@ -4998,9 +5041,11 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 {
                     last_reticle_seq = seq;
                     // Both in the room: seen from the head, each of its turns would shake the aim.
-                    let want = match attachment().filter(|_| cs.active) {
+                    let by_hand = hand_aims();
+                    let want = match attachment().filter(|_| cs.active && !by_hand) {
                         // Off to the side or behind, like a hand that hangs down: the title keeps its aim.
                         Some((axis, room)) => room.filter(|_| axis[1] > 0.15),
+                        None if by_hand && hand_points(1).is_none_or(|way| way[1] < 0.15) => None,
                         None => {
                             const AIM_DIST_M: f32 = 12.0;
                             let hand = if cs.right_pos_valid && frame.position_valid {
@@ -6089,6 +6134,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             // VR Map / Menu pointer: intersect the right controller's aim ray with either
             // our 3D Menu/Map quad in `LOCAL` space or the fallback floating screen (`z = -2 m`).
             let mut map_hit_uv: Option<[f32; 2]> = None;
+            let button = menu_quad_geom.filter(|_| laser_menu() != 0 && menu_button::offered()).map(menu_button::under);
+            let mut title_spot: Option<[f32; 3]> = None;
+            let mut on_button = false;
             if !head_on && !overlay_open && cs.active && cs.right_aim_valid {
                 if let Some((q_pose, q_w, q_h)) = menu_quad_geom {
                     let ray_org = if cs.right_pos_valid && frame.position_valid {
@@ -6098,7 +6146,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                         [head_pos[0] + off[0], head_pos[1] + off[1], head_pos[2] + off[2]]
                     };
                     let ray_dir = q_rotate(q_norm(cs.right_aim_quat), [0.0, 0.0, -1.0]);
-                    map_hit_uv = quad_ray_uv(ray_org, ray_dir, q_pose, q_w, q_h);
+                    let meets = menu_button::meets(ray_org, ray_dir, (q_pose, q_w, q_h), button);
+                    (map_hit_uv, on_button) = (meets.panel, meets.button);
+                    title_spot = meets.spot.filter(|_| button.is_some() && cs.right_pos_valid && frame.position_valid);
                 } else if ui_tw > 1e-3 && ui_th > 1e-3 {
                     let a = frame.views[0].pose.position;
                     let b = frame.views[1].pose.position;
@@ -6125,6 +6175,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     }
                 }
             }
+            menu_button::publish(on_button);
             *MAP_POINTER_UV.lock().unwrap_or_else(|e| e.into_inner()) =
                 map_hit_uv.map(|uv| (uv, std::time::Instant::now()));
             // The crosshair of the picture that is shown: seen from the head it is shown to, and where
@@ -6255,7 +6306,10 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let head = if late_guides.is_some() { head_q } else { atw_render_q };
                 in_room.map(|(_, spot)| [[cs.right_pos.x, cs.right_pos.y, cs.right_pos.z], spot].map(|at| wheel_pointer::in_head(at, between, head)))
                     .map(|[hand, spot]| (hand, spot))
-            });
+            }).or_else(|| title_spot.map(|spot| {
+                let [hand, spot] = [[cs.right_pos.x, cs.right_pos.y, cs.right_pos.z], spot].map(|at| wheel_pointer::in_head(at, between, head_q));
+                (hand, spot)
+            }));
             if let Some((hand, spot)) = pointed {
                 hand_r = [pack_f16x2(hand[0], hand[1]), pack_f16x2(hand[2], spot[0]), pack_f16x2(spot[1], spot[2])];
                 hand_l = [pack_f16x2(spot[0], spot[1]), pack_f16x2(spot[2], 0.0)];
@@ -6390,6 +6444,10 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 xr.set_quad_visible(false, 1.0);
             }
             let mut sheet_upload = None;
+            let button = button.filter(|_| !hanging && !sheet_failed && !kerosene.visible());
+            if button.is_none() {
+                button_drawn = None;
+            }
             let opened = hanging && !was_hanging;
             if hanging != was_hanging {
                 (sheet, sheet_ready, menu_part, was_hanging) = (crate::overlay::HeadSheet::default(), false, None, hanging);
@@ -6412,6 +6470,27 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     // Open and not to be seen it would be a trap.
                     MENU_FAILED.store(true, Ordering::Relaxed);
                     vr_log("vr: the menu gets its flat screen: it was not painted");
+                }
+            } else if let Some((pose, w, h)) = button {
+                (sheet, sheet_ready) = (crate::overlay::HeadSheet::default(), false);
+                let [across, down] = menu_button::SIZE;
+                if button_drawn != Some(on_button) && let Some(pixels) = menu_button::picture(on_button) {
+                    let high = down + menu_sheet::SPOT;
+                    sheet_pixels.hold(across, high, pixels);
+                    match xr.acquire_quad_image(across, high) {
+                        Ok(image) => (sheet_upload, button_drawn) = (Some(image), Some(on_button)),
+                        Err(e) => {
+                            (sheet_failed, button_drawn) = (true, None);
+                            vr_log(&format!("vr: no button under the title's menu: {e}"));
+                        }
+                    }
+                }
+                if button_drawn.is_some() {
+                    let spot = title_spot.map(|[x, y, z]| {
+                        let pose = openxr::XrPosef { orientation: pose.orientation, position: openxr::XrVector3f { x, y, z } };
+                        (pose, menu_sheet::SPOT_SIZE, menu_sheet::SPOT)
+                    });
+                    xr.hang_in_room(pose, [w, h], [across, down], spot);
                 }
             } else if kerosene.visible() || !head_on || overlay_open || sheet_failed || head_panels() == 0 {
                 // Another picture may have been on the quad since.
@@ -6438,7 +6517,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let (pose, size) = hung.panel(part, menu_half);
                 let spot = in_room.map(|(uv, _)| hung.spot(uv, menu_half));
                 xr.hang_in_room(pose, size, [part[2], part[3]], spot.map(|(pose, size)| (pose, size, menu_sheet::SPOT)));
-            } else if !hanging && (sheet_ready || sheet_upload.is_some()) {
+            } else if !hanging && button.is_none() && (sheet_ready || sheet_upload.is_some()) {
                 // As large as in the title's picture, and as far off its middle.
                 const FAR: f32 = 1.6;
                 let [x, y, w, h] = sheet.at.map(|v| v as f32);
@@ -6843,11 +6922,11 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             }
             if sheet_upload.is_some() {
                 xr.release_quad_image();
-                sheet_ready = rec.is_ok();
-                if !sheet_ready {
+                sheet_ready = rec.is_ok() && button_drawn.is_none();
+                if rec.is_err() {
                     xr.set_quad_visible(false, 1.0);
                     // Painted once more for the next one.
-                    (sheet, was_hanging) = (crate::overlay::HeadSheet::default(), false);
+                    (sheet, was_hanging, button_drawn) = (crate::overlay::HeadSheet::default(), false, None);
                 }
             }
             stages.mark("framegen_warp");

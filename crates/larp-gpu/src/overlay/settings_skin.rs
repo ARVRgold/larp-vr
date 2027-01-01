@@ -197,6 +197,25 @@ fn sign(s: &mut Surface, panel: &Panel, row: &Row, (y, rh, w): (u32, u32, u32), 
     Some(())
 }
 
+/// The button under the title's own menu, `lit` while it is pointed at.
+pub(super) fn button((width, height): (u32, u32), text: &str, lit: bool) -> Option<Picture> {
+    const K: u32 = 2;
+    let image = Picture { width, height, pixels: vec![[58, 36, 76]; (width * height) as usize], rgba: None };
+    let mut s = Surface { image, k: K };
+    let (w, h) = ((width / K) as f32, (height / K) as f32);
+    let whole = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+    if lit {
+        s.paint(&whole, |p| (mix(WHITE, [255, 158, 204], (p.0 / w - 0.35) / 0.65), 1.0));
+        s.fill(&[(0.0, 0.0), (6.0, 0.0), (6.0, h), (0.0, h)], PINK);
+    } else {
+        s.paint(&whole, |p| (mix([92, 44, 118], [34, 18, 48], p.1 / h), 1.0));
+        s.edge(&[(1.0, 1.0), (w - 1.0, 1.0), (w - 1.0, h - 1.0), (1.0, h - 1.0)], 2.0, PINK, 0.8);
+    }
+    art::headset(&mut s, (52.0, h * 0.5 - 2.0), 46.0);
+    capitals(&mut s, text, (98.0, h * 0.5), w - 108.0, 40.0, if lit { INK } else { WHITE })?;
+    Some(s.image)
+}
+
 pub(super) fn draw(panel: &Panel, look: &Look) -> Option<Picture> {
     let (w, h) = size(panel, look);
     let k = look.scale as u32;

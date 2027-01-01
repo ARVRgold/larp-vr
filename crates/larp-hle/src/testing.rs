@@ -36,11 +36,12 @@ pub enum Tool {
     Ammo,
     Unhurt,
     Police,
+    Fireworks,
 }
 use Tool::*;
 
 impl Tool {
-    pub const ALL: [Self; 17] = [Pistol, Revolver, Smg, Rifle, Shotgun, Sniper, MachineGun, Launcher, Car, Motorcycle, Boat, Plane, Helicopter, Travel, Ammo, Unhurt, Police];
+    pub const ALL: [Self; 18] = [Pistol, Revolver, Smg, Rifle, Shotgun, Sniper, MachineGun, Launcher, Car, Motorcycle, Boat, Plane, Helicopter, Travel, Ammo, Unhurt, Police, Fireworks];
 
     fn bit(self) -> u32 {
         1 << self as u32
@@ -48,7 +49,7 @@ impl Tool {
 
     /// Whether it stays on, and is not done once.
     pub fn stays(self) -> bool {
-        matches!(self, Ammo | Unhurt | Police)
+        matches!(self, Ammo | Unhurt | Police | Fireworks)
     }
 
     /// Its name, what it does, and what its button says.
@@ -73,6 +74,7 @@ impl Tool {
             Ammo => ("Endless Ammunition", "What you carry for your weapons does not run out. You still reload. Until you end the game.", ""),
             Unhurt => ("Never Hurt", "Nothing hurts you. Until you end the game.", ""),
             Police => ("No Police", "The police does not look for you, whatever you do. Until you end the game.", ""),
+            Fireworks => ("Fireworks", "Over the place you look at, for a minute and a half. Best in the dark. They hurt nobody, but people may run.", ""),
         }
     }
 
@@ -247,6 +249,21 @@ const SPOTS: [Spot; 14] = [
 
 /// Where the player is taken, since when, and whether they were put there yet.
 static GOING: Mutex<Option<(V, Instant, bool)>> = Mutex::new(None);
+
+/// Takes the player to that place.
+pub(super) fn travel(to: V) {
+    *GOING.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, Instant::now(), false));
+}
+/// Whether they are where they were to go, for a moment: the ground has to load.
+pub(super) fn arrived() -> bool {
+    GOING.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|g| g.2 && g.1.elapsed().as_secs_f32() > SETTLES_IN)
+}
+/// Leaves them where they are, with what they have.
+pub(super) fn stay() {
+    *GOING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+const SETTLES_IN: f32 = 2.5;
 /// How long the ground there may take to load (s). Who falls this far below it (m) is put back.
 const LOADS_WITHIN: f32 = 25.0;
 const FELL: f32 = 2.0;
@@ -379,6 +396,19 @@ enum Room {
     Dropped,
 }
 
+/// The title lets the weapon in the hand fall. It can be taken up again. Whether it knows how.
+pub(super) fn drop_weapon(base: usize, player: usize) -> bool {
+    static KNOWN: OnceLock<bool> = OnceLock::new();
+    if !*KNOWN.get_or_init(|| grab::there(base, &[DROP])) {
+        return false;
+    }
+    // Both no: it lies there and is not seen.
+    let args = grab::Args::default().entity(grab::handle(base, player)).yes(true).yes(false);
+    // SAFETY: on the title's own thread with a live player, and the command was checked.
+    unsafe { grab::run(base, DROP, args, 0) };
+    true
+}
+
 /// Drops the gun in the hand if it is of the kind that the new one needs the place of. If not, draws
 /// the one of that kind that was held last.
 fn make_room(base: usize, player: usize, id: u32, hash: u32, far: Room) -> Option<Room> {
@@ -395,9 +425,7 @@ fn make_room(base: usize, player: usize, id: u32, hash: u32, far: Room) -> Optio
         }
         return Some(far);
     }
-    let args = grab::Args::default().entity(grab::handle(base, player)).yes(false).yes(false);
-    // SAFETY: on the title's own thread with a live player, and the command was checked.
-    unsafe { grab::run(base, DROP, args, 0) };
+    drop_weapon(base, player);
     vr::log_msg(&format!("vr: test tools: {held:08x} is dropped for {hash:08x}"));
     Some(Room::Dropped)
 }
@@ -470,7 +498,7 @@ pub fn tick() {
     if base == 0 || ((on | was) == 0 && !waits) {
         return;
     }
-    let Some(player) = read::<usize>(base + PLAYER_SLOT).filter(|&p| p >= 65536 && crate::vehicle::in_world()) else { return };
+    let Some(player) = read::<usize>(base + PLAYER_SLOT).filter(|&p| p >= 65536 && grab::settled(base)) else { return };
     let Some(id) = read::<u32>(player + 0x9c) else { return };
     let called = CALLED.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some((tool, model)) = called {
@@ -489,6 +517,9 @@ pub fn tick() {
     give_wanted(base, player, id);
     let_it_down(base, player);
     go(base, player);
+    if (on | was) & Fireworks.bit() != 0 && !fireworks::tick(base, player, on & Fireworks.bit() != 0) {
+        set(Fireworks, false);
+    }
     // The title sets some of these again.
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if on == was && last.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {

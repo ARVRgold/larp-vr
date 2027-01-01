@@ -1070,13 +1070,51 @@ fn sounds(event: Event, events: &[Event], works: Works) -> &'static [u32] {
     }
 }
 
+/// The title works a pump or a bolt by itself after each shot, and is heard doing it.
+const CYCLES: [u32; 7] = [0x001B_4406, 0x001B_447E, 0x001B_4496, 0x001B_453E, 0x001B_44AE, 0x001B_456E, 0x001B_44C6];
+/// The weapon on which the hand does that instead, and until when that is known (ms).
+static WORKED: (AtomicUsize, AtomicU64) = (AtomicUsize::new(0), AtomicU64::new(0));
+static SOUND: AtomicUsize = AtomicUsize::new(0);
+const SOUND_PROLOGUE: [u8; 7] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53];
+thread_local! {
+    /// This project plays one of them.
+    static OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the title is to be silent about it.
+fn twice(on: usize, sound: u64, worked: (usize, u64), now: u64) -> bool {
+    on != 0 && on == worked.0 && now < worked.1 && CYCLES.contains(&(sound as u32))
+}
+unsafe extern "system" fn sound_hook(on: usize, sound: u64, c: usize, d: usize) -> u64 {
+    if !OURS.get() && twice(on, sound, (WORKED.0.load(Acquire), WORKED.1.load(Acquire)), super::now_ms()) {
+        #[cfg(feature = "lab")]
+        vr::log_msg(&format!("vr: gunplay: not twice: {:x}", sound as u32));
+        return 0;
+    }
+    let original = SOUND.load(Acquire);
+    // SAFETY: the title's own function with the arguments it was called with.
+    unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(usize, u64, usize, usize) -> u64>(original)(on, sound, c, d) }
+}
+
+/// Listens to the title's sounds, for the pump and the bolt.
+///
+/// # Safety
+/// `base` must be the mapped title image base before any title threads start.
+pub unsafe fn install(base: usize) {
+    // SAFETY: by contract; the first bytes are compared.
+    let done = unsafe { larp_loader::detour(base + PLAY_SOUND, &SOUND_PROLOGUE, &[], sound_hook as *const () as usize, &SOUND) };
+    vr::log_msg(&format!("vr: gunplay: sounds heard={:?}", done.map_err(|e| e.to_string())));
+}
+
 fn play(a: &Ammo, name: u32) {
     // Of the weapon's own.
     let sound = 0xFFFF_FFFF_0000_0000 | u64::from(name);
     let base = BASE.load(Acquire);
     // SAFETY: the title's own call on the weapon's sound entity; it fills missing parameters.
     let start = unsafe { std::mem::transmute::<usize, extern "system" fn(usize, u64, usize, usize) -> u64>(base + PLAY_SOUND) };
+    OURS.set(true);
     let _voice = start(a.weapon + 848, sound, 0, 0);
+    OURS.set(false);
     #[cfg(feature = "lab")]
     vr::log_msg(&format!("vr: lab: sound {name:06x} voice={_voice:x}"));
 }
@@ -1299,7 +1337,7 @@ fn mech(points: &[Point], spec: &Spec) -> Option<Mech> {
 }
 
 /// The skeleton the title itself uses for an entity.
-fn title_skeleton(entity: usize) -> Option<(String, usize, usize)> {
+pub(super) fn title_skeleton(entity: usize) -> Option<(String, usize, usize)> {
     let base = BASE.load(Acquire);
     if base == 0 {
         return None;
@@ -1324,7 +1362,8 @@ pub(super) fn muzzle(points: &[Point]) -> Option<V> {
 }
 
 /// The middle of the rear lens of its scope. A scope sits on the rail for it, and its part says no more
-/// than that it is there. A sniper rifle always counts as having one.
+/// than that it is there. A sniper rifle always counts as having one, and a shotgun never: what is on its
+/// rail is a plain sight.
 fn rear_lens(points: &[Point], sniper: bool) -> Option<V> {
     let scoped = points.iter().any(|p| p.first && p.name.starts_with("aap_scope"));
     (scoped || sniper).then(|| {
@@ -1388,6 +1427,12 @@ const MAGAZINE: f32 = 0.25;
 /// A blade or a club: one of the title's weapons, without a barrel or rounds.
 pub(super) fn is_melee(handle: u32) -> bool {
     melee(handle).is_some()
+}
+/// Whether the entity with that number is one of the title's weapons, in a hand or on the ground.
+pub(super) fn on_its_own(id: u32) -> bool {
+    let base = BASE.load(Acquire);
+    // SAFETY: as in `weapon_hash`.
+    base != 0 && heap(unsafe { std::mem::transmute::<usize, extern "system" fn(u32) -> usize>(base + GET_WEAPON) }(id))
 }
 /// Which of the title's weapons is in the hand, if it is this one.
 pub(super) fn hash_of(handle: u32) -> Option<u32> {
@@ -1673,7 +1718,7 @@ pub(super) fn note(player: usize, entity: usize, handle: u32, model: u32) {
                 .and_then(|(s, (_, at, n))| mech(&read_points(*at, *n), s));
             let muzzle = spec.and(skeleton.as_ref()).and_then(|(_, at, n)| muzzle(&read_points(*at, *n)));
             let finger = spec.and(skeleton.as_ref()).and_then(|(_, at, n)| finger(&read_points(*at, *n)));
-            let rear = spec.zip(skeleton.as_ref()).and_then(|(s, (_, at, n))| rear_lens(&read_points(*at, *n), s.sniper));
+            let rear = spec.zip(skeleton.as_ref()).and_then(|(s, (_, at, n))| rear_lens(&read_points(*at, *n), s.sniper).filter(|_| !s.shotgun));
             let parts = mech.zip(skeleton).and_then(|(m, (_, at, n))| find_parts(at, n, &m));
             vr::log_msg(&format!(
                 "vr: gunplay weapon model={model:08x} hash={hash:08x?} name={} ammo={:?} mech={mech:.3?} muzzle={muzzle:.3?} finger={finger:.3?} scope={rear:.3?} parts={}",
@@ -1970,6 +2015,9 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         states.len() - 1
     });
     let state = &mut states[i].1;
+    let by_hand = mech.pump && input.pumped || mech.bolt && input.bolted > 1;
+    WORKED.0.store(if by_hand { ammo.weapon + 848 } else { 0 }, Release);
+    WORKED.1.store(super::now_ms() + 500, Release);
     let out = state.step(&mech, &input);
     // The left palm in the weapon's frame, for `_tools` that reload by themselves.
     #[cfg(feature = "lab")]
@@ -1984,6 +2032,15 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         }
         for (hand, (strength, ms)) in felt(event).into_iter().enumerate().filter(|(_, p)| p.1 != 0) {
             vr::pulse(hand, strength, ms);
+        }
+        if let Some(what) = match event {
+            Event::Fill => Some(outing::Did::Loads),
+            Event::Rack => Some(outing::Did::Racks),
+            Event::Eject => Some(outing::Did::Opens),
+            Event::Seat => Some(outing::Did::Seats),
+            _ => None,
+        } {
+            outing::did(what);
         }
         match event {
             // A magazine leaves the round in the chamber; a cylinder is emptied.
@@ -2478,6 +2535,14 @@ mod tests {
         let (turn, off) = in_hand(m, &USUAL_HOLDS);
         let q = conj(turn);
         (sub(add(sub(m.seat, scale(m.up, below)), [0.0, aside, 0.0]), qrot(q, off)), q)
+    }
+
+    #[test]
+    fn the_title_is_silent_only_for_the_gun_that_was_just_worked_by_hand() {
+        let worked = (7, 500);
+        assert!(CYCLES.iter().all(|&c| twice(7, 0xFFFF_FFFF_0000_0000 | u64::from(c), worked, 400)));
+        assert!(!twice(7, u64::from(CYCLES[0]), worked, 500) && !twice(8, u64::from(CYCLES[0]), worked, 400));
+        assert!(!twice(7, 1, worked, 400) && !twice(0, u64::from(CYCLES[0]), (0, 500), 400));
     }
 
     #[test]

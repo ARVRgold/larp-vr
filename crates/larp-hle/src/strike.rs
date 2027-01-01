@@ -430,6 +430,21 @@ fn share(health: i32, most: i32, hurts: i32) -> (i32, bool) {
     (if out { (health - left).max(0) } else { hurts }, out)
 }
 
+/// A weapon thrown from there to there hurts whom it meets. Where it was then.
+pub(super) fn thrown(base: usize, player: usize, weapon: u32, [from, to]: [V; 2], way: V, around: &[Body]) -> Option<V> {
+    let blow = meets(if BLADES.contains(&weapon) { With::Blade(weapon) } else { With::Club(weapon) }, [from, to], way, around)?;
+    hurt(base, player, &blow);
+    Some(blow.at)
+}
+fn meets(with: With, [from, to]: [V; 2], way: V, around: &[Body]) -> Option<Blow> {
+    let steps = ((length(sub(to, from)) / FIST).ceil() as usize).clamp(1, 40);
+    (1..=steps).find_map(|i| {
+        let at = add(from, scale(sub(to, from), i as f32 / steps as f32));
+        let (body, part) = around.iter().find_map(|b| touched(b, at, FIST).map(|part| (b, part)))?;
+        Some(Blow { who: body.who, part, at, way, hurts: strength(length(way), part, with)?, with, lies: body.lies() })
+    })
+}
+
 /// The title is told of a blow.
 fn hurt(base: usize, player: usize, blow: &Blow) {
     static READY: OnceLock<bool> = OnceLock::new();
@@ -491,6 +506,16 @@ mod tests {
         let at = |i: i32| 0.35 + 0.6 * (1.0 - (i - ticks).abs() as f32 / ticks as f32);
         let with = if closed { With::Fist } else { With::Palm };
         (0..=2 * ticks).filter_map(|i| fist.step(Some([0.0, at(i), height]), [0.0, 0.0, 1.0], &body, with, after(t, 11 * i as u64))).collect()
+    }
+
+    #[test]
+    fn a_thrown_knife_meets_who_is_in_its_way() {
+        let (body, knife) = ([somebody()], With::Blade(BLADES[0]));
+        // Half a metre from one tick to the next: they stand in between.
+        let blow = meets(knife, [[0.0, 0.7, 1.3], [0.0, 1.3, 1.3]], [0.0, 17.0, 0.0], &body).unwrap();
+        assert!(blow.at[1] < 1.0 && blow.hurts as f32 >= CUTS[1], "{} at {:?}", blow.hurts, blow.at);
+        assert!(meets(knife, [[0.0, 0.7, 2.4], [0.0, 1.3, 2.4]], [0.0, 17.0, 0.0], &body).is_none(), "over the head");
+        assert!(meets(knife, [[0.0, 0.7, 1.3], [0.0, 1.3, 1.3]], [0.0, 1.0, 0.0], &body).is_none(), "it only rolls");
     }
 
     #[test]

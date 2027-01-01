@@ -319,9 +319,9 @@ const FACE_SOURCE: u8 = 11;
 /// closing it ([`within_reach`]).
 const GRIP_LOOK: usize = FACE_LOOK + 1;
 const GRIP_PLATFORMS: [&[u8]; 2] = [b"platform_gripl", b"platform_gripr"];
-/// The title's buttons for taking things: Y, and A out of a list of them. And those whose pictures
-/// are the grips': LB and RB.
-const TAKE_SOURCES: [u8; 2] = [4, 6];
+/// The title's buttons for taking things: the direction pad's left for a radio, Y, A out of a list of
+/// them, and RB out of a pack. And those whose pictures are the grips': LB and RB.
+const TAKE_SOURCES: [u8; 4] = [3, 4, 6, 11];
 const GRIP_SOURCES: [u8; 2] = [8, 11];
 
 /// The button at the same place in the other hand: LB and RB, A and X, B and Y.
@@ -360,7 +360,7 @@ pub fn to_the_mouth(on: bool) {
 
 static WITHIN_REACH: AtomicU8 = AtomicU8::new(0);
 
-/// Shows a button for taking things, 4 (Y) or 6 (A), as the grip of the VR hand (0 left, 1 right)
+/// Shows a button for taking things, 3 (left), 4 (Y), 6 (A) or 11 (RB), as the grip of the VR hand (0 left, 1 right)
 /// that has one of them within reach.
 pub fn within_reach(hand: Option<(usize, u8)>) {
     let hand = hand.map_or(0, |(k, source)| 1 + k.min(1) as u8 + (source << 4));
@@ -389,7 +389,7 @@ fn note_shown(source: u8) {
     }
 }
 
-/// Whether the title shows a prompt with the button of that source (4 Y, 5 B, 6 A, 7 X).
+/// Whether the title shows a prompt with the button of that source (3 left, 4 Y, 5 B, 6 A, 7 X).
 pub fn shown(source: u8) -> bool {
     let at = ASKED_FOR.get(usize::from(source)).map_or(0, |at| at.load(Ordering::Relaxed));
     at != 0 && now_ms().saturating_sub(at) < 200
@@ -2039,7 +2039,7 @@ mod tests {
                 let grip = super::PAD_ICONS[usize::from(super::GRIP_SOURCES[k])];
                 assert_eq!(super::controls(grip), Some(&[[PadControl::LeftShoulder, PadControl::RightShoulder][k]][..]));
                 assert_eq!(shown(&super::icon_class(platform, take)), shown(&super::icon_class(super::alternate_platform(None), grip)));
-                assert_eq!(classes.iter().filter(|(_, name)| name.starts_with(platform)).count(), 2);
+                assert_eq!(classes.iter().filter(|(_, name)| name.starts_with(platform)).count(), super::TAKE_SOURCES.len());
                 let mut names = Vec::new();
                 super::add_gameplay_caps(&mut names, take, u64::MAX, driving_icons, u64::MAX, 0, true);
                 assert!(names[super::GRIP_LOOK + k - super::FOOT_LOOK].starts_with(platform) && names.len() + super::FOOT_LOOK == super::LOOK_MARKERS.len());

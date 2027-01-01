@@ -2,6 +2,9 @@
 //! lies there, things on a shelf and whatever else says "hold Y". With a free hand next to a thing
 //! the prompt shows that hand's grip in the place of Y, and closing it holds the button. Out of a
 //! list ("A: a chocolate bar, B: back") the grip takes what is chosen. Y and A do so as ever.
+//! A hand on a radio that can be turned on opens its stations, the title's left of the direction pad.
+//! And of the weapons on the ground the hand takes the one it reaches for: the title's own button only
+//! takes the one that lies nearest to the player, so that is where it is put first.
 use super::*;
 use vr::Presses;
 
@@ -10,14 +13,27 @@ use vr::Presses;
 pub(super) const NEXT_TO: f32 = 0.22;
 pub(super) const LIES: f32 = 0.45;
 pub(super) const LARGE: f32 = 2.5;
+/// What a prompt next to furniture means: something no larger than this, this near to the palm (m).
+pub(super) const SMALL: f32 = 0.45;
+pub(super) const SMALL_AT: f32 = 0.16;
+/// A radio is no flat thing like the magazine beside it, no furniture, and longer than it is wide
+/// or high, by its box.
+pub(super) fn like_a_radio(size: [f32; 3]) -> bool {
+    let (least, most) = size.iter().fold((f32::MAX, 0.0f32), |(l, m), &s| (l.min(s), m.max(s)));
+    (0.07..0.6).contains(&least) && most < 0.6 && most > 1.4 * least
+}
+pub(super) const RADIO_AT: f32 = 0.12;
 /// The title's buttons as [`larp_game::prompts`] numbers them.
-const Y: u8 = 4;
+pub(super) const LEFT: u8 = 3;
+pub(super) const Y: u8 = 4;
 const B: u8 = 5;
 const A: u8 = 6;
+const RB: u8 = 11;
 /// The title's button is held for as long as the grip, at least and at most so long.
 const LEAST: Duration = Duration::from_millis(250);
 const MOST: Duration = Duration::from_millis(1800);
 const CHOOSES_MS: u64 = 120;
+const OPENS_MS: u64 = 200;
 /// Each tick of the title says again that it is held.
 const KEEP_MS: u64 = 160;
 /// So long after the grip took something a list is what it opened, until it is gone for this long.
@@ -39,6 +55,8 @@ pub(super) struct Take {
     listed: Option<Instant>,
     /// Which hand's grip the prompt shows.
     pub reaches: [bool; 2],
+    /// Which hand is on a radio.
+    pub plays: [bool; 2],
 }
 
 /// What one moment asks for.
@@ -51,7 +69,7 @@ struct Given {
 }
 
 impl Take {
-    pub(super) const NONE: Self = Self { takes: None, asked: None, listed: None, reaches: [false; 2] };
+    pub(super) const NONE: Self = Self { takes: None, asked: None, listed: None, reaches: [false; 2], plays: [false; 2] };
 
     /// `near`: how far each free hand is from something it could take. `pressed`, `closed`: the grips.
     /// `shown`: whether there are prompts with Y, B and A.
@@ -91,12 +109,22 @@ impl Take {
         given
     }
 
-    /// After the title's tick, as [`Take::step`].
-    pub(super) fn tick(&mut self, near: [Option<f32>; 2], pressed: [bool; 2], closed: [bool; 2], now: Instant) {
+    /// After the title's tick, as [`Take::step`]. `radio`: how far each free hand is from one.
+    /// `packs`: the hand that can take one out of a pack.
+    pub(super) fn tick(&mut self, near: [Option<f32>; 2], radio: [Option<f32>; 2], pressed: [bool; 2], closed: [bool; 2], packs: Option<usize>, now: Instant) {
         let on = vr::hand_take() != 0;
-        let was = self.reaches;
-        let given = self.step(if on { near } else { [None; 2] }, pressed, closed, [Y, B, A].map(larp_game::prompts::shown), now);
-        larp_game::prompts::within_reach(given.shows);
+        let was: [bool; 2] = std::array::from_fn(|k| self.reaches[k] || self.plays[k]);
+        let turns = on && larp_game::prompts::shown(LEFT);
+        self.plays = radio.map(|far| turns && far.is_some());
+        let near = std::array::from_fn(|k| near[k].filter(|_| on && !self.plays[k]));
+        let given = self.step(near, pressed, closed, [Y, B, A].map(larp_game::prompts::shown), now);
+        let plays = (0..2).find(|&k| self.plays[k]);
+        larp_game::prompts::within_reach(given.shows.or(plays.map(|k| (k, LEFT))).or(packs.map(|k| (k, RB))));
+        if let Some(k) = (0..2).find(|&k| self.plays[k] && pressed[k]) {
+            vr::log_msg(&format!("vr: take: hand {k} turns to the radio"));
+            vr::press(Presses::Left, OPENS_MS);
+            vr::pulse(k, 0.7, 60);
+        }
         if given.y {
             vr::press(Presses::Y, KEEP_MS);
         }
@@ -107,8 +135,62 @@ impl Take {
             vr::log_msg(&format!("vr: take: hand {k} takes what the prompt says, near={near:.2?} list={}", given.a));
             vr::pulse(k, 0.7, 60);
         }
-        for k in (0..2).filter(|&k| self.reaches[k] && !was[k]) {
+        for k in (0..2).filter(|&k| (self.reaches[k] || self.plays[k]) && !was[k]) {
             vr::pulse(k, 0.35, 50);
+        }
+    }
+}
+
+/// The title's button for a weapon on the ground, LB.
+const LB: u8 = 8;
+/// So long the title may take to pick up what lies at the player's feet by itself, and altogether.
+const BY_ITSELF: Duration = Duration::from_millis(300);
+const PICKS_WITHIN: Duration = Duration::from_millis(4000);
+
+struct Pick {
+    since: Instant,
+    entity: usize,
+    id: u32,
+    /// What the player had before.
+    had: Vec<u32>,
+    asked: bool,
+}
+
+/// A weapon on the ground that a hand closed on.
+pub(super) struct Picks(Option<Pick>);
+
+impl Picks {
+    pub(super) const NONE: Self = Self(None);
+
+    /// The hand closed on that one.
+    pub(super) fn take(&mut self, base: usize, player: usize, entity: usize, now: Instant) {
+        if !arsenal::known(base) {
+            return;
+        }
+        let (Some(me), Some(id), Some(at)) = (read::<u32>(player + 0x9c), read::<u32>(entity + 0x9c), read::<[f32; 4]>(player + 0x70).map(world)) else { return };
+        let put = grab::fling(base, entity, add(at, [0.0, 0.0, 0.3]), [0.0; 3]);
+        vr::log_msg(&format!("vr: take: the weapon {id:x} on the ground, put={put}"));
+        self.0 = Some(Pick { since: now, entity, id, had: arsenal::carried(base, me), asked: false });
+    }
+
+    /// After the title's tick: it goes into the hand as soon as the player has it.
+    pub(super) fn tick(&mut self, base: usize, player: usize, now: Instant) {
+        let Some(p) = self.0.as_mut() else { return };
+        let passed = now.saturating_duration_since(p.since);
+        let Some(me) = read::<u32>(player + 0x9c).filter(|_| passed < PICKS_WITHIN) else {
+            vr::log_msg(&format!("vr: take: the weapon stays there, asked={} offered={}", p.asked, larp_game::prompts::shown(LB)));
+            self.0 = None;
+            return;
+        };
+        if let Some(new) = arsenal::carried(base, me).into_iter().find(|h| !p.had.contains(h)) {
+            let held = arsenal::in_hand(base, player) == new || arsenal::hold(base, me, new);
+            vr::log_msg(&format!("vr: take: {new:08x} after {} ms, held={held}", passed.as_millis()));
+            vr::pulse(1, 0.6, 50);
+            self.0 = None;
+        } else if passed > BY_ITSELF && !p.asked && read::<u32>(p.entity + 0x9c) == Some(p.id) && larp_game::prompts::shown(LB) {
+            // There is no place for one more: its button takes this one for another.
+            p.asked = true;
+            vr::press(Presses::Leafs, 150);
         }
     }
 }
@@ -116,6 +198,14 @@ impl Take {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_radio_is_told_from_what_stands_beside_it() {
+        // The one on the table, and a small one.
+        assert!(like_a_radio([0.49, 0.24, 0.27]) && like_a_radio([0.25, 0.1, 0.15]));
+        // A chair, a magazine, a kettlebell.
+        assert!(![[0.55, 0.61, 0.91], [0.23, 0.3, 0.02], [0.27, 0.23, 0.31]].into_iter().any(like_a_radio));
+    }
 
     #[test]
     fn the_grip_next_to_a_thing_holds_the_prompts_button() {

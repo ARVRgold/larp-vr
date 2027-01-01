@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use larp_gpu::vr;
 
 use super::start::{self, Item};
+use crate::arm_ik::testing::{self, Tool};
 use super::{
     BACK, CONFIRM, CONTROLS_PAGE, ControlRow, DOWN, LEARN_PAGE, LEFT, Pick, RIGHT, START_PAGE, State, Target, Tone, UP, VR_ADV_PAGE,
     VR_PAGE, VrRow, When, apply_control_choice, change, control_choice_count, control_choice_text, control_current_idx, control_row_view,
@@ -333,6 +334,8 @@ pub(super) fn said(s: &State) -> Option<(String, Tone)> {
         ("In a moment.", Tone::Later)
     } else if restarts(s, item) {
         ("Saved, needs a restart.", Tone::Later)
+    } else if item == Item::Vr(VrRow::Test(Tool::Fireworks)) {
+        (if testing::is_on(Tool::Fireworks) { "Look up!" } else { "Over." }, Tone::Now)
     } else if matches!(item, Item::Vr(VrRow::Test(_))) {
         ("Until you quit the game.", Tone::Now)
     } else {

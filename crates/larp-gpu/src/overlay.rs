@@ -986,7 +986,7 @@ fn squeeze_of(_width: u32, _height: u32) -> (u32, u32) {
     (4096, 4096)
 }
 
-pub(crate) use copy::{HeadSheet, SheetNow, record, record_vr_hud, record_vr_screen, sheet_shows};
+pub(crate) use copy::{HeadSheet, SheetNow, menu_button, record, record_vr_hud, record_vr_screen, sheet_shows};
 
 /// A painted picture blended over the back buffer by each pixel's alpha:
 /// one triangle whose pixel shader reads the picture from an upload
@@ -1458,6 +1458,12 @@ mod copy {
             self.at = at;
             SheetNow::New(pixels)
         }
+    }
+
+    /// The button under the title's own menu as [`HeadSheet`] has its pixels.
+    pub(crate) fn menu_button(size: (u32, u32), lit: bool) -> Option<Vec<u8>> {
+        let picture = super::settings_skin::button(size, "VR Menu", lit)?;
+        sheet(&[([0, 0], &picture)], [0, 0, size.0, size.1]).map(|(_, pixels)| pixels)
     }
 
     /// `panels` with their left top corners on one sheet that holds them all: where it is, and its

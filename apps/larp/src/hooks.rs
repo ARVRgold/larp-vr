@@ -1603,6 +1603,8 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
         larp_hle::arm_ik::bump::tick();
         larp_hle::arm_ik::atwheel::tick();
         larp_hle::arm_ik::testing::tick();
+        larp_hle::arm_ik::outing::tick();
+        larp_hle::mouselook::hover_tick();
         #[cfg(feature = "lab")]
         larp_hle::arm_ik::lab::tick();
         // SAFETY: the title's own lookup, checked when it was stored.

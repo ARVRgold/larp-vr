@@ -3147,7 +3147,7 @@ const ENTRY_SCAN_PACK_ENTITIES: &[u8] = &[
 /// `dl67..=dl82` re-test with per-eye isolated `depth_pyramid` `0x100` & 0.000 mm
 /// `hk_meshlet_cull_upload_cb`) recovers any rare cross-eye false occlusions cleanly!
 fn cull_dl83_hiz_zero() -> bool {
-    false
+    crate::vr::lab_bits() & 4 != 0
 }
 
 /// Zero `+924` (`128x72` Union CPU SoftOcclusion) inside shared-Union `dl83` (`InstanceCulling`).
@@ -3159,7 +3159,7 @@ fn cull_dl83_softocc_zero() -> bool {
 /// Default `false`: `hk_meshlet_cull_upload_cb` fixes `dl65`'s `cb+0x8C` (`PrevViewProj`) to
 /// 0.000 mm eye-relative alignment against THIS EYE's isolated `depth_pyramid` (`0x100`).
 fn cull_dl65_hiz_zero() -> bool {
-    false
+    crate::vr::lab_bits() & 8 != 0
 }
 
 /// Zero current-frame per-eye `depth_pyramid` inside `dl66..=dl82` & `dl12..=dl14` meshlet culling.
@@ -3167,7 +3167,7 @@ fn cull_dl65_hiz_zero() -> bool {
 /// exact current-frame asymmetric `depth_pyramid`, and `hk_meshlet_cull_upload_cb` strips the
 /// 2×-IPD shift on `cb+0x8C` (`CurViewProj`) to 0.000 mm!
 fn cull_gbuf_hiz_zero() -> bool {
-    false
+    crate::vr::lab_bits() & 16 != 0
 }
 
 #[inline]
@@ -3326,13 +3326,13 @@ unsafe extern "system" fn hk_meshlet_cull_get_hiz() -> usize {
 /// Bitmask of main-view `128x72` CPU SoftOcc occluder layers to KEEP (`mask`, default `7`):
 /// bit 0 (`1`) = static mesh occluders, bit 1 (`2`) = static box occluders, bit 2 (`4`) = interior/portal quads.
 fn softocc_keep_mask() -> u32 {
-    7
+    if crate::vr::lab_bits() & 1 != 0 { 0 } else { 7 }
 }
 
 /// Bitmask of `eEntityType` (`(flags >> 16) & 0xF`) exempted from `128x72` CPU SoftOcc in `fwScan`
 /// (`layers`, default `0x200` = `1 << 9` = `CLightEntity`).
 fn softocc_bypass_type_mask() -> u32 {
-    1 << 9
+    if crate::vr::lab_bits() & 2 != 0 { 0xFFFF } else { 1 << 9 }
 }
 
 #[inline]

@@ -155,7 +155,7 @@ fn mark(what: &AtomicU64, on: bool) {
 }
 
 /// The picture is the scope's, which has a kick of its own.
-pub(super) fn open() -> bool {
+pub fn open() -> bool {
     is(&OPEN)
 }
 

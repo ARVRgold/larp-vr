@@ -1,8 +1,9 @@
 //! The right controller as a laser pointer on the title's weapon wheel, which it draws in the
 //! middle of its HUD. The title takes a slot for the way the right stick is pushed, so what the
-//! laser points at becomes that.
+//! laser points at becomes that. A radio's stations stand in a row above the middle of the same HUD.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::openxr::{XrPosef, XrQuaternionf};
@@ -21,6 +22,41 @@ static AT: Mutex<Option<([f32; 2], Instant)>> = Mutex::new(None);
 pub fn wheel_pointed() -> Option<[f32; 2]> {
     let at = *AT.lock().unwrap_or_else(|e| e.into_inner());
     at.filter(|(_, when)| when.elapsed() < Duration::from_millis(100)).map(|(way, _)| way)
+}
+
+/// In a radio's row of five: how far they are apart, how high above the middle and how large, in
+/// parts of the HUD's width. To their right, at this height, is the volume.
+const APART: f32 = 0.0643;
+const ROW: f32 = 0.236;
+const HALF: f32 = 0.036;
+const VOLUME: [f32; 2] = [0.21, 0.223];
+
+/// What of a radio the laser is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Station {
+    /// One so many to the right of the one in the middle.
+    Row(i32),
+    Volume,
+}
+static STATIONS: AtomicBool = AtomicBool::new(false);
+static STATION: Mutex<Option<(Station, Instant)>> = Mutex::new(None);
+/// What is open is a radio's row, not the weapon wheel.
+pub fn set_stations_open(on: bool) {
+    STATIONS.store(on, Ordering::Relaxed);
+}
+pub fn station_pointed() -> Option<Station> {
+    let at = *STATION.lock().unwrap_or_else(|e| e.into_inner());
+    at.filter(|(_, when)| when.elapsed() < Duration::from_millis(100)).map(|(station, _)| station)
+}
+
+/// `at` from the middle of the HUD, in parts of its width.
+fn station(x: f32, y: f32) -> Option<Station> {
+    let k = (x / APART).round();
+    if k.abs() <= 2.0 && (y - ROW).abs() < HALF {
+        Some(Station::Row(k as i32))
+    } else {
+        ((x - VOLUME[0]).abs() < 0.045 && (y - VOLUME[1]).abs() < 0.012).then_some(Station::Volume)
+    }
 }
 
 #[derive(Default)]
@@ -46,7 +82,9 @@ impl WheelPointer {
         self.moved |= (0..3).map(|i| first[i] * way[i]).sum::<f32>() < TURNS;
         let [u, v] = quad_ray_uv(hand, way, pose, w, h)?;
         let [x, y] = [(u - 0.5) * w, (0.5 - v) * h];
-        *AT.lock().unwrap_or_else(|e| e.into_inner()) = push(x, y, w).filter(|_| self.moved).map(|p| (p, Instant::now()));
+        let row = STATIONS.load(Ordering::Relaxed);
+        *AT.lock().unwrap_or_else(|e| e.into_inner()) = push(x, y, w).filter(|_| self.moved && !row).map(|p| (p, Instant::now()));
+        *STATION.lock().unwrap_or_else(|e| e.into_inner()) = station(x / w, y / w).filter(|_| row).map(|s| (s, Instant::now()));
         let on = q_rotate(q_norm(pose.orientation), [x, y, 0.0]);
         Some([pose.position.x + on[0], pose.position.y + on[1], pose.position.z + on[2]])
     }
@@ -67,6 +105,16 @@ pub(super) fn in_head(at: [f32; 3], eyes: [f32; 3], head: XrQuaternionf) -> [f32
 mod tests {
     use super::*;
     use crate::vr::openxr::XrVector3f;
+
+    #[test]
+    fn a_radios_stations_are_where_the_title_shows_them() {
+        // Measured in a picture of it.
+        for (x, k) in [(-0.129, -2), (-0.064, -1), (-0.001, 0), (0.064, 1), (0.128, 2)] {
+            assert!([0.215, 0.236, 0.26].iter().all(|&y| station(x, y) == Some(Station::Row(k))));
+        }
+        assert_eq!(station(0.201, 0.223), Some(Station::Volume));
+        assert!(station(0.0, 0.18).is_none() && station(0.0, 0.0).is_none() && station(0.3, 0.236).is_none());
+    }
 
     fn turn(yaw: f32, pitch: f32) -> XrQuaternionf {
         let ((sy, cy), (sp, cp)) = ((yaw.to_radians() * 0.5).sin_cos(), (pitch.to_radians() * 0.5).sin_cos());

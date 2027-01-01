@@ -5115,7 +5115,10 @@ fn constants_of_eye(handle: u64) -> Option<crate::vr::dual::own_origin::Global> 
     }
     let at = crate::pieces::readable(address, GLOBAL as u64, crate::pieces::Reader::Fill);
     // SAFETY: the title's constants, which the bind reads as well.
-    for_the_eye(unsafe { (at as *const Global).read_unaligned() })
+    let global = unsafe { (at as *const Global).read_unaligned() };
+    #[cfg(feature = "lab")]
+    crate::vr::dual::own_origin::lab_tells(&global);
+    for_the_eye(global)
 }
 
 /// Resolve before taking a dynamic slot. A refused upload leaves the
@@ -7167,7 +7170,11 @@ impl State {
                     }
                 }
             }
-            if let Some(global) = stage.own_origin.filter(|_| crate::vr::water_depth() == 1) {
+            #[cfg(feature = "lab")]
+            let skipped = stage.own_origin.is_some() && crate::vr::dual::own_origin::lab_skips(&stage.shader.hash);
+            #[cfg(not(feature = "lab"))]
+            let skipped = false;
+            if let Some(global) = stage.own_origin.filter(|_| crate::vr::water_depth() == 1 && !skipped) {
                 self.eye_constants(list, stage, compute, global);
             }
             if let Some(pending) = &pending_cache {
@@ -10600,6 +10607,13 @@ impl State {
                 .stages
                 .iter()
                 .find(|s| std::ptr::eq(s.translated(), t))
+                .filter(|_s| {
+                    #[cfg(feature = "lab")]
+                    let skipped = _s.own_origin.is_some() && crate::vr::dual::own_origin::lab_skips(&_s.shader.hash);
+                    #[cfg(not(feature = "lab"))]
+                    let skipped = false;
+                    !skipped
+                })
                 .and_then(|s| s.own_origin)
                 .filter(|global| global.0 == slot && crate::vr::water_depth() == 1)
                 .and_then(|global| self.eye_entry(list, host, heap_key, table, global.1));

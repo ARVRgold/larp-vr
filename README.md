@@ -4,14 +4,14 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 
 ![The menu's Start and Learn pages](https://raw.githubusercontent.com/ARVRgold/larp-vr/pr-images/fork-menu.jpg)
 
-> **There is no release here yet, only the source.** It is based on LARP-VR v0.9.44, for Native Stereo and tested with a Quest 3 and an RTX 5070 Ti. The new menu, the tutorial and the gun grip have been tested with a simulated headset only.
+> **There is no release here yet, only the source.** It is based on LARP-VR v0.9.44, for Native Stereo and tested with a Quest 3 and an RTX 5070 Ti. Other cards and headsets have not been tried.
 
 ## What is different
 
 **Menu and controls**
 - **Start page:** the eight things you need most are large buttons at the top, all other settings follow below. Nothing is removed. Point at any setting to read what it does. An X closes the menu.
-- **Learn page:** what every button does, and a practice that shows one thing at a time while you play and goes on when you have done it.
-- **Laser pointer** on the menu, and both grips together stay out of the game while you open it.
+- **Learn page:** what every button does, and a practice that shows one thing at a time and goes on when you have done it. It takes you to a lonely beach where six guns lie in the sand, to a store or to a street. Your game is saved before and loaded again at the end, so nothing you do there counts.
+- **Laser pointer** on the menu, and both grips together stay out of the game while you open it. The laser also works on the game's own menu: point and pull the trigger. The **VR Menu** button under it closes that menu and opens this one.
 - **Quest button names** in the game's hints: LG and RG for the grips (*Buttons in the Game's Hints*).
 - **One job per hand:** the right hand has the weapons, the left hand the phone, the D-pad and the magazines. A short squeeze of the right grip draws or puts away, holding it opens the weapon wheel. The right stick click crouches, held it takes cover. *Classic* keeps the earlier buttons, with their own choices for the phone and the D-pad.
 - *Phone:* in the left hand, on the left grip and stick, whose click selects as A does, B goes back, and holding the right grip still opens the weapon wheel. Or in the right hand, opened with B.
@@ -20,12 +20,13 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **In a plane or a helicopter** the grips are the controls, wherever your hands are. Right grip: the stick, by tilting your hand. Left grip: the collective of a helicopter, up and down, or the throttle of a plane, forward and back, which stays where you leave it. The right stick turns the nose to the side, as do X and B. With both hands on the controls the right trigger shoots and the left one aims. Without a grip the usual buttons fly (*Flying By Hand*).
 - **This menu hangs in the world:** the game stays around you while you change a setting, so you see at once what it does. It stays where you opened it and comes after you when you look away (*This Menu*). The first time it opens by itself and tells you how to close it.
 - **Weapon wheel:** point at a weapon with a laser from your hand, or use the stick.
-- *Holsters:* each weapon has its own place: pistols at the hips, long guns behind the shoulders, knives and grenades at the chest. Close the right grip there to draw one or put it away. *Last Weapon* has the right hip and shoulder only.
+- *Holsters:* each weapon has its own place: pistols at the hips, long guns behind the shoulders, knives and grenades at the left hip. Close the right grip there to draw one or put it away. *Last Weapon* has the right hip and shoulder only.
 
 **Hands and body**
-- **Reload by hand:** take a magazine at your belt and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses whether the new one comes from your belt or waits under the gun, and how much helps your hand.
-- **Loose things** can be picked up, carried and thrown with either hand. So can the goods on shop shelves; what stands on them comes down with them. A small hand marks what is near, and turns pink when you can take it.
+- **Reload by hand:** take a magazine from your left pocket and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses how much helps your hand.
+- **Loose things** can be picked up, carried and thrown with either hand. So can the goods on shop shelves; what stands on them comes down with them. A small hand marks what is near, and turns pink when you can take it. Whatever the game lets you pick up with Y can be taken by closing the grip next to it, and a gun on the ground the same way.
 - **Doors** follow the hand that holds them, and open for one that pushes.
+- **Radios:** close the grip on one and its stations stay open. Point at one and pull the trigger, and once more to turn it on. B closes them.
 - **People:** with empty hands, close a grip on someone to grab them. Someone knocked out is searched with a short squeeze. Keep the grip closed and that arm, leg or shirt stays in your hand: the limp body hangs from it, drags along behind you, and flies when you swing it and let go. *People by Hand* can also carry them on the shoulder instead, the way the game does.
 - **A gun pointed at someone threatens them**, without the left trigger (*Pointing Threatens*).
 - **Real punches:** hold a trigger and swing. A fist hurts whoever it meets, where it meets them, as much as it is fast, and enough of them knock someone out. An open hand pushes people away. Hold both fists before your face to block. Run into someone and they stagger (*People Stagger*). *Real Punches* turns this off and brings back the game's own punch.
@@ -35,7 +36,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Pistols** are drawn a little larger (*Pistol Size*), and a flick of the wrist spins them on your finger until you squeeze the grip (*Spin Pistols*).
 - **Guns lie in the hand** the way the game's own animation holds them. *Gun Grip* brings back the earlier hold.
 - **Knives** point forward out of the fist and cut whatever the blade passes, without the trigger (*Knife Grip*, *Real Blades*).
-- **Grenades and bottles** fly the way your hand swings: hold the right trigger, swing, let go (*Real Throws*).
+- **Grenades, bottles and knives** fly where your hand points when you pull the trigger and let go. Swing your arm as you let go and they fly that way, faster (*Real Throws*).
 - **Parachute by hand:** close a grip and pull down to open it. Then each closed hand holds a line: pull the left one to turn left, the right one to turn right, both to brake.
 - **Binoculars and other tools** also sit as the game holds them.
 - **The wrist watch stays on the wrist**, with its dial and strap.

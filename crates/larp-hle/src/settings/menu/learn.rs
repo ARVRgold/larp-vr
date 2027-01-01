@@ -12,6 +12,8 @@ use larp_gpu::overlay::{self, Band, Panel, Row, Tone, pad};
 use larp_gpu::vr;
 
 use crate::arm_ik::chute::{self, Air, Lines};
+use crate::arm_ik::outing::{self, Did, Scene, Status};
+use crate::arm_ik::testing::Tool;
 use super::start::{BUTTON_LAYOUT, Big, Item, Line};
 use super::{ControlRow, LEARN_PAGE, State, VrRow, close, row, rule, span, wrap};
 
@@ -179,7 +181,7 @@ fn keys() -> Vec<(&'static str, Vec<Key>)> {
         ("Menus and view", vec![
             key("Both grips + X", "This menu", BOTH | pad::X, "Opens and closes this menu anywhere in the game."),
             key("Both grips + Y", "Recenter the view", BOTH | pad::Y, "Sit or stand the way you play and look ahead. Hold both grips and press Y: the view then faces that way."),
-            key("Menu button, left hand", "Pause menu", pad::MENU, "The game's own menu, with the map, saving and settings. If SteamVR takes this button for itself, both grips + A do the same."),
+            key("Menu button, left hand", "Pause menu", pad::MENU, "The game's own menu: map, saving, settings. Point and pull the trigger there too. The button under it leads here. If SteamVR takes this button, both grips + A do the same."),
         ]),
         ("On foot", foot),
         ("Phone, map and D-pad", phone),
@@ -384,7 +386,7 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         ("Menus and view", vec![
             key("Both grips + X", "This menu", BOTH | pad::X, "Opens and closes this menu anywhere in the game. In a vehicle squeeze both grips at the same moment."),
             key("Both grips + Y", "Recenter the view", BOTH | pad::Y, "Sit or stand the way you play and look ahead. Hold both grips and press Y: the view then faces that way."),
-            key("Menu button, left hand", "Pause menu", pad::MENU, "The game's own menu, with the map, saving and settings. If SteamVR takes this button for itself, both grips + A do the same."),
+            key("Menu button, left hand", "Pause menu", pad::MENU, "The game's own menu: map, saving, settings. Point and pull the trigger there too. The button under it leads here. If SteamVR takes this button, both grips + A do the same."),
             key("Left grip, right grip", "Game menus: change tab", BOTH, "In the game's own menus: left for the tab before, right for the next one. The game shows them as LG and RG, or LB and RB."),
         ]),
         ("On foot", foot),
@@ -439,7 +441,7 @@ fn swings() -> Key {
 
 fn throws() -> Key {
     key("Right trigger with a grenade", "Throw", pad::RIGHT_TRIGGER, if vr::hand_throws() != 0 {
-        "A grenade or a bottle: hold the trigger, swing your arm and let go of the trigger. It flies the way you swing. Do not hold a grenade for long."
+        "A grenade, a bottle or a knife: point with your hand, pull the trigger and let go. Swing your arm as you let go to throw it further. Do not hold a grenade for long."
     } else {
         "A grenade or a bottle: hold the trigger and let go. It flies to where you look. Do not hold a grenade for long."
     })
@@ -469,7 +471,7 @@ fn all_keys() -> Vec<Key> {
 pub(super) fn lines(s: &State) -> Vec<Line> {
     let (name, about) = match &s.menu.lesson.practice {
         Some(_) => ("Stop practising", ["You can start again at any time.", ""]),
-        None => ("Practise now", ["Shows one thing at a time while you play", "and goes on when you have done it."]),
+        None => ("Practise now", ["Takes you to a beach, a store and a car,", "and back. Nothing you do there is kept."]),
     };
     let second = if s.menu.lesson.practice.is_some() {
         Big { item: Item::Skip, name: "Next step", about: ["Leaves out the step it shows now.", ""] }
@@ -490,7 +492,7 @@ pub(super) fn lines(s: &State) -> Vec<Line> {
     let mut lines = vec![Line::Big(vec![Big { item: Item::Practice, name, about }, second]), Line::Big(own)];
     if s.menu.lesson.practice.is_none() {
         lines.push(Line::Big(vec![
-            Big { item: Item::Course(Course::Weapons), name: "Practise weapons", about: ["The wheel, aiming, reloading by hand", "and the places on your body."] },
+            Big { item: Item::Course(Course::Weapons), name: "Practise weapons", about: ["Six guns in the sand: shoot and reload", "each by hand. Then back to your game."] },
             Big { item: Item::Course(Course::Flying), name: "Practise flying", about: ["Planes and helicopters, the jump", "and the parachute."] },
         ]));
     }
@@ -506,12 +508,15 @@ pub(super) fn lines(s: &State) -> Vec<Line> {
     lines
 }
 
+const AWAY_FROM_IT: &str = "Your game is saved first and comes back at the end: nothing of the practice is kept. Best between two missions. A small board shows the button to press. Both grips + B leaves a step out.";
+
 /// A setting's name, value and explanation, for what is not one.
 pub(super) fn view(s: &State, item: Item) -> (&'static str, String, String) {
     match item {
         Item::Key(i) => all_keys().into_iter().nth(i).map_or(("", String::new(), String::new()), |k| (k.on, k.does.to_owned(), k.about.to_owned())),
-        Item::Course(_) => ("", String::new(), "The menu closes and a small board shows both controllers with the button to press. Do what it says, and it goes on by itself. Both grips + B leaves a step out.".into()),
-        Item::Practice => ("", s.menu.lesson.practice.as_ref().map_or(String::new(), Practice::place), "The menu closes and a small board shows both controllers with the button to press. Do what it says, and it goes on by itself. Both grips + B leaves a step out.".into()),
+        Item::Course(Course::Flying) => ("", String::new(), "The menu closes and a small board shows both controllers with the button to press. Do what it says, and it goes on by itself. Both grips + B leaves a step out.".into()),
+        Item::Course(_) => ("", String::new(), AWAY_FROM_IT.into()),
+        Item::Practice => ("", s.menu.lesson.practice.as_ref().map_or(String::new(), Practice::place), AWAY_FROM_IT.into()),
         Item::Learn => ("", String::new(), "Opens the page with every button. Start there if you are new to this mod.".into()),
         Item::Tools => ("", String::new(), "Goes down to them: weapons and vehicles at once, ammunition that does not run out, no danger and no police.".into()),
         Item::Find => ("", String::new(), "Goes down to the alphabet and to what the settings are about. Choose one and the settings for it follow.".into()),
@@ -531,19 +536,27 @@ pub(super) fn controllers(on: Option<Item>) -> Row {
 pub(super) fn press(s: &mut State, item: Item) {
     match item {
         Item::Practice if s.menu.lesson.practice.is_some() => {
-            s.menu.lesson.practice = None;
+            let tour = s.menu.lesson.practice.take().is_some_and(|p| p.tour);
             s.menu.note = Some("Practice stopped.".to_owned());
+            if tour {
+                outing::end();
+                close(s);
+            }
         }
         Item::Practice | Item::Course(_) => {
             let course = if let Item::Course(course) = item { course } else { Course::All };
-            s.menu.lesson.practice = Some(Practice::new(course));
+            let practice = Practice::tour(course);
+            if practice.tour {
+                outing::begin();
+            }
+            s.menu.lesson.practice = Some(practice);
             s.menu.lesson.first = false;
             close(s);
         }
         Item::Skip => {
             let over = s.menu.lesson.practice.as_mut().is_some_and(|p| !p.next());
-            if over {
-                s.menu.lesson.practice = None;
+            if over && s.menu.lesson.practice.take().is_some_and(|p| p.tour) {
+                outing::end();
             }
             s.menu.lesson.first = false;
             close(s);
@@ -575,6 +588,14 @@ struct Now {
     air: bool,
     falls: Air,
     lines: Lines,
+    /// The kind of gun in the hand, where the practice gives some, and a scope to look through.
+    kind: Option<Tool>,
+    scope: bool,
+    /// Something to eat or drink is in a hand.
+    food: bool,
+    /// How often each was done, and shot: since the step began, for the step.
+    did: outing::Counts,
+    shots: u32,
 }
 
 impl Now {
@@ -596,7 +617,21 @@ impl Now {
             air: play && crate::vehicle::seat() == crate::vehicle::Seat::AircraftPilot,
             falls: if play { chute::air() } else { Air::No },
             lines: chute::pulled(),
+            kind: outing::gun(),
+            scope: crate::arm_ik::scope::open(),
+            food: (0..2).any(crate::arm_ik::food::full),
+            did: outing::counts(),
+            shots: crate::arm_ik::gunplay::shots(),
         }
+    }
+
+    fn has_done(&self, what: Did) -> bool {
+        self.did[what as usize] != 0
+    }
+
+    /// What was counted since `from`.
+    fn since(&self, from: (outing::Counts, u32)) -> Self {
+        Self { did: std::array::from_fn(|i| self.did[i].wrapping_sub(from.0[i])), shots: self.shots.wrapping_sub(from.1), ..*self }
     }
 
     fn both(&self) -> bool {
@@ -634,10 +669,13 @@ struct Step {
     hold_ms: u64,
     /// What has to be so before, and what to do about it.
     first: Option<(fn(&Now) -> bool, &'static str)>,
+    /// Where it is held, and the gun it is about.
+    at: Option<Scene>,
+    with: Option<Tool>,
 }
 
 const fn step(on: &'static str, does: &'static str, lit: u32, hold_ms: u64, done: fn(&Now) -> bool) -> Step {
-    Step { on, does, lit, done, hold_ms, first: None }
+    Step { on, does, lit, done, hold_ms, first: None, at: None, with: None }
 }
 
 const FOOT: (fn(&Now) -> bool, &str) = (|n| n.foot, "Get out of the vehicle first: Y");
@@ -679,7 +717,7 @@ fn steps(course: Course) -> Vec<Step> {
 fn holster_step() -> ((&'static str, u32), &'static str) {
     let by_hand = vr::one_job_per_hand();
     if vr::holsters() == 2 {
-        (("Right grip at your body", pad::RIGHT_GRIP | PLACES), "Pistols at the hips, long guns behind the shoulders, the rest at the chest. Squeeze where it buzzes.")
+        (("Right grip at your body", pad::RIGHT_GRIP | PLACES), "Pistols: right hip. Long guns: right shoulder. The rest: left hip. Squeeze where it buzzes.")
     } else if vr::holsters() != 0 {
         (("Right grip at your hip", pad::RIGHT_GRIP | pad::RIGHT_HIP), "Reach to your right hip. When it buzzes, squeeze: the weapon goes there.")
     } else if by_hand {
@@ -767,7 +805,8 @@ fn flying_steps() -> Vec<Step> {
     all
 }
 
-fn all_steps() -> Vec<Step> {
+/// Walking, jumping, fists. With `people`, also how to talk to them.
+fn foot_steps(people: bool) -> Vec<Step> {
     let by_hand = vr::one_job_per_hand();
     let mut all = vec![
         after(FOOT, step("Left stick", "Push it to walk.", pad::LEFT_STICK, 900, |n| n.walks())),
@@ -782,7 +821,6 @@ fn all_steps() -> Vec<Step> {
         } else {
             step("B", "Crouches. Again: stands up.", pad::B, 0, |n| n.pad.b && !n.both())
         }),
-        after(EMPTY, step("Hold left trigger", "Talks: look at somebody near you and hold it. Do not use the right one, it punches.", pad::LEFT_TRIGGER, 900, |n| n.pad.left_trigger > 0.6)),
         after(EMPTY, step("X", "Hits. Keep away from people while you try it.", pad::X, 0, |n| n.pad.x && !n.both())),
         after(EMPTY, step("Hold both triggers", if vr::hand_fists() != 0 { "Makes fists. Swing one and it hits whoever it meets, harder when it is fast." } else { "Fists: hold them and swing a hand to punch with it." }, pad::LEFT_TRIGGER | pad::RIGHT_TRIGGER, 900, |n| n.pad.left_trigger.min(n.pad.right_trigger) > 0.6)),
         after(EMPTY, if vr::hand_fists() != 0 {
@@ -791,6 +829,16 @@ fn all_steps() -> Vec<Step> {
             step("A in a fight", "Blocks a punch. Push the left stick to a side with it to dodge.", pad::A | pad::LEFT_STICK, 0, |n| n.pad.a && !n.both())
         }),
     ];
+    if people {
+        all.insert(6, after(EMPTY, step("Hold left trigger", "Talks: look at somebody near you and hold it. Do not use the right one, it punches.", pad::LEFT_TRIGGER, 900, |n| n.pad.left_trigger > 0.6)));
+    }
+    all
+}
+
+/// The phone, the map and the D-pad.
+fn phone_steps() -> Vec<Step> {
+    let by_hand = vr::one_job_per_hand();
+    let mut all = Vec::new();
     if phone_on_b() {
         all.push(after(EMPTY, step("B", "Tap it to take out the phone.", pad::B, 0, |n| n.phone)));
         all.push(after((|n| n.phone, "Take out the phone first: B"), step("Right stick", "Moves on the phone. A opens an app.", pad::RIGHT_STICK, 0, |n| n.stick())));
@@ -818,16 +866,13 @@ fn all_steps() -> Vec<Step> {
         let (how, lit) = dpad();
         all.push(after(FOOT, step(how, "The D-pad. Down shows your task and the small map, right is for your partner.", lit, 0, Now::dpad)));
     }
-    all.extend(weapon_steps());
-    let (how, away) = holster_step();
-    all.push(after(ARMED, step(how.0, away, how.1, 300, |n| n.foot && !n.armed)));
-    if by_hand && vr::hand_grab() != 0 {
-        all.push(after(EMPTY, step("Either grip at a loose thing", "A cone, a bottle, a box: squeeze where it buzzes. Swing and let go to throw it.", BOTH, 0, |n| n.holds)));
-    }
-    all.extend([
-        after(FOOT, step(how.0, "The same again takes it out.", how.1, 300, |n| n.armed)),
-        after(FOOT, step("Y", "Stand next to a car and press it to get in.", pad::Y, 0, |n| n.play && !n.foot)),
-    ]);
+    all
+}
+
+/// From getting in to getting out.
+fn car_steps() -> Vec<Step> {
+    let by_hand = vr::one_job_per_hand();
+    let mut all = vec![after(FOOT, step("Y", "Stand next to a car and press it to get in.", pad::Y, 0, |n| n.play && !n.foot))];
     let own = by_hand && vr::vehicle_hands() != 0;
     all.extend(if by_hand && vr::stick_drives() != 0 {
         [
@@ -855,10 +900,130 @@ fn all_steps() -> Vec<Step> {
     }
     all.extend([
         after(SEATED, step("Y", "Gets out again.", pad::Y, 0, |n| n.foot)),
-        step("Both grips + Y", "Recenters: look ahead, hold both grips and press Y.", BOTH | pad::Y, 0, |n| n.both() && n.pad.y),
-        step("Both grips + X", "Opens the menu of this mod. Every button is listed there, under Learn.", BOTH | pad::X, 0, |n| n.menu),
     ]);
     all
+}
+
+fn last_steps() -> [Step; 2] {
+    [
+        step("Both grips + Y", "Recenters: look ahead, hold both grips and press Y.", BOTH | pad::Y, 0, |n| n.both() && n.pad.y),
+        step("Both grips + X", "Opens the menu of this mod. Every button is listed there, under Learn.", BOTH | pad::X, 0, |n| n.menu),
+    ]
+}
+
+/// Where the player is, with what they have.
+fn all_steps() -> Vec<Step> {
+    let by_hand = vr::one_job_per_hand();
+    let mut all = foot_steps(true);
+    all.extend(phone_steps());
+    all.extend(weapon_steps());
+    let (how, away) = holster_step();
+    all.push(after(ARMED, step(how.0, away, how.1, 300, |n| n.foot && !n.armed)));
+    if by_hand && vr::hand_grab() != 0 {
+        all.push(after(EMPTY, step("Either grip at a loose thing", "A cone, a bottle, a box: squeeze where it buzzes. Swing and let go to throw it.", BOTH, 0, |n| n.holds)));
+    }
+    all.push(after(FOOT, step(how.0, "The same again takes it out.", how.1, 300, |n| n.armed)));
+    all.extend(car_steps());
+    all.extend(last_steps());
+    all
+}
+
+/// The same lessons at places made for them, with what they need ([`outing`]). None for what has no
+/// such place.
+fn tour(course: Course) -> Option<Vec<Step>> {
+    let held = |at: Scene, steps: Vec<Step>| steps.into_iter().map(move |step| Step { at: Some(at), ..step });
+    let guns = held(Scene::Guns, gun_steps());
+    match course {
+        Course::Flying => None,
+        Course::Weapons => Some(guns.collect()),
+        Course::All => {
+            let mut all: Vec<Step> = held(Scene::Beach, foot_steps(false)).collect();
+            all.extend(held(Scene::Beach, phone_steps()));
+            all.extend(guns);
+            if vr::one_job_per_hand() && vr::hand_food() != 0 && vr::hand_take() != 0 {
+                all.extend(held(Scene::Store, food_steps()));
+            }
+            all.extend(held(Scene::Street, car_steps()));
+            all.extend(last_steps());
+            Some(all)
+        }
+    }
+}
+
+/// This gun is to be in the hand.
+fn holding(kind: Tool, step: Step) -> Step {
+    let first: (fn(&Now) -> bool, &'static str) = match kind {
+        Tool::Pistol => (|n| n.foot && n.kind == Some(Tool::Pistol), "Take the pistol: in the sand, or at your right hip"),
+        Tool::Revolver => (|n| n.foot && n.kind == Some(Tool::Revolver), "Take the revolver: right grip at it, or the wheel"),
+        Tool::Shotgun => (|n| n.foot && n.kind == Some(Tool::Shotgun), "Take the shotgun: right grip at it, or the wheel"),
+        Tool::Rifle => (|n| n.foot && n.kind == Some(Tool::Rifle), "Take the black rifle: right grip at it, or the wheel"),
+        Tool::Sniper => (|n| n.foot && n.kind == Some(Tool::Sniper), "Take the rifle with the scope: right grip at it"),
+        _ => (|n| n.foot && n.kind == Some(Tool::Launcher), "Take the launcher: right grip at it, or the wheel"),
+    };
+    Step { first: Some(first), with: Some(kind), ..step }
+}
+
+/// What the steps are called that begin with another gun ([`Practice::begins_with`]).
+const TAKE: &str = "Right grip at a gun";
+const ANOTHER: &str = "Now another one. The last one finds its place by itself.";
+
+/// One gun after the other that lies in the sand.
+fn gun_steps() -> Vec<Step> {
+    let take = |kind: Tool, does: &'static str, done: fn(&Now) -> bool| Step { with: Some(kind), ..after(FOOT, step(TAKE, does, pad::RIGHT_GRIP, 300, done)) };
+    let mut all = vec![take(Tool::Pistol, "Guns lie in the sand before you. Reach down to any of them: when it buzzes, squeeze.", |n| n.kind == Some(Tool::Pistol))];
+    let (how, away) = holster_step();
+    let away = [
+        after(ARMED, step(how.0, away, how.1, 300, |n| n.foot && !n.armed)),
+        after(FOOT, step(how.0, "The same again takes it out.", how.1, 300, |n| n.armed)),
+    ];
+    if !vr::one_job_per_hand() || vr::manual_reload() == 0 {
+        all.extend(weapon_steps());
+        all.extend(away);
+        return all;
+    }
+    const POCKET: &str = "Left grip at your left pocket";
+    all.extend([
+        holding(Tool::Pistol, step("Right trigger", "Shoots where the gun points. Shoot three times.", pad::RIGHT_TRIGGER, 0, |n| n.shots >= 3)),
+        holding(Tool::Pistol, step("B", "Drops the magazine.", pad::B, 0, |n| n.has_done(Did::Opens))),
+        holding(Tool::Pistol, step(POCKET, "Hold it: a new magazine. Lift it to the gun, let go. Was it empty? Pull the slide as well.", pad::LEFT_GRIP | pad::BELT, 0, |n| n.has_done(Did::Loads))),
+    ]);
+    all.extend(away);
+    all.extend([
+        take(Tool::Revolver, ANOTHER, |n| n.kind == Some(Tool::Revolver)),
+        holding(Tool::Revolver, step("B, then your left pocket", "B opens it. Bring it the rounds with the left hand, then flick your right wrist: it shuts.", pad::B | pad::LEFT_GRIP | pad::BELT, 0, |n| n.has_done(Did::Loads))),
+        take(Tool::Shotgun, ANOTHER, |n| n.kind == Some(Tool::Shotgun)),
+    ]);
+    if vr::shotgun_pump() != 0 {
+        all.push(holding(Tool::Shotgun, step("Left grip on the fore-end", "Shoot, then pump: hold the grip there, pull it back and push it forward.", pad::RIGHT_TRIGGER | pad::LEFT_GRIP, 0, |n| n.has_done(Did::Racks))));
+    }
+    all.extend([
+        holding(Tool::Shotgun, step(POCKET, "One shell at a time: take it, and push it in from below.", pad::LEFT_GRIP | pad::BELT, 0, |n| n.has_done(Did::Seats))),
+        take(Tool::Rifle, ANOTHER, |n| n.kind == Some(Tool::Rifle)),
+        holding(Tool::Rifle, step("Left grip at its front", "Both hands hold it: that is calmer. Keep the grip closed and shoot.", pad::LEFT_GRIP | pad::RIGHT_TRIGGER, 0, |n| n.pad.left_grip && n.shots >= 3)),
+        take(Tool::Sniper, ANOTHER, |n| n.kind == Some(Tool::Sniper)),
+    ]);
+    if vr::rifle_scope() != 0 {
+        let [look, _] = scope(vr::rifle_scope());
+        all.push(holding(Tool::Sniper, step(look.on, "Look through the scope. It points where the rifle does.", look.lit, 800, |n| n.scope)));
+    }
+    if vr::bolt_by_hand() != 0 {
+        all.push(holding(Tool::Sniper, step("Left grip at the bolt", "Shoot, then pull the bolt back and push it home. B works it as well.", pad::RIGHT_TRIGGER | pad::LEFT_GRIP, 0, |n| n.has_done(Did::Racks))));
+    }
+    all.extend([
+        take(Tool::Launcher, "And the last one.", |n| n.kind == Some(Tool::Launcher)),
+        holding(Tool::Launcher, step("B, then your left pocket", "B opens it. Bring it a round, then flick your wrist: it shuts. Try it on the water.", pad::B | pad::LEFT_GRIP | pad::BELT, 0, |n| n.has_done(Did::Loads))),
+    ]);
+    all
+}
+
+/// Before the fridges of a store.
+fn food_steps() -> Vec<Step> {
+    const DRINK: (fn(&Now) -> bool, &str) = (|n| n.food, "Take a drink or a snack first: right grip at a shelf");
+    vec![
+        after(EMPTY, step("Right grip at a shelf", "Reach for a drink or a snack and squeeze. A list opens: squeeze again to take it.", pad::RIGHT_GRIP, 0, |n| n.food)),
+        after(DRINK, step("Hand to your mouth", "Each time you bring it there you take a bite or a sip.", pad::FACE, 0, |n| n.has_done(Did::Eats))),
+        after(DRINK, step("Right trigger", "Throws what is in your hand where the hand points. Try it on a wall.", pad::RIGHT_TRIGGER, 0, |n| n.has_done(Did::Throws))),
+    ]
 }
 
 const PRAISE: Duration = Duration::from_millis(1100);
@@ -877,11 +1042,42 @@ pub(super) struct Practice {
     done: Option<Instant>,
     /// Both grips and B are held, which leaves the step out.
     skips: bool,
+    /// The player is taken to where the lessons are ([`outing`]).
+    tour: bool,
+    /// What was counted when the step began.
+    from: Option<(outing::Counts, u32)>,
+    /// Since when the gun it is about is not in the hand.
+    lacks: Option<Instant>,
 }
+/// So long a gun is looked for before it comes by itself.
+const SEEKS: Duration = Duration::from_secs(30);
 
 impl Practice {
     fn new(course: Course) -> Self {
-        Self { course, layout: vr::button_layout(), steps: steps(course), at: 0, ready: false, since: None, done: None, skips: false }
+        Self { course, layout: vr::button_layout(), steps: steps(course), at: 0, ready: false, since: None, done: None, skips: false, tour: false, from: None, lacks: None }
+    }
+
+    /// The same away from the story, if there is a place for it.
+    fn tour(course: Course) -> Self {
+        let steps = tour(course);
+        Self { tour: steps.is_some(), steps: steps.unwrap_or_else(|| self::steps(course)), ..Self::new(course) }
+    }
+
+    /// What is to be waited for.
+    fn waits(&self) -> Option<&'static str> {
+        match outing::status() {
+            _ if !self.tour => None,
+            Status::Saves => Some("Your game is being saved. Nothing you do here is kept."),
+            Status::Travels => Some("On the way to the place for it ..."),
+            Status::Lays => Some("The guns are being laid out. A moment ..."),
+            Status::There => self.steps[self.at].at.filter(|at| !outing::is_at(*at)).map(|_| "On the way to the place for it ..."),
+            _ => None,
+        }
+    }
+
+    /// What is seen, counted from when the step began.
+    fn seen(&self, n: &Now) -> Now {
+        n.since(self.from.unwrap_or((n.did, n.shots)))
     }
 
     fn place(&self) -> String {
@@ -890,37 +1086,84 @@ impl Practice {
 
     /// Goes on, unless this was the last step.
     fn next(&mut self) -> bool {
-        (self.at, self.ready, self.since, self.done) = (self.at + 1, false, None, None);
+        (self.at, self.ready, self.since, self.done, self.from, self.lacks) = (self.at + 1, false, None, None, None, None);
         self.at < self.steps.len()
     }
 
     /// What has to be done before this step.
     fn blocked(&self, n: &Now) -> Option<&'static str> {
-        let step = &self.steps[self.at];
+        if let Some(waits) = self.waits() {
+            return Some(waits);
+        }
+        let (step, n) = (&self.steps[self.at], &self.seen(n));
         step.first.filter(|first| self.done.is_none() && !(first.0)(n) && !(self.ready && (step.done)(n))).map(|first| first.1)
     }
 
     /// Whether there is a step left.
+    /// The player took this one and not the one that is next: its steps come first then.
+    fn begins_with(&mut self, kind: Tool) {
+        let at = self.at;
+        let begins = |s: &Step| s.on == TAKE;
+        if !begins(&self.steps[at]) || self.steps[at].with == Some(kind) {
+            return;
+        }
+        let Some(from) = (at + 1..self.steps.len()).find(|&i| begins(&self.steps[i]) && self.steps[i].with == Some(kind)) else { return };
+        let to = (from + 1..self.steps.len()).find(|&i| begins(&self.steps[i]) || self.steps[i].at != self.steps[from].at).unwrap_or(self.steps.len());
+        // What the first and the last say goes by the order.
+        let says: Vec<&'static str> = self.steps.iter().filter(|s| begins(s)).map(|s| s.does).collect();
+        self.steps[at..to].rotate_right(to - from);
+        self.steps.iter_mut().filter(|s| begins(s)).zip(says).for_each(|(s, does)| s.does = does);
+    }
+
     fn poll(&mut self, n: &Now, now: Instant) -> bool {
         let passed = |since: Option<Instant>, long: Duration| since.is_some_and(|at| now.saturating_duration_since(at) >= long);
+        let pressed = n.both() && n.pad.b;
+        let skips = !std::mem::replace(&mut self.skips, pressed) && pressed;
+        if self.tour {
+            match outing::status() {
+                // Not now: where the player is, then.
+                Status::Refused => {
+                    *self = Self::new(self.course);
+                    return true;
+                }
+                // The player has loaded a game.
+                Status::Off | Status::Returns | Status::Stuck => return false,
+                _ => {}
+            }
+            if let Some(at) = self.steps[self.at].at
+                && self.waits().is_some()
+            {
+                outing::go(at);
+                return true;
+            }
+            if let Some(kind) = self.steps[self.at].with.filter(|k| n.kind != Some(*k)) {
+                if passed(Some(*self.lacks.get_or_insert(now)), SEEKS) {
+                    outing::hand_over(kind);
+                    self.lacks = None;
+                }
+            } else {
+                self.lacks = None;
+            }
+        }
         if self.done.is_some() {
             return !passed(self.done, PRAISE) || self.next();
         }
+        if let Some(kind) = n.kind {
+            self.begins_with(kind);
+        }
+        self.from.get_or_insert((n.did, n.shots));
+        let whole = n;
+        let n = &self.seen(whole);
         let step = &self.steps[self.at];
         self.ready |= step.first.is_none_or(|first| (first.0)(n));
-        if (step.done)(n) && self.blocked(n).is_none() {
+        if (step.done)(n) && self.blocked(whole).is_none() {
             if passed(Some(*self.since.get_or_insert(now)), Duration::from_millis(step.hold_ms)) {
                 self.done = Some(now);
             }
         } else {
             self.since = None;
         }
-        let skips = n.both() && n.pad.b;
-        if skips && !std::mem::replace(&mut self.skips, skips) {
-            return self.next();
-        }
-        self.skips = skips;
-        true
+        !skips || self.next()
     }
 
     fn panel(&self, blocked: Option<&'static str>) -> Panel {
@@ -1001,7 +1244,7 @@ pub(super) fn poll(s: &mut State, now: Instant) {
         s.menu.lesson.flies = None;
     }
     let hint = (vr::vehicle_hint() < HINTS || vr::flight_hint() < HINTS) && vr::in_vehicle();
-    let idle = s.menu.lesson.practice.is_none() && s.menu.lesson.drawn.is_none() && vr::controls_learned() != 0 && !hint;
+    let idle = s.menu.lesson.practice.is_none() && back(outing::status()).is_none() && s.menu.lesson.drawn.is_none() && vr::controls_learned() != 0 && !hint;
     if idle || !vr::active() || s.menu.lesson.next.is_some_and(|at| now < at) {
         return;
     }
@@ -1016,13 +1259,19 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
     let mut panel = None;
     if let Some(practice) = &mut lesson.practice {
         if practice.layout != vr::button_layout() {
-            *practice = Practice::new(practice.course);
+            *practice = if practice.tour { Practice::tour(practice.course) } else { Practice::new(practice.course) };
         }
         if !practice.poll(n, now) {
+            let tour = practice.tour;
             lesson.practice = None;
             vr::set_controls_learned(2);
             vr::save_settings();
-            if s.menu.open {
+            if tour {
+                outing::end();
+                if s.menu.open {
+                    close(s);
+                }
+            } else if s.menu.open {
                 s.menu.page = LEARN_PAGE;
                 s.menu.note = Some("That was the last step. Here you can look up every button.".to_owned());
                 super::show(s);
@@ -1032,6 +1281,9 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
             want = Some((practice.at, practice.done.is_some(), blocked));
             panel = (want != lesson.drawn).then(|| practice.panel(blocked));
         }
+    } else if let Some(how) = back(outing::status()) {
+        want = (!n.menu).then_some((usize::MAX - 3, false, Some(how)));
+        panel = (want.is_some() && want != lesson.drawn).then(|| board(vec![span(1, "Practice", Tone::Heading)], 0, vec![span(1, "That was it.", Tone::Heading), span(1, how, Tone::Text)], ""));
     } else if vr::controls_learned() == 0 && (n.menu || !lesson.told) {
         if n.menu {
             lesson.new = None;
@@ -1082,6 +1334,15 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
         overlay::hide_in_view();
     }
     lesson.drawn = want;
+}
+
+/// What is said after the practice, until the game is as it was.
+fn back(status: Status) -> Option<&'static str> {
+    match status {
+        Status::Returns => Some("Your game comes back as you left it ..."),
+        Status::Stuck => Some("Load your last save now: menu button, Game, Load Game."),
+        _ => None,
+    }
 }
 
 /// The hands fly what the player sits in.
@@ -1145,7 +1406,8 @@ mod tests {
                 assert!(key.on.len() < usize::from(DOES_AT - 2), "{}", key.on);
                 assert!(wrap(key.about, overlay::menu_text_columns(COLUMNS - 2)).len() <= ABOUT_ROWS, "{}", key.about);
             }
-            for step in [Course::All, Course::Weapons, Course::Flying].into_iter().flat_map(steps) {
+            let courses = [Course::All, Course::Weapons, Course::Flying];
+            for step in courses.into_iter().flat_map(steps).chain(courses.into_iter().filter_map(tour).flatten()) {
                 assert!(step.lit != 0 && wrap(step.does, 52).len() <= 2, "{}", step.does);
                 assert!(step.first.is_none_or(|first| first.1.len() <= 52));
             }
@@ -1249,6 +1511,101 @@ mod tests {
         assert!(practice.poll(&n, ms(2800)));
         n.pad.b = true;
         assert!(!practice.poll(&n, ms(2900)));
+    }
+
+    /// The lessons with guns: each waits for its gun, and counts from when it began.
+    #[test]
+    fn a_lesson_waits_for_its_gun_and_counts_anew() {
+        if !start::tests::in_headset() {
+            return;
+        }
+        (vr::set_button_layout(1), vr::set_manual_reload(1), vr::set_holsters(2), vr::set_rifle_scope(3));
+        (vr::set_bolt_by_hand(2), vr::set_shotgun_pump(1), vr::set_phone_hand(0));
+        let all = tour(Course::All).unwrap();
+        assert!(all.iter().rev().skip(2).all(|s| s.at.is_some()) && all.iter().all(|s| s.with.is_none() || s.at == Some(Scene::Guns)));
+        assert!(tour(Course::Flying).is_none() && !all.iter().any(|s| s.does.starts_with("Talks")));
+        let places: Vec<_> = all.iter().filter_map(|s| s.at).fold(Vec::new(), |mut v, at| {
+            if v.last() != Some(&at) {
+                v.push(at);
+            }
+            v
+        });
+        assert_eq!(places, [Scene::Beach, Scene::Guns, Scene::Store, Scene::Street]);
+        // Without the places themselves: the rest is the same.
+        let mut practice = Practice { steps: tour(Course::Weapons).unwrap(), ..Practice::new(Course::Weapons) };
+        start::tests::draw_panel(&practice.panel(None), "practice-guns");
+        let t0 = Instant::now();
+        let clock = std::cell::Cell::new(0);
+        let mut n = Now { play: true, foot: true, armed: true, did: [7; 6], shots: 40, ..Now::default() };
+        for (kind, _) in outing::GUNS {
+            assert!(practice.steps[practice.at].with == Some(kind) && practice.steps[practice.at].on == TAKE, "{}", practice.at);
+            while practice.steps.get(practice.at).is_some_and(|s| s.with == Some(kind) || s.with.is_none()) {
+                let at = practice.at;
+                // Whether that was the last of them.
+                let go = |practice: &mut Practice, n: &Now| {
+                    (0..30).any(|_| {
+                        clock.set(clock.get() + 100);
+                        practice.at == at && !practice.poll(n, t0 + Duration::from_millis(clock.get()))
+                    })
+                };
+                // Nothing done: it stays. (Put away and taken out are two of them.)
+                let away = practice.steps[at].does.starts_with("Pistols");
+                if practice.steps[at].with.is_some() || away {
+                    let last = go(&mut practice, &n);
+                    assert!(practice.at == at && !last, "{}", practice.steps[at].does);
+                }
+                n.kind = Some(kind);
+                n.shots += 3;
+                (n.did, n.scope, n.pad.left_grip) = (n.did.map(|d| d + 1), true, true);
+                n.armed = !away;
+                let last = go(&mut practice, &n);
+                (n.scope, n.pad.left_grip, n.armed) = (false, false, true);
+                if last {
+                    assert!(kind == Tool::Launcher);
+                    return;
+                }
+                assert!(practice.at == at + 1, "{}", practice.steps[at].does);
+                if practice.steps[practice.at].on == TAKE {
+                    break;
+                }
+            }
+        }
+        panic!("it did not end");
+    }
+
+    /// Any of the guns can be the first.
+    #[test]
+    fn a_lesson_begins_with_the_gun_that_was_taken() {
+        if !start::tests::in_headset() {
+            return;
+        }
+        (vr::set_button_layout(1), vr::set_manual_reload(1));
+        for course in [Course::Weapons, Course::All] {
+            let mut practice = Practice::new(course);
+            practice.steps = tour(course).unwrap();
+            let all = practice.steps.len();
+            practice.at = practice.steps.iter().position(|s| s.on == TAKE).unwrap();
+            let at = practice.at;
+            let says = |p: &Practice| p.steps.iter().filter(|s| s.on == TAKE).map(|s| s.does).collect::<Vec<_>>();
+            let before = says(&practice);
+            let guns = |p: &Practice| p.steps.iter().filter(|s| s.on == TAKE).map(|s| s.with.unwrap()).collect::<Vec<_>>();
+            let own = |p: &Practice, kind| p.steps.iter().filter(|s| s.with == Some(kind)).map(|s| s.does).collect::<Vec<_>>();
+            let launcher = own(&practice, Tool::Launcher);
+            practice.begins_with(Tool::Launcher);
+            assert_eq!(guns(&practice), [Tool::Launcher, Tool::Pistol, Tool::Revolver, Tool::Shotgun, Tool::Rifle, Tool::Sniper]);
+            assert!(says(&practice) == before && practice.steps[at].with == Some(Tool::Launcher) && practice.steps.len() == all);
+            // Its own steps follow it, and the last one is still called that.
+            assert_eq!(own(&practice, Tool::Launcher)[1..], launcher[1..]);
+            assert!(practice.steps[at + 1].with == Some(Tool::Launcher) && practice.steps[at + launcher.len()].on == TAKE);
+            practice.begins_with(Tool::Shotgun);
+            assert_eq!(guns(&practice)[..2], [Tool::Shotgun, Tool::Launcher]);
+            // The places stay one after the other.
+            let places = practice.steps.iter().filter_map(|s| s.at.map(|p| p as u32)).collect::<Vec<_>>();
+            assert!(places.is_sorted(), "{places:?}");
+            practice.at += 1;
+            practice.begins_with(Tool::Rifle);
+            assert_eq!(guns(&practice)[0], Tool::Shotgun);
+        }
     }
 
     /// What both layouts have to tell, whatever else is set.

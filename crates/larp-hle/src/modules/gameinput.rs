@@ -36,6 +36,7 @@ mod flight;
 mod feedback;
 mod haptics;
 mod grips;
+mod stations;
 mod hands;
 mod holster;
 mod pause;
@@ -3163,7 +3164,7 @@ mod host {
         let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !phone && !holds && climbs.is_none() && !crate::arm_ik::people::carries());
         // A hand with nothing else to do takes what lies in its reach.
         let empty = |side: usize| place == Place::Foot && climbs.is_none() && !(phone && phone_side == side) && !larp_gpu::vr::radial_wheel_open();
-        let held = crate::arm_ik::grab::claim(held, [empty(0) && !crate::arm_ik::gunplay::left_hand_busy(), empty(1) && !armed && at_holster.is_none()]);
+        let held = crate::arm_ik::grab::claim(held, [empty(0) && !crate::arm_ik::gunplay::left_hand_busy(), empty(1) && (!armed || crate::arm_ik::grab::gun_near()) && at_holster.is_none()]);
         let (right, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(held[1], at_holster, now, crate::arm_ik::arsenal::ask);
         // The title turns an aircraft with both sticks and both grips.
         let air_pad = place == Place::Air && larp_gpu::vr::other_dpad_mod(vr);
@@ -3224,6 +3225,8 @@ mod host {
             Place::Menu | Place::Air => 0,
             // The right hand's are both the weapon wheel and, with the trigger, the shots.
             Place::Wheel => 0x0100,
+            // Both are the free hand's then: a page on and a page back.
+            Place::Foot if crate::arm_ik::food::reads() => 0x0800,
             Place::Foot | Place::Seat => 0x0900,
         });
 
@@ -3231,7 +3234,7 @@ mod host {
         let swings = ((fist_mode && !crate::arm_ik::strike::on()) || (larp_gpu::vr::melee_in_hand() && larp_gpu::vr::hand_blades() == 0)) && larp_gpu::vr::swing_melee_active();
         use larp_gpu::vr::{Presses, pressed as by_hand};
         for (on, button) in [
-            (draw || vr.left_bumper, LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y), (by_hand(Presses::Blocks) || lines.is_some_and(|l| l.opens), A), (place == Place::Wheel && by_hand(Presses::Horn), LEFT_STICK),
+            (draw || vr.left_bumper || by_hand(Presses::Leafs), LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y), (by_hand(Presses::Blocks) || lines.is_some_and(|l| l.opens), A), (place == Place::Wheel && by_hand(Presses::Horn), LEFT_STICK),
             (vr.dpad_up, UP), (vr.dpad_down, DOWN), (vr.dpad_left, LEFT), (vr.dpad_right, RIGHT),
             (vr.view, VIEW), (vr.menu || (both && vr.a && !fly_both), MENU),
             (air_pad && vr.left_y > 0.45, UP), (air_pad && vr.left_y < -0.45, DOWN),
@@ -3279,6 +3282,9 @@ mod host {
         buttons |= pointed.buttons;
         // They hold on to what is in the hand, and throw it.
         let mut triggers = if place == Place::Foot && crate::arm_ik::food::holds_triggers() { [0.0; 2] } else { [brake, gas] };
+        if place == Place::Foot && crate::arm_ik::hurl::holds_trigger() {
+            triggers[1] = 0.0;
+        }
         // On the weapon wheel it chooses, also for the laser, and the hand points instead of steering.
         let chooses = larp_gpu::vr::radial_wheel_open();
         if place == Place::Air && larp_gpu::vr::hand_flying() != 0 && crate::firstperson::on() && !chooses {
@@ -3303,16 +3309,24 @@ mod host {
         PadState {
             buttons,
             left_trigger: if swings { 0.0 } else { left_trigger },
-            right_trigger: if by_hand(Presses::Trigger) { 1.0 } else if pointed.takes_right || swings { 0.0 } else { right_trigger },
+            right_trigger: if by_hand(Presses::Trigger) { 1.0 } else if pointed.takes_trigger || swings { 0.0 } else { right_trigger },
             left_x,
             left_y,
             right_x,
-            right_y: if pointed.takes_right { 0.0 } else { right_y },
+            right_y: if pointed.takes_stick { 0.0 } else { right_y },
         }
     }
 
     /// Converts OpenXR VR controller sticks, triggers, grips, and buttons into a `PadState`.
-    pub(super) fn vr_controller_pad(mut vr: larp_gpu::vr::VrControllerState) -> Option<PadState> {
+    pub(super) fn vr_controller_pad(vr: larp_gpu::vr::VrControllerState) -> Option<PadState> {
+        let pad = vr_pad(vr);
+        LEFT_HELD.store(pad.as_ref().is_some_and(|p| p.buttons & LEFT != 0), Ordering::Relaxed);
+        pad
+    }
+    /// Left on the direction pad was held when the title was last told.
+    static LEFT_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn vr_pad(mut vr: larp_gpu::vr::VrControllerState) -> Option<PadState> {
         use crate::arm_ik::{gesture, poke};
         for (side, trigger) in [&mut vr.left_trigger, &mut vr.right_trigger].into_iter().enumerate() {
             if gesture::takes_trigger(side) {
@@ -3371,6 +3385,28 @@ mod host {
         // What the hand points at on the weapon wheel is what the stick would have to say.
         if let Some([x, y]) = larp_gpu::vr::wheel_pointed().filter(|_| larp_gpu::vr::radial_wheel_open() && vr.right_x.hypot(vr.right_y) < 0.3) {
             (vr.right_x, vr.right_y) = (x, y);
+        }
+        {
+            // A radio, which a hand turned to or for which the player holds the direction pad.
+            static STATIONS: std::sync::Mutex<super::stations::Stations> = std::sync::Mutex::new(super::stations::Stations::NONE);
+            let given = STATIONS.lock().unwrap_or_else(|e| e.into_inner()).step(super::stations::Input {
+                opens: larp_gpu::vr::pressed(larp_gpu::vr::Presses::Left),
+                shown: larp_gpu::vr::radial_wheel_open(),
+                held: LEFT_HELD.load(Ordering::Relaxed),
+                closes: vr.b || vr.left_x.hypot(vr.left_y) > 0.6 || !super::on_foot_in_world(),
+                used: vr.right_x.abs() > 0.5 || vr.left_grip || vr.right_grip,
+                trigger: vr.right_trigger > 0.5,
+                pointed: larp_gpu::vr::station_pointed(),
+            }, std::time::Instant::now());
+            vr.dpad_left |= given.left;
+            larp_gpu::vr::set_stations_open(given.left || LEFT_HELD.load(Ordering::Relaxed));
+            (vr.a, vr.y) = (vr.a || given.a, vr.y || given.y);
+            if let Some(way) = given.stick {
+                (vr.right_x, vr.right_y) = (way, 0.0);
+            }
+            if given.takes_trigger {
+                vr.right_trigger = 0.0;
+            }
         }
         if larp_gpu::vr::one_job_per_hand() {
             return Some(one_job_per_hand(&vr));
@@ -3637,11 +3673,11 @@ mod host {
         Some(PadState {
             buttons,
             left_trigger: if swing_punch { 0.0 } else { left_trigger },
-            right_trigger: if pointed.takes_right || swing_punch { 0.0 } else { right_trigger },
+            right_trigger: if pointed.takes_trigger || swing_punch { 0.0 } else { right_trigger },
             left_x,
             left_y,
             right_x,
-            right_y: if pointed.takes_right { 0.0 } else { right_y },
+            right_y: if pointed.takes_stick { 0.0 } else { right_y },
         })
     }
 

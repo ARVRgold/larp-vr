@@ -62,7 +62,8 @@ static CLIENT_H: AtomicI32 = AtomicI32::new(1080);
 static CURSOR_X: AtomicU32 = AtomicU32::new(0x3f00_0000);
 static CURSOR_Y: AtomicU32 = AtomicU32::new(0x3f00_0000);
 static HOVER_SEQ: AtomicU64 = AtomicU64::new(0);
-static HOVER_TAKEN: AtomicU64 = AtomicU64::new(0);
+/// When the cursor moved last, and which groups of screens have taken which of its moves.
+static HOVER_TAKEN: Mutex<HoverTaken> = Mutex::new(HoverTaken::NONE);
 static MAP_CURSOR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ZOOM_WHEEL: AtomicI32 = AtomicI32::new(0);
 static DRAG: Mutex<Option<DragStep>> = Mutex::new(None);
@@ -76,10 +77,39 @@ pub fn cursor_norm() -> [f32; 2] {
     [f32::from_bits(CURSOR_X.load(Ordering::Relaxed)), f32::from_bits(CURSOR_Y.load(Ordering::Relaxed))]
 }
 
-/// The cursor, if it moved since a menu last took it.
-pub fn take_hover_if_moved() -> Option<[f32; 2]> {
-    let seq = HOVER_SEQ.load(Ordering::Acquire);
-    (HOVER_TAKEN.swap(seq, Ordering::AcqRel) != seq).then(cursor_norm)
+/// The title has several groups of screens up at once (a menu with the world's hints behind it),
+/// and each asks for itself: one that has nothing under the cursor must not take the move away
+/// from the others.
+struct HoverTaken {
+    seq: u64,
+    moved: Option<Instant>,
+    by: [(u64, u64); 8],
+    next: usize,
+}
+impl HoverTaken {
+    const NONE: Self = Self { seq: 0, moved: None, by: [(0, 0); 8], next: 0 };
+    /// So long after the move a group may still take it.
+    const FRESH: Duration = Duration::from_millis(100);
+
+    fn take(&mut self, group: u64, seq: u64, now: Instant) -> bool {
+        if seq != self.seq {
+            (self.seq, self.moved) = (seq, Some(now));
+        }
+        if self.moved.is_none_or(|at| now.saturating_duration_since(at) > Self::FRESH) {
+            return false;
+        }
+        if let Some(known) = self.by.iter_mut().find(|b| b.0 == group) {
+            return std::mem::replace(&mut known.1, seq) != seq;
+        }
+        self.by[self.next] = (group, seq);
+        self.next = (self.next + 1) % self.by.len();
+        true
+    }
+}
+
+/// The cursor, if it moved since this group of screens last took it.
+pub fn take_hover_if_moved(group: u64) -> Option<[f32; 2]> {
+    lock(&HOVER_TAKEN).take(group, HOVER_SEQ.load(Ordering::Acquire), Instant::now()).then(cursor_norm)
 }
 
 /// The map's cursor follows the mouse (it moved, clicked or scrolled on the map).
@@ -415,9 +445,17 @@ const VR_MOVE_START: f32 = 0.004;
 const VR_PRESS: f32 = 0.6;
 const VR_RELEASE: f32 = 0.35;
 const VR_ZOOM_RATE: f32 = 480.0;
+/// A laser at rest on the title's pages, because the stick chooses there, has to go this far to
+/// choose again: a hand is never quite still.
+const VR_WAKES: f32 = 0.03;
+/// So long the title has to choose what the laser was put on with the press itself.
+const VR_CHOOSES: Duration = Duration::from_millis(60);
 
 #[derive(Debug, Default)]
 struct VrPointer {
+    mode: UiMode,
+    rests: bool,
+    press: Option<Instant>,
     down: bool,
     origin: [f32; 2],
     last: [f32; 2],
@@ -429,6 +467,9 @@ struct VrPointer {
 }
 
 static VR: Mutex<VrPointer> = Mutex::new(VrPointer {
+    mode: UiMode::None,
+    rests: false,
+    press: None,
     down: false,
     origin: [0.0; 2],
     last: [0.0; 2],
@@ -442,24 +483,134 @@ static VR: Mutex<VrPointer> = Mutex::new(VrPointer {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct VrPointed {
     pub buttons: u32,
-    pub takes_right: bool,
+    /// The right trigger is the laser's.
+    pub takes_trigger: bool,
+    /// The right stick too.
+    pub takes_stick: bool,
 }
 
 /// Drives the in-game map cursor from the right VR controller's laser pointer:
 /// trigger tap sets a waypoint (`A`), trigger hold + move pans the map 1:1,
-/// and right stick Y zooms about the cursor.
+/// and right stick Y zooms about the cursor. On the title's other pages it chooses and presses.
+/// Under them is a button that leads to the settings menu (`larp_gpu::vr::offer_menu_button`).
 pub(crate) fn vr_pointer(hit: Option<[f32; 2]>, trigger: f32, stick_y: f32) -> VrPointed {
     let mode = crate::mouselook::ui_mode();
+    let now = Instant::now();
+    let shown = crate::mouselook::menu_or_paused();
+    // The settings look like the photo studio from here, but that is the one the player pauses for.
+    let page = match shown {
+        Some("pause_menu" | "map" | "frontend" | "menu_pause") => true,
+        Some("sys_pause") => !crate::mouselook::photo_mode_active() || crate::mouselook::a_page_listens(),
+        Some("user_pause") => !crate::mouselook::photo_mode_active(),
+        _ => false,
+    };
+    let player = crate::mouselook::has_player();
+    if !player {
+        crate::arm_ik::outing::nobody();
+    }
+    let own = page && player;
+    #[cfg(feature = "lab")]
+    {
+        static LAST: Mutex<Option<(Option<&str>, bool)>> = Mutex::new(None);
+        let is = (shown, player);
+        if lock(&LAST).replace(is) != Some(is) {
+            larp_gpu::vr::log_msg(&format!("vr: menu: shown={shown:?} player={} mode={mode:?}", is.1));
+        }
+    }
+    larp_gpu::vr::offer_menu_button(own && mode != UiMode::None);
+    {
+        let mut way = lock(&WAY);
+        way.step(own && larp_gpu::vr::menu_button_pointed(), trigger, now);
+        if let Some(since) = way.left {
+            let (buttons, done) = leaves(now.duration_since(since), shown.is_some());
+            if done {
+                way.left = None;
+                crate::settings::ask_open();
+            }
+            return VrPointed { buttons, takes_trigger: true, takes_stick: false };
+        }
+        if way.down {
+            return VrPointed { takes_trigger: true, ..Default::default() };
+        }
+    }
     let mut vr = lock(&VR);
+    if mode == UiMode::Menu && vr.mode == mode {
+        let cs = larp_gpu::vr::controller_state();
+        return page_step(&mut vr, hit, trigger, cs.left_x.hypot(cs.left_y) > 0.4, now);
+    }
+    if vr.mode != mode {
+        // A trigger held since before is no press.
+        *vr = VrPointer { mode, rests: true, down: (mode == UiMode::Menu || vr.down) && trigger > VR_RELEASE, ..Default::default() };
+    }
     vr_step(
         &mut vr,
         mode,
         hit,
         trigger,
         stick_y,
-        Instant::now(),
+        now,
         crate::mouselook::map_zoom_hooked(),
     )
+}
+
+/// The button under the title's menu, and the way from there to ours.
+#[derive(Debug, Default)]
+struct Way {
+    down: bool,
+    left: Option<Instant>,
+}
+static WAY: Mutex<Way> = Mutex::new(Way { down: false, left: None });
+
+impl Way {
+    /// Whether the button was pressed just now.
+    fn step(&mut self, pointed: bool, trigger: f32, now: Instant) -> bool {
+        let pressed = trigger > if self.down { VR_RELEASE } else { VR_PRESS };
+        // Slid onto it with the trigger held is no press: then the title's page has it.
+        let new = pressed && !self.down && pointed && !lock(&VR).down;
+        self.down = pressed && (self.down || new);
+        if new {
+            self.left = Some(now);
+        }
+        new
+    }
+}
+
+/// What leaves the title's menu so long after the button was pressed, and whether ours may come. As
+/// for the menu button (`pause`) only B does, one page at a time.
+fn leaves(after: Duration, shown: bool) -> (u32, bool) {
+    let ms = after.as_millis();
+    if !shown || ms >= 2600 {
+        return (0, true);
+    }
+    (if ms % 380 < 120 { B } else { 0 }, false)
+}
+
+/// The title's pages other than the map: what the laser moves onto is chosen, and the trigger
+/// presses it, as long as it is held. The stick chooses as ever, until the hand moves again.
+fn page_step(vr: &mut VrPointer, hit: Option<[f32; 2]>, trigger: f32, stick: bool, now: Instant) -> VrPointed {
+    let far = |a: [f32; 2], b: [f32; 2], d: f32| (a[0] - b[0]).hypot(a[1] - b[1]) > d;
+    let pressed = trigger > if vr.down { VR_RELEASE } else { VR_PRESS };
+    let new = pressed && !vr.down;
+    vr.down = pressed;
+    vr.rests |= stick;
+    if let Some(at) = hit {
+        let was = *vr.placed.get_or_insert(at);
+        if stick {
+            vr.placed = Some(at);
+        } else if new || far(at, was, if vr.rests { VR_WAKES } else { VR_MOVE_START }) {
+            if new {
+                vr.press = Some(now + if at != cursor_norm() { VR_CHOOSES } else { Duration::ZERO });
+            }
+            vr.rests = false;
+            place_cursor(at);
+            vr.placed = Some(at);
+        }
+    }
+    let held = vr.press.is_some_and(|from| now >= from && (vr.down || now < from + PULSE));
+    if vr.press.is_some_and(|from| !vr.down && now >= from + PULSE) {
+        vr.press = None;
+    }
+    VrPointed { buttons: if held { A } else { 0 }, takes_trigger: hit.is_some() || vr.down, takes_stick: false }
 }
 
 fn vr_step(
@@ -476,11 +627,10 @@ fn vr_step(
         .map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.1));
     vr.polled = Some(now);
     if mode != UiMode::Map {
-        *vr = VrPointer {
-            polled: Some(now),
-            ..Default::default()
-        };
-        return VrPointed::default();
+        // The pull that closed the page is not one on the gun's trigger.
+        let down = vr.down && trigger > VR_RELEASE;
+        *vr = VrPointer { mode: vr.mode, rests: vr.rests, down, polled: Some(now), ..Default::default() };
+        return VrPointed { takes_trigger: down, ..Default::default() };
     }
     let far = |a: [f32; 2], b: [f32; 2], d: f32| (a[0] - b[0]).hypot(a[1] - b[1]) > d;
     if let Some(at) = hit
@@ -555,7 +705,8 @@ fn vr_step(
     }
     VrPointed {
         buttons: if pulsing { A } else { 0 },
-        takes_right: ours,
+        takes_trigger: ours,
+        takes_stick: ours,
     }
 }
 
@@ -618,6 +769,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_group_of_screens_takes_a_move_once() {
+        let (mut t, now) = (HoverTaken::NONE, Instant::now());
+        assert!(t.take(1, 5, now) && t.take(2, 5, now), "the second asks for itself");
+        assert!(!t.take(1, 5, now) && !t.take(2, 5, now));
+        assert!(t.take(2, 6, now), "the next move");
+        assert!(!t.take(3, 6, now + Duration::from_secs(1)), "a menu that opens later is left alone");
+    }
+
+    #[test]
     fn a_poll_before_the_map_receives_button_up_must_not_lose_the_click() {
         let mut ui = Ui { mode: UiMode::Map, ..Default::default() };
         ui.lmb.press((100, 100), [0.5; 2]);
@@ -664,6 +824,56 @@ mod tests {
         for other in [wm::WM_LBUTTONUP, wm::WM_RBUTTONUP, wm::WM_MBUTTONUP, wm::WM_XBUTTONUP, wm::WM_MOUSEMOVE] {
             assert!(!ignored_while_held(other));
         }
+    }
+
+    #[test]
+    fn the_laser_chooses_and_presses_on_the_title_s_pages() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut vr = VrPointer { mode: UiMode::Menu, rests: true, ..Default::default() };
+        place_cursor([0.0; 2]);
+        // Where the menu opened it does not choose yet, nor for a hand that trembles.
+        assert_eq!(page_step(&mut vr, Some([0.5, 0.5]), 0.0, false, at(0)), VrPointed { takes_trigger: true, ..Default::default() });
+        page_step(&mut vr, Some([0.51, 0.5]), 0.0, false, at(10));
+        assert_eq!(cursor_norm(), [0.0; 2]);
+        page_step(&mut vr, Some([0.5, 0.56]), 0.0, false, at(20));
+        assert_eq!(cursor_norm(), [0.5, 0.56]);
+        // The trigger presses as long as it is held, at least for a moment.
+        assert_eq!(page_step(&mut vr, Some([0.5, 0.56]), 1.0, false, at(30)).buttons, A);
+        assert_eq!(page_step(&mut vr, Some([0.5, 0.56]), 0.0, false, at(50)).buttons, A);
+        assert_eq!(page_step(&mut vr, Some([0.5, 0.56]), 0.0, false, at(130)).buttons, 0);
+        // The stick goes on from there, and a press of the trigger is first put where it points.
+        page_step(&mut vr, Some([0.5, 0.56]), 0.0, true, at(200));
+        page_step(&mut vr, Some([0.52, 0.56]), 0.0, false, at(210));
+        assert_eq!(cursor_norm(), [0.5, 0.56]);
+        assert_eq!(page_step(&mut vr, Some([0.52, 0.56]), 1.0, false, at(220)).buttons, 0);
+        assert_eq!(cursor_norm(), [0.52, 0.56]);
+        assert_eq!(page_step(&mut vr, Some([0.52, 0.56]), 1.0, false, at(290)).buttons, A);
+        // Beside the page it is the title's.
+        page_step(&mut vr, None, 0.0, false, at(400));
+        assert_eq!(page_step(&mut vr, None, 0.0, false, at(410)), VrPointed::default());
+    }
+
+    #[test]
+    fn the_pull_that_closed_the_menu_does_not_shoot() {
+        let now = Instant::now();
+        let mut vr = VrPointer { down: true, ..Default::default() };
+        let mut pulls = |trigger| vr_step(&mut vr, UiMode::None, None, trigger, 0.0, now, false).takes_trigger;
+        assert!(pulls(1.0) && pulls(0.9));
+        // Let go of, and the next one is the gun's again.
+        assert!(!pulls(0.0) && !pulls(1.0));
+    }
+
+    #[test]
+    fn the_button_leaves_the_title_s_menu_first() {
+        let mut way = Way::default();
+        let now = Instant::now();
+        assert!(!way.step(true, 0.0, now) && way.step(true, 1.0, now) && !way.step(true, 1.0, now));
+        assert!(way.down && way.left == Some(now));
+        let ms = Duration::from_millis;
+        assert_eq!([leaves(ms(50), true), leaves(ms(200), true), leaves(ms(260), false)], [(B, false), (0, false), (0, true)]);
+        // A page below takes one more, and a menu that does not go is covered.
+        assert_eq!([leaves(ms(400), true), leaves(ms(3000), true)], [(B, false), (0, true)]);
     }
 
     #[test]

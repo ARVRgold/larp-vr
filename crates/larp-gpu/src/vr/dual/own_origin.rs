@@ -48,13 +48,16 @@ pub(super) fn wanted(list: Option<u32>) -> bool {
 /// the pixel programs read the origin of their eye. (`PS_TexturedDeferred`, from a search through all
 /// pixel programs of the title. Of the other families, `PS_DeferredTextured` rebuilds a place too,
 /// but only to look up a coarse map.)
-const REBUILD: [u64; 20] = [
-    0x492f_c9d3_3448_9efe, 0xa52d_d186_ce2c_6d4b, 0xd4a2_6c61_d22b_c186, 0x0b52_8512_ac07_a87f,
-    0x0219_6e46_730f_685b, 0x176f_07dc_b0b3_489d, 0x0f87_5cb8_2084_eaae, 0x6db3_3212_7667_280b,
-    0x02ff_1207_8399_abd9, 0x6a95_a0dd_f9ce_7d21, 0xfa21_d6e5_49cd_7844, 0xf7e1_d1eb_6ccd_3923,
+///
+/// Most have a twin with the same sums for ground that is divided finely near the eye
+/// (`MST_DS_TerrainTransform`, the second constant register 501 instead of 500): its mesh hands over
+/// the place from the eye already, so there the origin is right as it is. With the eye's own the
+/// shell sand of a beach lay twice as near as it is: 22 to 31 px between the eyes, where 11 to 16 are right.
+const REBUILD: [u64; 12] = [
+    0x492f_c9d3_3448_9efe, 0xa52d_d186_ce2c_6d4b, 0x0b52_8512_ac07_a87f, 0x0219_6e46_730f_685b,
+    0x0f87_5cb8_2084_eaae, 0x6db3_3212_7667_280b, 0x6a95_a0dd_f9ce_7d21, 0xfa21_d6e5_49cd_7844,
     // The same ground's `PS_PuddleDetect`.
-    0x8660_e982_2ebe_4b62, 0xb4c4_69a7_a0aa_1117, 0xdbe0_5c1e_82f1_0e1a, 0x89dd_a956_58f1_a02a,
-    0x7c29_df0d_7759_34be, 0x8816_9dac_ef79_a267, 0xabc6_a80d_46ed_c294, 0x4634_28a8_f170_a0cc,
+    0x8660_e982_2ebe_4b62, 0xdbe0_5c1e_82f1_0e1a, 0x7c29_df0d_7759_34be, 0xabc6_a80d_46ed_c294,
 ];
 
 /// Where such a program has the global constants: the table and the entry of its register b0.
@@ -64,6 +67,43 @@ pub(crate) fn global_of(program: &str, used: &[larp_shader::UsedResource]) -> Op
     used.iter()
         .find(|u| u.kind == ResourceType::Cbv && u.root == RootType::Table && u.lower_bound == 0)
         .map(|u| (u.slot, u.table_offset_dwords / 8))
+}
+
+/// For the lab: each of these programs can be left alone (`bits` 32, 64, 128), and the constants it
+/// gets are told a few times.
+#[cfg(feature = "lab")]
+pub(crate) fn lab_skips(program: &str) -> bool {
+    NOW.set(u64::from_str_radix(program, 16).unwrap_or(0));
+    let bit = match NOW.get() {
+        0xd4a2_6c61_d22b_c186 => 32,
+        0x6a95_a0dd_f9ce_7d21 => 64,
+        0x492f_c9d3_3448_9efe => 128,
+        _ => return false,
+    };
+    crate::vr::lab_bits() & bit != 0
+}
+#[cfg(feature = "lab")]
+thread_local! {
+    static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+#[cfg(feature = "lab")]
+pub(crate) fn lab_tells(global: &Global) {
+    static LAST: std::sync::Mutex<Vec<(u64, std::time::Instant, u32)>> = std::sync::Mutex::new(Vec::new());
+    let mut last = LAST.lock().unwrap();
+    let program = NOW.get();
+    if !last.iter().any(|l| l.0 == program) {
+        last.push((program, std::time::Instant::now(), 0));
+    }
+    let Some(known) = last.iter_mut().find(|l| l.0 == program) else { return };
+    // Two in a row, so that both eyes are seen, every five seconds.
+    if known.1.elapsed().as_secs() >= 5 {
+        (known.1, known.2) = (std::time::Instant::now(), 0);
+    }
+    if known.2 < 4 {
+        known.2 += 1;
+        let f: Vec<f32> = global.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        vlog!("[stereo] own origin {program:016x} list {:?}: {:?}", super::stereo_hooks::current_dl_type(), &f[..56]);
+    }
 }
 
 /// The title's global constants as its programs get them.

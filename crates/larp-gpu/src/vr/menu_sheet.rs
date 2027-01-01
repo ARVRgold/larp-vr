@@ -18,7 +18,7 @@ pub(super) const WHOLE: (u32, u32) = (2560, 2048);
 /// Rows under the panel with the spot the controller points at.
 pub(super) const SPOT: u32 = 48;
 /// How large that is, with its rim (m).
-const SPOT_SIZE: f32 = 0.030;
+pub(super) const SPOT_SIZE: f32 = 0.030;
 /// So far from the eyes it hangs (m).
 const FAR: f32 = 1.5;
 /// It comes after a player who turned away further than this, or went further (m), for so long.
@@ -68,7 +68,7 @@ fn paint() {
 }
 
 /// A white disc with a dark rim in the first corner of the rows below.
-fn with_spot(width: u32, mut pixels: Vec<u8>) -> Vec<u8> {
+pub(super) fn with_spot(width: u32, mut pixels: Vec<u8>) -> Vec<u8> {
     let (width, spot, start) = (width as usize, SPOT as usize, pixels.len());
     pixels.resize(start + width * spot * 4, 0);
     for y in 0..spot {

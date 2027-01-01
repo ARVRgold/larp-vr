@@ -78,7 +78,7 @@ pub fn tick() {
     }
     bumps.looked = Some(now);
     let on = vr::people_stagger() != 0 && !vr::in_vehicle() && !vr::in_cutscene() && !vr::menu_open() && !people::carries();
-    let player = read::<usize>(base + PLAYER_SLOT).filter(|&p| on && p >= 65536);
+    let player = read::<usize>(base + PLAYER_SLOT).filter(|&p| on && p >= 65536 && grab::settled(base));
     let Some((player, pool)) = player.zip(grab::Pool::at(base + people::PEOPLE)) else {
         bumps.near.clear();
         return;
