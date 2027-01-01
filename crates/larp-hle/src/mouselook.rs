@@ -35,6 +35,64 @@ pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716
 static VR_TURN_X: AtomicU32 = AtomicU32::new(0);
 pub(crate) fn record_vr_turn(x: f32) {
     VR_TURN_X.store(x.to_bits(), Ordering::Relaxed);
+    STEPS.lock().unwrap_or_else(|e| e.into_inner()).stick(x, std::time::Instant::now());
+}
+
+/// Turning by a step for each push of the right stick (ini `snap_turn`).
+struct Steps {
+    rests: bool,
+    /// The push that has not turned the view yet: when, and to the right (1) or left (-1).
+    push: Option<(std::time::Instant, f32)>,
+    /// What the cameras turn by in this tick of the title: all of them ask.
+    tick: (u32, f32),
+}
+static STEPS: std::sync::Mutex<Steps> = std::sync::Mutex::new(Steps::NEW);
+
+impl Steps {
+    const NEW: Self = Self { rests: false, push: None, tick: (0, 0.0) };
+    /// A push this old was for something else, a wheel or a menu (ms).
+    const GOOD: u128 = 150;
+
+    fn stick(&mut self, x: f32, now: std::time::Instant) {
+        if x.abs() < 0.35 {
+            self.rests = true;
+        } else if x.abs() > 0.6 && std::mem::take(&mut self.rests) {
+            self.push = Some((now, x.signum()));
+        }
+    }
+
+    /// Radians, to the left is more.
+    fn turn(&mut self, step: f32, tick: u32, now: std::time::Instant) -> f32 {
+        if self.tick.0 != tick {
+            let push = self.push.take().filter(|p| now.saturating_duration_since(p.0).as_millis() < Self::GOOD);
+            self.tick = (tick, push.map_or(0.0, |p| -p.1 * step));
+        }
+        self.tick.1
+    }
+}
+
+#[test]
+fn each_push_of_the_stick_turns_by_one_step() {
+    let (mut s, t) = (Steps::NEW, std::time::Instant::now());
+    let at = |ms| t + std::time::Duration::from_millis(ms);
+    // Held since before: it has to rest first.
+    s.stick(0.9, at(0));
+    assert_eq!(s.turn(0.5, 1, at(1)), 0.0);
+    s.stick(0.1, at(10));
+    s.stick(0.5, at(20));
+    assert_eq!(s.turn(0.5, 2, at(21)), 0.0);
+    s.stick(0.8, at(30));
+    // Every camera of that tick turns, the next tick does not.
+    assert_eq!((s.turn(0.5, 3, at(31)), s.turn(0.5, 3, at(31)), s.turn(0.5, 4, at(40))), (-0.5, -0.5, 0.0));
+    s.stick(1.0, at(50));
+    assert_eq!(s.turn(0.5, 5, at(51)), 0.0);
+    s.stick(0.0, at(60));
+    s.stick(-1.0, at(70));
+    assert_eq!(s.turn(0.5, 6, at(71)), 0.5);
+    // What was pushed on a wheel does not turn the view once that is closed.
+    s.stick(0.0, at(80));
+    s.stick(1.0, at(90));
+    assert_eq!(s.turn(0.5, 7, at(400)), 0.0);
 }
 fn vr_turn_heading(h: f32, x: f32) -> f32 {
     if x.is_finite() && x.abs() > 0.25 && h.is_finite() {
@@ -426,18 +484,22 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
             let heading = (block as *mut u8).cast::<f32>();
             let pitch = (block as *mut u8).add(0x04).cast::<f32>();
             let (h, p) = (heading.read_unaligned(), pitch.read_unaligned());
-            let h = if vr_fp_pitch_lock && !larp_gpu::vr::in_vehicle()
-                && !larp_gpu::vr::synced_freeze_active()
-            {
+            let steps = larp_gpu::vr::snap_step().filter(|_| vr_fp_pitch_lock);
+            let h = if larp_gpu::vr::synced_freeze_active() || !vr_fp_pitch_lock {
+                h
+            } else if let Some(step) = steps {
+                // Instead of the title's own turn.
+                STEPS.lock().unwrap_or_else(|e| e.into_inner()).turn(step, now_ms, std::time::Instant::now())
+            } else {
                 vr_turn_heading(h, f32::from_bits(VR_TURN_X.load(Ordering::Relaxed)))
-            } else { h };
+            };
             heading.write_unaligned(if h.is_finite() { h + dh } else { dh });
             if vr_fp_pitch_lock {
                 pitch.write_unaligned(dp);
             } else {
                 pitch.write_unaligned(if p.is_finite() { p + dp } else { dp });
             }
-            if dx != 0 || dy != 0 || vr_dh != 0.0 || vr_dp != 0.0 {
+            if dx != 0 || dy != 0 || vr_dh != 0.0 || vr_dp != 0.0 || steps.is_some() && h != 0.0 {
                 // As a pad's look would leave it: the input fresh, now.
                 (block as *mut u8).add(0x8c).cast::<f32>().write_unaligned(1.0);
                 (block as *mut u8).add(0x90).cast::<u32>().write_unaligned(now_ms);

@@ -151,7 +151,7 @@ impl Shift {
     /// is carried on there, too.
     pub(super) fn carry_on(c: &mut stereo::StereoConstants) {
         if c.flags & (stereo::F_LATE | stereo::F_SCOPE) == 0 && whole_view(c) {
-            c.edge_fade = -1.0;
+            c.edge_fade = -1.0 - super::ease::narrowed();
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -171,6 +171,7 @@ impl Shift {
         }
         if whole_view(c) {
             c.flags |= stereo::F_LATE_FILL;
+            c.edge_fade = -1.0 - super::ease::narrowed();
         }
         if g.inverted {
             c.flags |= stereo::F_DEPTH_INVERTED;

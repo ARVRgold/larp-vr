@@ -43,7 +43,7 @@ cbuffer PC : register(b0)
     float sharp;       // 30: CAS sharpening 0..1
     float white_nits;  // 31: HDR white point in nits
     float gamma_lift;  // 32: dark-scene gamma lift (1.0 = off)
-    float edge_fade;   // 33: window edge fade in radians, or less than 0: as wide as the view, without Late Head Warp
+    float edge_fade;   // 33: window edge fade in radians. -1 and less: as wide as the view, and the rest is how far it is narrowed (ease.rs)
     float roll_rad;    // 34: head roll for baseline tilt (radians)
     float reticle_tx;  // 35: VR motion-aim reticle horizontal tangent (+right)
     uint flags;        // 36: bit 0 HDR PQ, bit 1 hole mirror, bit 2 Catmull-Rom,
@@ -2617,6 +2617,12 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
 
     if ((flags & F_SCOPE) != 0u)
         c.rgb = through_scope(c.rgb, t / th, (left_t + right_t) / ((float)eye_w * th), hand_l0);
+    if (edge_fade < -1.0)
+    {
+        // From the edge of the view inwards, the same way from the middle for both eyes.
+        float clear = lerp(1.7, 0.42, -1.0 - edge_fade);
+        c.rgb *= 1.0 - smoothstep(clear, clear * 1.7, length(t));
+    }
 
     if ((flags & F_OUT_LINEAR) != 0u)
     {

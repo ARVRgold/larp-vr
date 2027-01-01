@@ -22,6 +22,48 @@ const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 const COMPUTE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 const TARGET: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_RENDER_TARGET;
 
+/// The camera turned further than this (radians) from one real picture to the next: the player turned
+/// by a step, or the title cut to another place. Nothing was ever in between. The fastest head turns
+/// half as far.
+const JUMP: f32 = 0.42;
+
+/// The real pair on show, and whether the camera jumped to it.
+#[derive(Default)]
+pub(super) struct Jump {
+    serial: u64,
+    camera: Option<[[f32; 4]; 4]>,
+    jumped: bool,
+}
+impl Jump {
+    /// Whether it jumped to the pair `serial`, which is asked for as often as it is shown.
+    pub(super) fn at(&mut self, serial: u64, camera: Option<[[f32; 4]; 4]>) -> bool {
+        if serial != self.serial {
+            self.jumped = self.camera.zip(camera).is_some_and(|(a, b)| {
+                let trace: f32 = (0..3).map(|r| (0..3).map(|c| a[r][c] * b[r][c]).sum::<f32>()).sum();
+                ((trace - 1.0) * 0.5).clamp(-1.0, 1.0).acos() > JUMP
+            });
+            (self.serial, self.camera) = (serial, camera);
+        }
+        self.jumped
+    }
+}
+
+#[test]
+fn there_is_nothing_between_two_pictures_when_the_camera_jumped() {
+    let turned = |deg: f32| {
+        let (s, c) = deg.to_radians().sin_cos();
+        Some([[c, s, 0.0, 0.0], [-s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [5.0, 6.0, 7.0, 1.0]])
+    };
+    let mut j = Jump::default();
+    assert!(!j.at(1, turned(0.0)));
+    // A fast head, then a step of 30 degrees, for as long as that pair is on show.
+    assert!(!j.at(2, turned(12.0)) && !j.at(2, turned(12.0)));
+    assert!(j.at(3, turned(42.0)) && j.at(3, turned(42.0)));
+    assert!(!j.at(4, turned(43.0)));
+    // Without a camera nobody knows.
+    assert!(!j.at(5, None) && !j.at(6, turned(0.0)));
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 struct Constants {

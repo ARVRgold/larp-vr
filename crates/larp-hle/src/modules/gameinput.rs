@@ -2254,6 +2254,9 @@ impl State {
             let aiming = combined.left_trigger > 0.15 || combined.right_trigger > 0.15;
             larp_gpu::vr::set_gamepad_right_stick_active(rs_active);
             crate::mouselook::record_vr_turn(combined.right_x);
+            let walks = if on_foot_in_world() && !f10_open() { combined.left_x.hypot(combined.left_y) } else { 0.0 };
+            let turns = if in_play() && !f10_open() && (larp_gpu::vr::snap_turn() == 0 || larp_gpu::vr::in_vehicle()) { combined.right_x } else { 0.0 };
+            larp_gpu::vr::sticks_move(walks, turns);
             larp_gpu::vr::set_gamepad_aiming(aiming);
             larp_gpu::vr::set_ads_held(combined.left_trigger > 0.15);
             let asks = if holding || f10_open() { 0 } else { VR_ASKS.load(Ordering::Relaxed) };

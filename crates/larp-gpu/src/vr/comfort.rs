@@ -174,6 +174,15 @@ option!(HAND_GESTURES, hand_gestures, set_hand_gestures, 1, 1);
 option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);
 // The grip of a hand next to a thing takes what the title has a prompt with Y for.
 option!(HAND_TAKE, hand_take, set_hand_take, 1, 1);
+// How the right stick turns the view on foot: 0 smoothly, else a step for each push, 1 by 30, 2 by
+// 45, 3 by 60 degrees.
+option!(SNAP_TURN, snap_turn, set_snap_turn, 3);
+/// The step in radians, if it turns in steps.
+pub fn snap_step() -> Option<f32> {
+    [None, Some(30.0), Some(45.0), Some(60.0)][(snap_turn() as usize).min(3)].map(f32::to_radians)
+}
+// The view narrows while the sticks move or turn the player: 0 not, 1 a little, 2 a lot.
+option!(TUNNEL, tunnel, set_tunnel, 2);
 // The right controller points at the settings menu's rows and its trigger chooses them.
 option!(LASER_MENU, laser_menu, set_laser_menu, 1, 1);
 // How far the player is with the controls: 0 never told where to learn them, 1 told, 2 practised.
