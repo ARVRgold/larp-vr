@@ -508,6 +508,18 @@ pub(super) fn wake(base: usize, t: Thing, name: u64) -> bool {
     named
 }
 
+/// Whether it is part of the building: what the title knows of its body says how firmly it is fixed
+/// there, 0 for what lies or stands by itself. Measured in a store and a house on 2027-01-01: of 126
+/// models that fall when they are lifted one says more than 0, and 49 of 66 that hang in the air do.
+fn built_in(entity: usize) -> bool {
+    const BODY: usize = 0x38;
+    const DEFINITION: usize = 0x1a8;
+    const HELD_BY: usize = 0xbc;
+    let pointer = |at: usize| read::<usize>(at).filter(|&p| p >= 65536);
+    let Some(body) = pointer(entity + BODY) else { return true };
+    pointer(body + DEFINITION).and_then(|d| read::<f32>(d + HELD_BY)).is_some_and(|by| by.is_finite() && by != 0.0)
+}
+
 /// A thing's model: its name's hash and the corners of its box.
 fn model(t: Thing) -> Option<(u64, V, V)> {
     model_of(t.at)
@@ -1053,7 +1065,7 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
                 let fixed = s.fixed.has(*hash, at, now);
                 let mine = HOLDS.iter().any(|h| h.load(Acquire) == t.at);
                 let in_the_way = offered && sub(*hi, *lo).iter().any(|s| *s >= take::SMALL);
-                (fits(*lo, *hi) && !fixed && !mine && !in_the_way && far < if had == Some(*t) { REACH_ON } else { REACH }).then_some((far, *t))
+                (fits(*lo, *hi) && !fixed && !mine && !in_the_way && far < if had == Some(*t) { REACH_ON } else { REACH } && (s.fixed.taken.contains(hash) || !built_in(t.at))).then_some((far, *t))
             }).collect();
             reach.sort_by(|a, b| a.0.total_cmp(&b.0));
             // Hats, phones and what a passer-by carries hang on someone.
@@ -1079,7 +1091,7 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
             let p = add(at, std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * p[k]).sum()));
             let far = palms.iter().map(|&q| length(sub(p, q))).fold(f32::MAX, f32::min);
             let reached = s.near.contains(&Some(*t));
-            (reached || marked(far, p, own, s.marked.contains(t))).then_some((reached, far, *t, p))
+            (reached || marked(far, p, own, s.marked.contains(t)) && (s.fixed.taken.contains(hash) || !built_in(t.at))).then_some((reached, far, *t, p))
         }).collect();
         all.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
         all.truncate(2 * vr::MARKS);
@@ -1131,6 +1143,24 @@ mod tests {
     fn turned(q: Q, at: V) -> Matrix {
         let row = |v: V| { let v = qrot(q, v); [v[0], v[1], v[2], 0.0] };
         [row([1.0, 0.0, 0.0]), row([0.0, 1.0, 0.0]), row([0.0, 0.0, 1.0]), [at[0], at[1], at[2], 0.0]]
+    }
+
+    #[test]
+    fn the_title_says_what_is_part_of_the_building() {
+        let thing = |by: f32| {
+            let mut definition = vec![0u64; 0x40];
+            definition[0xb8 / 8] = u64::from(by.to_bits()) << 32;
+            let mut body = vec![0u64; 0x40];
+            body[0x1a8 / 8] = definition.as_ptr() as u64;
+            let mut entity = vec![0u64; 0x10];
+            entity[0x38 / 8] = body.as_ptr() as u64;
+            let is = built_in(entity.as_ptr() as usize);
+            drop((definition, body, entity));
+            is
+        };
+        assert!(!thing(0.0) && !thing(f32::NAN) && thing(1.0) && thing(-1.0) && thing(150.0));
+        // Without a body no hand moves it.
+        assert!(built_in([0u64; 0x10].as_ptr() as usize));
     }
 
     #[test]
