@@ -247,6 +247,12 @@ Texture2D<float2> person_tex : register(t11);
 // The depth of the pair, that of both eyes. The same as `dep` and `old_dep` without F_LATE_OWN.
 Texture2D<float>  pair_l   : register(t12);
 Texture2D<float>  pair_r   : register(t13);
+// The pair without its hands (`CS_Backdrop`), both eyes side by side: colors, and inverse distances
+// (0: nothing known). Then the one remembered before it.
+Texture2D<float4> back_tex : register(t14);
+Texture2D<float>  back_inv : register(t15);
+Texture2D<float4> past_tex : register(t16);
+Texture2D<float>  past_inv : register(t17);
 
 Texture2D<float4> src      : register(t0);
 Texture2D<float>  dep      : register(t1);
@@ -259,6 +265,8 @@ RWStructuredBuffer<uint> land    : register(u1);
 RWTexture2D<float4>     eye_l    : register(u2);
 RWTexture2D<float4>     eye_r    : register(u3);
 RWTexture2D<float2>     person_uav : register(u4);
+RWTexture2D<float4>     back_uav : register(u5);
+RWTexture2D<float>      back_inv_uav : register(u6);
 
 SamplerState lin_clamp : register(s0);
 
@@ -786,10 +794,33 @@ cbuffer Hands : register(b1)
     float4 skin_things[6];     // the box of what each holds
     float4 skin_bottles[8];    // body and neck of each, as limbs
     float4 skin_limbs[2u * (HAND_LIMBS + BODY_LIMBS)]; // both ends, and how thick it is there
+    // `backdrop.rs`. x: bits, 1 the background is remembered, 2 from before this pair too, 4 what is near
+    // goes along with the seat. z, w: the tangents to the edges of the pair before. Then for each eye:
+    float4 back_has;
+    float4 back_past[6];       // from the pair to the one before, in the world
+    float4 back_ride[6];       // the same for what goes along with the seat
+    float4 back_pair[6];       // from the drawn picture to the pair, in the world
 };
+bool has_back() { return ((uint)back_has.x & 1u) != 0u; }
+bool back_rides() { return ((uint)back_has.x & 4u) != 0u; }
 bool has_classes() { return hand_rows[56].w > 0.5; }
 // How far the texels of the depth were off for this picture (texels), which the picture itself is not.
 float2 hand_jitter(int e) { return e == 0 ? hand_rows[58].xy : hand_rows[58].zw; }
+
+// Whether the way `d` passes a forearm's elbow. What goes on past it stays where the picture has it, and
+// is no background either.
+static const uint HAND_ELBOW = 9u;  // and in w the picture's edge that cuts the forearm off (0: none, bottom, top, left, right), 8 times the right eye's added
+bool by_elbow(int e, float3 d)
+{
+    bool by = false;
+    [unroll]
+    for (uint i = 0u; i < 2u; ++i)
+    {
+        float3 at = hand_rows[i * HAND_ROWS + HAND_ELBOW].xyz - float3((e == 0 ? -0.5 : 0.5) * afw_baseline, 0.0, 0.0);
+        by = by || (any(at != 0.0) && length(at - d * max(dot(at, d) / dot(d, d), 0.05)) < 0.14);
+    }
+    return by;
+}
 
 // x: the scene's, y: that of the point at `w` in the same axes. The nearest of the four texels
 // around it: a near surface keeps the soft fringe that the picture has around it.
@@ -830,6 +861,12 @@ float2 hand_inverse(int e, float3 dir, float w, bool margin)
     return float2(max(max(d.x, d.y), max(d.z, d.w)), w / ahead);
 }
 
+float3 eye_ray(float2 q)
+{
+    float2 t = (q / float2((float)src_w, (float)src_h) * 2.0 - 1.0) * float2(tw, th);
+    return float3(t.x, -t.y, -1.0);
+}
+
 // How much of the pixel at `q` of the real picture is a hand at the inverse distance `w`. The depth's
 // texels are larger than the picture's and only know all or nothing, so its edge goes by the color:
 // where it is between that of the hand a little further in and that of what is beside it.
@@ -862,6 +899,12 @@ float hand_share(int e, float2 q, float w, float4 c, out float4 own)
         return solid > 0.3 ? 1.0 : 0.0;
     inward = normalize(inward) * texel;
     float4 hand = frame_at_eye(e, q + 1.8 * inward), beside = frame_at_eye(e, q - 2.4 * inward);
+    // What is right behind the edge tells more than what is next to it.
+    [branch] if (has_back() && !by_elbow(e, eye_ray(q)))
+    {
+        int3 behind = int3(clamp((int2)floor(q), 0, int2((int)src_w, (int)src_h) - 1) + int2(e * (int)src_w, 0), 0);
+        beside = back_inv.Load(behind) > 0.0 ? back_tex.Load(behind) : beside;
+    }
     float3 apart = hand.rgb - beside.rgb;
     float much = dot(apart, apart), share = saturate(dot(c.rgb - beside.rgb, apart) / max(much, 1e-5));
     float rough = smoothstep(0.25, 0.75, solid);
@@ -1284,7 +1327,6 @@ float4 late_veil(int e, float2 q, float r)
 // ---------------------------------------------------------------------------
 // Rows of one hand. In the 14th's w: whether it moved further than a hair is wide. In the 57th's:
 // whether the depth comes with the title's classes.
-static const uint HAND_ELBOW = 9u;  // and in w the picture's edge that cuts the forearm off (0: none, bottom, top, left, right), 8 times the right eye's added
 static const uint HAND_BENDS = 10u; // now (w: the same for what the hand holds), as the depth has it (w: which boxes there are), halfway (w: how many places), before
 static const uint HAND_CUBES = 14u; // for each box: now, as the depth has it, halfway, before
 static const uint HAND_EDGES = 50u; // for each box: the left eye, the right eye
@@ -1351,19 +1393,13 @@ float3 then_at(int e, uint h, float3 p, bool arm)
     float past_it = over_edge(e, edge, along, q);
     return q + along * clamp(2.0 * past_it, 0.0, 1.2 / max(dot(along, along), 1e-6));
 }
-float3 eye_ray(float2 q)
-{
-    float2 t = (q / float2((float)src_w, (float)src_h) * 2.0 - 1.0) * float2(tw, th);
-    return float3(t.x, -t.y, -1.0);
-}
-
 // Where the way `d` (1 m ahead) from `o` goes through a box: from x to y metres ahead.
-float2 hand_span(uint cube, float3 o, float3 d)
+float2 hand_span(uint cube, float3 o, float3 d, float3 room)
 {
     float3 at = hand_map(cube, o);
     float3 way = float3(dot(hand_rows[cube].xyz, d), dot(hand_rows[cube + 1u].xyz, d), dot(hand_rows[cube + 2u].xyz, d));
     way = abs(way) < 1e-5 ? 1e-5 : way;
-    float3 a = (-1.0 - at) / way, b = (1.0 - at) / way;
+    float3 a = (-room - at) / way, b = (room - at) / way;
     float3 lo = min(a, b), hi = max(a, b);
     return float2(max(max(lo.x, lo.y), max(lo.z, 0.05)), min(min(hi.x, hi.y), hi.z));
 }
@@ -1526,23 +1562,30 @@ bool hand_ends(int e, uint h, float3 p)
     return s.x < 0.6 * s.y;
 }
 
+// So far around a hand an in-between picture has wrong what is behind it (m, at arm's length).
+static const float SMEARED = 0.03;
+// A box's rows are as long as it is small.
+float3 cube_sizes(uint cube) { return float3(length(hand_rows[cube].xyz), length(hand_rows[cube + 1u].xyz), length(hand_rows[cube + 2u].xyz)); }
+
 // Whether the picture of eye `e` shows a hand at `q` that has moved since.
 bool hand_was_at(int e, float2 q)
 {
     float3 d = eye_ray(q), seat = eye_seat(e);
     float3 apart = float3(k, cap, conv_px);
+    bool clear = has_back() && !by_elbow(e, d);
     [loop]
     for (uint i = 0u; i < 2u; ++i)
     {
         uint h = i * HAND_ROWS, boxes = hand_boxes(h), places = hand_places(h);
         bool margin = hand_moved(h);
+        float smeared = places > 1u && clear ? SMEARED : 0.0;
         [loop]
         for (uint m = 0u; m < 3u * places; ++m)
         {
             uint n = m % 3u, place = m / 3u;
             if ((boxes >> n & 1u) == 0u || !hand_near(h, n, e, float2(d.x, -d.y)))
                 continue;
-            float2 span = hand_span(h + HAND_CUBES + 12u * n + 3u + 3u * place, seat, d);
+            float2 span = hand_span(h + HAND_CUBES + 12u * n + 3u + 3u * place, seat, d, 1.0 + smeared * cube_sizes(h + HAND_CUBES + 12u * n + 3u));
             if (span.x >= span.y)
                 continue;
             // What the depth has where that was drawn, and whether it is the hand.
@@ -1556,9 +1599,16 @@ bool hand_was_at(int e, float2 q)
                 float r = 0.012 * -then.z;
                 s.x = max(s.x, max(hand_inverse(e, then + float3(r, 0.0, 0.0), 1.0, margin).x, hand_inverse(e, then - float3(r, 0.0, 0.0), 1.0, margin).x));
                 s.x = max(s.x, max(hand_inverse(e, then + float3(0.0, r, 0.0), 1.0, margin).x, hand_inverse(e, then - float3(0.0, r, 0.0), 1.0, margin).x));
+                // And what is beside a hand was dragged along with it.
+                [branch] if (smeared > 0.0 && s.x <= 0.0)
+                {
+                    r = 0.75 * smeared * -then.z;
+                    s.x = max(s.x, max(hand_inverse(e, then + float3(r, r, 0.0), 1.0, margin).x, hand_inverse(e, then - float3(r, r, 0.0), 1.0, margin).x));
+                    s.x = max(s.x, max(hand_inverse(e, then + float3(-r, r, 0.0), 1.0, margin).x, hand_inverse(e, then - float3(-r, r, 0.0), 1.0, margin).x));
+                }
             }
             float3 found = seat + (then + apart) * (s.y / max(s.x, 1e-4)) - apart;
-            if (all(abs(hand_map(h + HAND_CUBES + 12u * n + 3u, found)) < 1.03) && !hand_other(h, n == 0u, found))
+            if (all(abs(hand_map(h + HAND_CUBES + 12u * n + 3u, found)) < 1.03 + smeared * cube_sizes(h + HAND_CUBES + 12u * n + 3u)) && !hand_other(h, n == 0u, found))
             {
                 return true;
             }
@@ -1596,6 +1646,142 @@ bool hand_here(int e, float2 q)
             return true;
     }
     return false;
+}
+
+// A remembered background, that of the pair or the `past` one, where it would show what lies along `way`
+// at the inverse distance `w` (at `way + by * w`): the inverse distance of what it has there, measured
+// along `way` as well, or -1 if it does not know.
+float back_look(int e, bool past, float3 way, float3 by, float w, out float2 at)
+{
+    float2 size = float2((float)src_w, (float)src_h), edges = past ? back_has.zw : float2(tw, th);
+    float3 p = way + by * w;
+    at = (float2(p.x, -p.y) / (max(-p.z, 1e-3) * edges) * 0.5 + 0.5) * size;
+    if (p.z > -1e-3 || any(at < 0.0) || any(at >= size))
+        return -1.0;
+    int3 texel = int3((int2)at + int2(e * (int)src_w, 0), 0);
+    float seen;
+    [branch] if (past) seen = past_inv.Load(texel); else seen = back_inv.Load(texel);
+    return seen > 0.0 ? -way.z / max(1.0 / seen + by.z, 0.02) : -1.0;
+}
+// Where it has what is seen along `way`: from near to far, the first surface met. Gives its inverse
+// distance, or 0 if it does not know.
+float back_find(int e, bool past, float3 way, float3 by, out float2 at)
+{
+    static const float NEAREST = 2.5;
+    float2 size = float2((float)src_w, (float)src_h), edges = past ? back_has.zw : float2(tw, th);
+    float3 p = way + by * NEAREST;
+    float went = length((p.xy / max(-p.z, 0.05) - way.xy / max(-way.z, 0.05)) / edges * 0.5 * size);
+    int steps = went < 0.5 ? 0 : clamp((int)ceil(went / 4.0), 1, 12);
+    float furthest = 1e9;
+    float2 beside = 0.0, to;
+    bool before_it = true;
+    [loop]
+    for (int i = 0; i <= steps; ++i)
+    {
+        float w = steps == 0 ? 0.0 : NEAREST * (1.0 - (float)i / (float)steps);
+        float seen = back_look(e, past, way, by, w, to);
+        if (seen < 0.0)
+            continue;
+        if (seen < furthest) { furthest = seen; beside = to; }
+        if (seen >= w && before_it)
+        {
+            [loop]
+            for (int j = 0; j < 4; ++j)
+            {
+                float there = back_look(e, past, way, by, seen, to);
+                if (there < 0.0)
+                    break;
+                if (abs(there - seen) * went < 0.75 * NEAREST) { at = to; return there; }
+                seen = there;
+            }
+        }
+        before_it = seen < w;
+    }
+    // Hidden behind something nearer there too: what is beside that goes on.
+    at = beside;
+    return furthest < 1e8 ? furthest : 0.0;
+}
+float4 back_color(int e, bool past, float2 at)
+{
+    float2 size = float2((float)src_w, (float)src_h);
+    float2 p = clamp(at, 0.5, size - 0.51) + float2((float)e * size.x, 0.0), uv = p / float2(2.0 * size.x, size.y);
+    float4 d;
+    [branch] if (past) d = past_inv.Gather(lin_clamp, uv); else d = back_inv.Gather(lin_clamp, uv);
+    [branch] if (all(d > 0.0))
+        return past ? past_tex.SampleLevel(lin_clamp, uv, 0.0) : back_tex.SampleLevel(lin_clamp, uv, 0.0);
+    // Beside what is not known: the nearest texel that is.
+    float2 f = frac(p - 0.5);
+    float4 much = (d > 0.0 ? 1.0 : 0.0) * float4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+    float most = max(max(much.x, much.y), max(much.z, much.w));
+    int2 to = (int2)floor(p - 0.5) + (most == much.x ? int2(0, 1) : most == much.y ? int2(1, 1) : most == much.z ? int2(1, 0) : int2(0, 0));
+    return past ? past_tex.Load(int3(to, 0)) : back_tex.Load(int3(to, 0));
+}
+// Nearer than this things go along with the seat in a vehicle (inverse distance).
+static const float ALONG = 0.4;
+
+// The pair without its hands: what it shows beside them, and behind them what was seen there before.
+[numthreads(8, 8, 1)]
+void CS_Backdrop(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= 2u * src_w || tid.y >= src_h)
+        return;
+    int e = tid.x >= src_w ? 1 : 0;
+    float2 q = float2((float)tid.x - (float)(e * (int)src_w), (float)tid.y) + 0.5;
+    float3 d = eye_ray(q);
+    in_pair = true;
+    from_real = true;
+    int2 n = (int2)tiles(), tile = clamp((int2)floor(late_texel(d) / (float)TILE), 0, n - 1);
+    float4 c = 0.0;
+    float w = 0.0;
+    bool hidden = false;
+    [branch] if (dmap_srv.Load(int3(tile.x + e * n.x, tile.y + n.y, 0)) >= 0.65)
+        hidden = hand_inverse(e, d, 1e-4, true).x > 0.0;
+    [branch] if (!hidden)
+    {
+        c = e == 0 ? real_l.Load(int3((int2)q, 0)) : real_r.Load(int3((int2)q, 0));
+        w = max(late_inverse(e, d, 1e-4).x, 1e-4);
+    }
+    else if (((uint)back_has.x & 2u) != 0u)
+    {
+        float2 at = 0.0;
+        uint r = 3u * (uint)e;
+        [branch] if (back_rides())
+        {
+            w = back_find(e, true, float3(dot(back_ride[r].xyz, d), dot(back_ride[r + 1u].xyz, d), dot(back_ride[r + 2u].xyz, d)),
+                float3(back_ride[r].w, back_ride[r + 1u].w, back_ride[r + 2u].w), at);
+            w = w > ALONG ? w : 0.0;
+        }
+        [branch] if (w <= 0.0)
+            w = back_find(e, true, float3(dot(back_past[r].xyz, d), dot(back_past[r + 1u].xyz, d), dot(back_past[r + 2u].xyz, d)),
+                float3(back_past[r].w, back_past[r + 1u].w, back_past[r + 2u].w), at);
+        [branch] if (w > 0.0)
+            c = back_color(e, true, at);
+    }
+    back_uav[tid.xy] = float4(c.rgb, 1.0);
+    back_inv_uav[tid.xy] = w;
+}
+
+// The background along `d` from the eye `e` as it is now, `s` from where it was drawn.
+bool back_seen(int e, float3 d, float3 s, out float4 c)
+{
+    c = 0.0;
+    if (!has_back() || by_elbow(e, d))
+        return false;
+    float2 at = 0.0;
+    float w = 0.0;
+    uint r = 3u * (uint)e;
+    float4 turn = float4(asw_qr_x, asw_qr_y, asw_qr_z, asw_qr_w);
+    [branch] if (back_rides())
+    {
+        w = back_find(e, false, q_rotate(turn, d), q_rotate(turn, s + float3(k, cap, conv_px)), at);
+        w = w > ALONG ? w : 0.0;
+    }
+    [branch] if (w <= 0.0)
+        w = back_find(e, false, float3(dot(back_pair[r].xyz, d), dot(back_pair[r + 1u].xyz, d), dot(back_pair[r + 2u].xyz, d)),
+            float3(dot(back_pair[r], float4(s, 1.0)), dot(back_pair[r + 1u], float4(s, 1.0)), dot(back_pair[r + 2u], float4(s, 1.0))), at);
+    [branch] if (w > 0.0)
+        c = back_color(e, false, at);
+    return w > 0.0;
 }
 
 // What was behind a hand that has left: what the real picture has there, what the other eye saw, or
@@ -1696,7 +1882,7 @@ bool late_hand(int e, float3 wr, inout float2 q, inout int eye, inout float veil
         uint h = m / 3u * HAND_ROWS, b = m % 3u, part = m / 3u * 2u + min(b, 1u);
         [branch] if ((hand_boxes(h) >> b & 1u) != 0u && hand_near(h, b, e, t))
         {
-            float2 one = hand_span(h + HAND_CUBES + 12u * b, o, d);
+            float2 one = hand_span(h + HAND_CUBES + 12u * b, o, d, 1.0);
             if (one.x < one.y)
             {
                 nearest[part] = min(nearest[part], one.x);
@@ -2213,7 +2399,11 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
             under_eye = late_eye;
         }
         [branch] if (hand_left_it || (hand_cover < 1.0 && under_gone))
-            under = hand_left(under_eye, under_q);
+        {
+            float3 from = e == 0 ? float3(asw_lx, asw_ly, asw_lz) : float3(asw_rx, asw_ry, asw_rz);
+            [branch] if (!back_seen(e, wr / max(-wr.z, 1e-4), from, under))
+                under = hand_left(under_eye, under_q);
+        }
         else if (hand_cover < 1.0)
         {
             from_real = false;

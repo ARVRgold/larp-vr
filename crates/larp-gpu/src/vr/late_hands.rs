@@ -364,12 +364,16 @@ fn outside(b: &Crate, at: V) -> f32 {
 }
 
 /// Room for the shader's numbers.
-pub(super) const WORDS: usize = 2 * HAND + 4 * SKIN_ROWS;
+pub(super) const WORDS: usize = BACKDROP + 4 * super::backdrop::ROWS;
+/// Where the background's numbers begin (`backdrop.rs`).
+pub(super) const BACKDROP: usize = 2 * HAND + 4 * SKIN_ROWS;
 /// Four words a row, as laid out in `vrstereo.hlsl`.
 const HAND: usize = 4 * 59;
 const ELBOW_ROW: usize = 9;
 /// Whether the depth comes with the title's material classes.
 pub(super) const CLASSES: usize = 4 * SHIFT_ROWS + 3;
+/// So much further around a hand an in-between picture may be wrong (tangent).
+const SMEARED: f32 = 0.05;
 /// Further than this the hair on an arm stays behind (m, radians).
 const HAIR: (f32, f32) = (0.002, 0.006);
 const BEND_ROWS: usize = 10;
@@ -440,6 +444,23 @@ fn forearm(elbow: V, wrist: V, behind: f32) -> Option<Crate> {
 fn rows(m: &Pose) -> [[f32; 4]; 3] {
     std::array::from_fn(|r| [m.m[0][r], m.m[1][r], m.m[2][r], m.at[r]])
 }
+/// Rows of the map from the axes of an eye (`seat`: from the middle of the head) of one picture to those
+/// of the same eye of another, for what stays where it is in the room. Each with its head and its tilt.
+pub(super) fn turned_rows((from, a): ((Q, V), f32), (to, b): ((Q, V), f32), scale: f32, seat: V) -> [[f32; 4]; 3] {
+    let (from, to) = (Seen::new(from, a, scale), Seen::new(to, b, scale));
+    let turn = to.turn.then(&from.turn.back());
+    rows(&Pose { at: sub(add(turn.way(seat), to.place(from.from)), seat), m: turn.m })
+}
+/// The camera so far on the way from one to another.
+pub(super) fn part_way(from: &super::backdrop::Matrix, to: &super::backdrop::Matrix, t: f32) -> super::backdrop::Matrix {
+    let pose = |c: &super::backdrop::Matrix| {
+        let [x, y, z, at] = c.map(|v| [v[0], v[1], v[2]]);
+        Pose { at, m: [x, y, z] }
+    };
+    let p = Pose::between(&pose(from), &pose(to), t);
+    let [x, y, z] = p.m.map(|v| [v[0], v[1], v[2], 0.0]);
+    [x, y, z, [p.at[0], p.at[1], p.at[2], 1.0]]
+}
 
 /// The picture has only the side of a hand and its weapon that the eyes saw. As long as another one
 /// comes into sight by no more than the first of these the hand turns with the controller, and never
@@ -499,6 +520,8 @@ pub(super) struct Picture {
     pub between: Option<f32>,
     /// How far the texels of each eye's depth were off (texels).
     pub jitter: [[f32; 2]; 2],
+    /// The background is remembered: what an in-between picture smears around a hand is replaced too.
+    pub backdrop: bool,
 }
 
 impl Track {
@@ -568,7 +591,11 @@ impl Track {
                 }
                 let all = all.map(|(b, on)| corners(&b, &on, &seen));
                 for (e, seat) in seats.into_iter().enumerate() {
-                    put(EDGE_ROWS + 2 * n + e, &around(&all, [add(seat, shown.eyes[e]), seat]));
+                    let mut edges = around(&all, [add(seat, shown.eyes[e]), seat]);
+                    if shown.backdrop && shown.between.is_some() {
+                        (0..4).for_each(|i| edges[i] += if i < 2 { -SMEARED } else { SMEARED });
+                    }
+                    put(EDGE_ROWS + 2 * n + e, &edges);
                 }
                 1 << n
             };

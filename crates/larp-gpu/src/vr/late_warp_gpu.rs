@@ -2,7 +2,7 @@
 //! to another has to look like the scene drawn from the other.
 use super::*;
 use crate::host::transition;
-use crate::vr::late_hands;
+use crate::vr::{backdrop, late_hands, q_nlerp};
 
 use stereo::{StereoConstants, StereoResources};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
@@ -609,7 +609,9 @@ fn bench_late_warp() {
     let mut base = constants();
     [base.src_w, base.src_h, base.eye_w, base.eye_h] = [src[0], src[1], eye[0], eye[1]];
     base.sharp = 0.4;
-    for (name, step) in [("off", None), ("still", Some(0.0)), ("3 mm", Some(0.003)), ("1 cm", Some(0.01)), ("3 cm", Some(0.03)), ("10 cm", Some(0.10f32)), ("3 cm, generated", Some(-0.03)), ("1 cm, hand 1 cm", Some(0.01)), ("1 cm, hand 7 cm", Some(0.01)), ("generated, hand 7 cm", Some(-0.01)), ("1 cm, rifle, hand 7 cm", Some(0.01))] {
+    let mut serial = 0u64;
+    for (name, step) in [("off", None), ("still", Some(0.0)), ("3 mm", Some(0.003)), ("1 cm", Some(0.01)), ("3 cm", Some(0.03)), ("10 cm", Some(0.10f32)), ("3 cm, generated", Some(-0.03)), ("1 cm, hand 1 cm", Some(0.01)), ("1 cm, hand 7 cm", Some(0.01)), ("generated, hand 7 cm", Some(-0.01)), ("1 cm, rifle, hand 7 cm", Some(0.01)),
+        ("1 cm, hand 7 cm ", Some(0.01)), ("1 cm, behind, hand 7 cm", Some(0.01)), ("generated, behind, hand 7 cm", Some(-0.01)), ("1 cm, behind anew, hand 7 cm", Some(0.01))] {
         let between = name.contains("generated");
         let (guides, track) = if name.contains("rifle") { &rifle } else { &pistol };
         let mut c = base;
@@ -618,19 +620,27 @@ fn bench_late_warp() {
             Shift::new((h.q, Some(h.p)), (h.q, [m, 0.0, 0.0]), IPD, 1.0).apply(&mut c, guides, (h.q, Some(h.p)), (h.q, Some(h.p)), between, IPD, 1.0);
         }
         let moved = name.split_once("hand ").and_then(|(_, by)| {
-            let by = if by == "1 cm" { 0.01 } else { 0.07 };
+            let by = if by.trim() == "1 cm" { 0.01 } else { 0.07 };
             let now = [Wrist::new([-0.15 + by, -0.20, -0.36], [-8.0, 6.0, 0.0]), Wrist::new([0.12 + by, -0.16, -0.38], [8.0, 6.0, 0.0])];
             let moves = track.moves(now.map(|w| Some(w.grip()))).unwrap();
             track.late(&moves, &late_hands::Picture {
-                head: (h.q, h.p), pair: (h.q, h.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T, between: between.then_some(0.5), jitter: [[0.0; 2]; 2],
+                head: (h.q, h.p), pair: (h.q, h.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T, between: between.then_some(0.5), jitter: [[0.0; 2]; 2], backdrop: name.contains("behind"),
             })
         });
         let mut ms = Vec::new();
         for _ in 0..60 {
             warp.late_hands = moved.as_ref().map(|m| late_hands::Late { words: m.words.clone() });
+            let real = name.contains("behind").then_some([&color, &color]);
+            (warp.pair_drawn, warp.behind) = (0, None);
+            if real.is_some() {
+                serial += u64::from(name.contains("anew") || serial == 0);
+                let at = |x: f32| [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x + 0.01 * (serial % 2) as f32, 0.0, 0.0, 1.0]];
+                let scene = backdrop::Scene { cameras: [at(-0.032), at(0.032)], rides: None, tilt: 0.0, scale: 1.0, spacing: IPD, view: T };
+                (warp.pair_drawn, warp.behind) = (serial, Some(backdrop::Shown { scene, between: between.then_some(0.5) }));
+            }
             gpu.run(|list| unsafe {
                 list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-                warp.record(&gpu.device, list, &color, Some(&color), Some(&guides.depth[0]), None, Some(&guides.depth[1]), None, None,
+                warp.record(&gpu.device, list, &color, Some(&color), Some(&guides.depth[0]), None, Some(&guides.depth[1]), None, real,
                     [&targets[0], &targets[1]], c, 0, 0).unwrap();
                 list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
                 list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &back, 0);
@@ -732,7 +742,7 @@ fn what_the_hand_comes_close_to_stays() {
             }
             let mut c = constants();
             Shift::new((from.q, Some(from.p)), (from.q, from.p), IPD, 1.0).apply(&mut c, &guides, (from.q, Some(from.p)), (from.q, Some(from.p)), false, IPD, 1.0);
-            let shown = late_hands::Picture { head: (from.q, from.p), pair: (from.q, from.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T, between: None, jitter: [[0.0; 2]; 2] };
+            let shown = late_hands::Picture { head: (from.q, from.p), pair: (from.q, from.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T, between: None, jitter: [[0.0; 2]; 2], backdrop: false };
             let moves = track.moves([None, Some(now.grip())]).unwrap();
             warp.late_hands = Some(track.late(&moves, &shown).unwrap());
             gpu.run(|list| {
@@ -817,7 +827,7 @@ fn the_hand_is_shown_where_the_controller_is_now() {
             shift.apply(&mut c, &pair.guides, (from.q, Some(from.p)), (from.q, Some(from.p)), between, IPD, 1.0);
             let shown = late_hands::Picture {
                 head: (from.q, from.p), pair: (from.q, from.p), tilt: tilt.to_radians(), scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T,
-                between: between.then_some(0.5), jitter: [[0.0; 2]; 2],
+                between: between.then_some(0.5), jitter: [[0.0; 2]; 2], backdrop: false,
             };
             let mut errors = [[(0.0, 0.0); 2]; 2];
             for (k, on) in [false, true].into_iter().enumerate() {
@@ -847,6 +857,104 @@ fn the_hand_is_shown_where_the_controller_is_now() {
             }
         }
     }
+}
+
+/// What a hand leaves is what the pair before saw there, and nothing beside a hand goes along with it.
+#[test]
+#[ignore = "requires D3D12"]
+fn behind_a_hand_is_what_was_seen_there_before() {
+    use late_hands::tests::Wrist;
+    let gpu = Gpu::new();
+    let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let full = [T[0], T[0], T[1], T[1]];
+    let shot = |h: &Head, on: &Wrist| [0, 1].map(|e| (draw_of(h, e, SRC, full, |o, d| armed(o, d, on)), draw_of(h, e, RENDER, full, |o, d| armed(o, d, on))));
+    let colors = |px: [&[(u32, f32, u8)]; 2]| px.map(|px| gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &px.iter().map(|p| p.0).collect::<Vec<_>>()));
+    let given = |s: &[(Vec<(u32, f32, u8)>, Vec<(u32, f32, u8)>); 2]| {
+        let depth = s.each_ref().map(|(_, px)| {
+            let kinds: Vec<u8> = px.iter().map(|p| if p.2 == 9 { 0x41 } else { 0 }).collect();
+            gpu.upload_classes(RENDER, &px.iter().map(|p| (NEAR / p.1).to_bits()).collect::<Vec<_>>(), &kinds)
+        });
+        Pair { color: colors(s.each_ref().map(|s| &s.0[..])), guides: Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] } }
+    };
+    let cameras = |h: &Head| [0, 1].map(|e| {
+        let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| q_rotate(h.q, v)).map(|v| [v[0], v[1], v[2], 0.0]);
+        let p = h.eye(e);
+        [x, y, z, [p[0], p[1], p[2], 1.0]]
+    });
+    let (first, second) = (head(1.0, -2.0, [-0.02, 0.0, 0.01]), head(4.0, -3.0, [0.0; 3]));
+    let middle = Head { q: q_nlerp(first.q, second.q, 0.5), p: std::array::from_fn(|i| 0.5 * (first.p[i] + second.p[i])) };
+    let (before, was) = (Wrist::new([0.02, -0.17, -0.38], [12.0, 3.0, 0.0]), Wrist::new([0.12, -0.16, -0.38], [8.0, 6.0, 0.0]));
+    // Long before it hung down.
+    let (start, down) = (head(-1.0, -1.0, [-0.03, 0.0, 0.02]), Wrist::new([0.34, -0.42, -0.30], [0.0, -20.0, 0.0]));
+    let shots = [shot(&start, &down), shot(&first, &before), shot(&second, &was)];
+    let pairs = shots.each_ref().map(&given);
+    // As the frame generators do it: half see-through, and what is beside the hand dragged along.
+    let made_up = [0, 1].map(|e| {
+        let [a, b] = [&before, &was].map(|on| draw_of(&middle, e, SRC, full, |o, d| armed(o, d, on)));
+        let half = |a: u32, b: u32| (0..4).fold(0, |c, i| c | ((((a >> (8 * i)) & 255) + ((b >> (8 * i)) & 255)) / 2) << (8 * i));
+        let of_hand: Vec<bool> = a.iter().zip(&b).map(|(a, b)| a.2 == 9 || b.2 == 9).collect();
+        let (w, h) = (SRC[0] as i32, SRC[1] as i32);
+        let hand_at = |x: i32, y: i32| (0..w).contains(&x) && (0..h).contains(&y) && of_hand[(y * w + x) as usize];
+        let px: Vec<(u32, f32, u8)> = (0..w * h).map(|i| {
+            let (x, y) = (i % w, i / w);
+            let near = [(18, 0), (-18, 0), (0, 18), (0, -18), (12, 12), (-12, 12), (12, -12), (-12, -12), (8, 0), (-8, 0), (0, 8), (0, -8)].iter().any(|(a, b)| hand_at(x + a, y + b));
+            let from = if near && !hand_at(x, y) { y * w + (x - 12).max(0) } else { i } as usize;
+            (half(a[from].0, b[from].0), 0.0, 0)
+        }).collect();
+        px
+    });
+    let made_up = colors(made_up.each_ref().map(|p| &p[..]));
+    let mut worst = 0.0f64;
+    for (name, now, at, between) in [
+        ("aside", Wrist::new([0.19, -0.16, -0.38], [8.0, 6.0, 0.0]), second, false),
+        ("up_and_a_step", Wrist::new([0.14, -0.08, -0.36], [2.0, 0.0, -8.0]), head(7.0, -5.0, [0.02, 0.01, -0.02]), false),
+        ("between", Wrist::new([0.10, -0.15, -0.38], [9.0, 6.0, 0.0]), middle, true),
+        ("between_far", Wrist::new([0.18, -0.12, -0.38], [5.0, 8.0, 0.0]), head(6.0, -4.0, [0.015, 0.0, -0.01]), true),
+    ] {
+        let mut got: [Vec<Vec<u32>>; 2] = Default::default();
+        for (k, on) in [false, true].into_iter().enumerate() {
+            let mut track = late_hands::Track::default();
+            for (n, (pair, (h, w))) in pairs.iter().zip([(&start, &down), (&first, &before), (&second, &was)]).enumerate() {
+                track.pair(1 + n as u64, w.hands());
+                let drawn = if n == 2 && between { &middle } else { h };
+                let (to, picture) = if n < 2 { (h, &pair.color) } else { (&at, if between { &made_up } else { &pair.color }) };
+                let t = (n == 2 && between).then_some(0.5);
+                let mut c = constants();
+                Shift::new((drawn.q, Some(drawn.p)), (to.q, to.p), IPD, 1.0).apply(&mut c, &pair.guides, (drawn.q, Some(drawn.p)), (h.q, Some(h.p)), t.is_some(), IPD, 1.0);
+                let shown = late_hands::Picture {
+                    head: (drawn.q, drawn.p), pair: (h.q, h.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T,
+                    between: t, jitter: [[0.0; 2]; 2], backdrop: on,
+                };
+                // The first one moves a little as well, as a hand always does.
+                let hand = match n { 0 => Wrist::new([0.34, -0.415, -0.30], [0.0, -20.0, 0.0]), 1 => Wrist::new([0.025, -0.17, -0.38], [12.0, 3.0, 0.0]), _ => now };
+                let moves = track.moves([None, Some(hand.grip())]).unwrap();
+                warp.late_hands = Some(track.late(&moves, &shown).unwrap());
+                warp.pair_drawn = 1 + n as u64 + 3 * k as u64;
+                let scene = backdrop::Scene { cameras: cameras(h), rides: None, tilt: 0.0, scale: 1.0, spacing: IPD, view: T };
+                warp.behind = on.then_some(backdrop::Shown { scene, between: t });
+                gpu.run(|list| {
+                    warp.record(&gpu.device, list, &picture[0], Some(&picture[1]), Some(&pair.guides.depth[0]), None,
+                        Some(&pair.guides.depth[1]), None, Some([&pair.color[0], &pair.color[1]]), [&targets[0], &targets[1]], c, 0, 0).unwrap()
+                });
+            }
+            got[k] = targets.iter().map(|t| gpu.read(t, EYE)).collect();
+        }
+        for e in 0..2 {
+            let want = draw_of(&at, e, EYE, eye_view(e), |o, d| armed(o, d, &now));
+            let off = |a: u32, b: u32| (0..3).map(|k| ((a >> (8 * k)) & 255).abs_diff((b >> (8 * k)) & 255)).max().unwrap();
+            // Where it makes a difference to the background.
+            let places: Vec<usize> = (0..want.len()).filter(|i| want[*i].2 != 9 && off(got[0][e][*i], got[1][e][*i]) > 4).collect();
+            let wrong = [0, 1].map(|k| 100.0 * places.iter().filter(|i| off(got[k][e][**i], want[**i].0) > 24).count() as f64 / places.len() as f64);
+            println!("BEHIND {name:<14} eye {e}: {} pixels, without {:.2}% of them wrong, with {:.2}%", places.len(), wrong[0], wrong[1]);
+            for (k, got) in got.iter().enumerate() {
+                save(&format!("behind-{name}-{}-{}", ["off", "on"][k], ["L", "R"][e]), got[e].iter().copied());
+            }
+            save(&format!("behind-{name}-truth-{}", ["L", "R"][e]), want.iter().map(|p| p.0));
+            worst = worst.max(wrong[1] / wrong[0]);
+        }
+    }
+    assert!(worst < 0.3, "{worst}");
 }
 
 /// A hand at the mouth fills half the picture, and all around it is what it left behind.
@@ -887,7 +995,7 @@ fn nothing_around_a_hand_at_the_mouth_is_black() {
         Shift::new(place, (to.q, to.p), IPD, 1.0).apply(&mut c, &guides, place, place, false, IPD, 1.0);
         let shown = late_hands::Picture {
             head: (from.q, from.p), pair: (from.q, from.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T,
-            between: between.then_some(0.5), jitter: [[0.0; 2]; 2],
+            between: between.then_some(0.5), jitter: [[0.0; 2]; 2], backdrop: false,
         };
         let moves = track.moves([None, Some(now.grip())]).unwrap();
         warp.late_hands = Some(track.late(&moves, &shown).unwrap());

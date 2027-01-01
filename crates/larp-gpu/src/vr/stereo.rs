@@ -15,8 +15,9 @@ mod kernels;
 use kernels::Kernels;
 const SOURCE: &str = include_str!("vrstereo.hlsl");
 /// Compiled when the first picture was due, FXC kept the headset dark for more than ten seconds.
-static KERNELS: Kernels<10> = Kernels::new("Stereo", SOURCE, [
+static KERNELS: Kernels<11> = Kernels::new("Stereo", SOURCE, [
     "CS_Aim", "CS_Splat", "CS_Warp", "CS_Clear", "CS_HudQuad", "CS_Tiles", "CS_TilesWide", "CS_WarpLate", "CS_WarpHands", "CS_People",
+    "CS_Backdrop",
 ]);
 
 /// Compiles (or loads) the warp's bytecode before the headset thread needs it.
@@ -26,8 +27,8 @@ pub(crate) fn prewarm() {
 
 // 63 constants + one descriptor table use all 64 root-signature DWORDs.
 const CONSTANTS: u32 = 63;
-const SRVS: u32 = 14;
-const UAVS: u32 = 5;
+const SRVS: u32 = 18;
+const UAVS: u32 = 7;
 /// Late Hands' numbers.
 const CBVS: u32 = 1;
 const HANDS: usize = (super::late_hands::WORDS * 4).next_multiple_of(256);
@@ -168,6 +169,7 @@ struct Shared {
     pso_hud_quad: ID3D12PipelineState,
     pso_tiles: [ID3D12PipelineState; 2],
     pso_people: ID3D12PipelineState,
+    pso_backdrop: ID3D12PipelineState,
     pso_late: [ID3D12PipelineState; 2],
     views: ID3D12DescriptorHeap,
     cpu: usize,
@@ -267,7 +269,7 @@ impl Shared {
             })
         };
 
-        let [aim, splat, warp, clear, hud_quad, tiles, wide, late, hands, people] = KERNELS.bytecode()?;
+        let [aim, splat, warp, clear, hud_quad, tiles, wide, late, hands, people, backdrop] = KERNELS.bytecode()?;
         let pso_aim = make_pso(aim, "CS_Aim")?;
         let pso_splat = make_pso(splat, "CS_Splat")?;
         let pso_warp = make_pso(warp, "CS_Warp")?;
@@ -276,6 +278,7 @@ impl Shared {
         let pso_late = [make_pso(late, "CS_WarpLate")?, make_pso(hands, "CS_WarpHands")?];
         let pso_tiles = [make_pso(tiles, "CS_Tiles")?, make_pso(wide, "CS_TilesWide")?];
         let pso_people = make_pso(people, "CS_People")?;
+        let pso_backdrop = make_pso(backdrop, "CS_Backdrop")?;
 
         let (cpu, gpu, step) = unsafe {
             (
@@ -300,7 +303,7 @@ impl Shared {
             }
         }
         Ok(Self {
-            root, pso_aim, pso_splat, pso_warp, pso_clear, pso_hud_quad, pso_tiles, pso_people, pso_late, views, cpu, gpu, step,
+            root, pso_aim, pso_splat, pso_warp, pso_clear, pso_hud_quad, pso_tiles, pso_people, pso_backdrop, pso_late, views, cpu, gpu, step,
             _hands: hands, hands_at: hands_at as usize, next: AtomicU32::new(0),
         })
     }
@@ -403,6 +406,9 @@ pub(crate) struct StereoResources {
     /// The people in both pictures, for Late Hands, and the pair it was made for.
     people: Option<ID3D12Resource>,
     last_people: Option<(u64, u32, u32)>,
+    /// For the next picture only: remember what is behind the hands (`backdrop.rs`).
+    pub(super) behind: Option<super::backdrop::Shown>,
+    backdrop: Option<super::backdrop::Backdrop>,
 }
 
 unsafe impl Send for StereoResources {}
@@ -535,6 +541,8 @@ impl StereoResources {
             last_tiles: None,
             people: None,
             last_people: None,
+            behind: None,
+            backdrop: None,
         })
     }
 
@@ -739,6 +747,27 @@ impl StereoResources {
             device.CreateUnorderedAccessView(self.people.as_ref(), None, Some(&people_uav), slot(SRVS + 4));
         }
 
+        // The pictures without their hands: this pair's and the one before it.
+        let behind = self.behind.take().filter(|_| people && self.pair_drawn != 0 && real_eyes.is_some());
+        let size = [constants.src_w, constants.src_h];
+        if behind.is_some() && self.backdrop.as_ref().is_none_or(|b| !b.fits(size)) {
+            self.backdrop = Some(super::backdrop::Backdrop::new(device, size, src_desc.Format)?);
+        }
+        let plan = behind.zip(self.backdrop.as_mut()).map(|(shown, b)| b.plan(self.pair_drawn, &shown));
+        let views = plan.as_ref().zip(self.backdrop.as_ref()).map(|(work, b)| b.views(work).map(Clone::clone));
+        for (n, tex) in (0..4).map(|n| (n, views.as_ref().map(|v| &v[n / 2][n % 2]))) {
+            use super::backdrop::{COLOR, INVERSE};
+            let format = tex.map_or([COLOR, INVERSE][n % 2], |t| unsafe { t.GetDesc() }.Format);
+            let (mut srv, mut uav) = (src_srv, people_uav);
+            (srv.Format, uav.Format) = (format, format);
+            unsafe {
+                device.CreateShaderResourceView(tex, Some(&srv), slot(14 + n as u32));
+                if n < 2 {
+                    device.CreateUnorderedAccessView(tex, None, Some(&uav), slot(SRVS + 5 + n as u32));
+                }
+            }
+        }
+
         let dmap_uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
             Format: DXGI_FORMAT_R32_FLOAT,
             ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
@@ -843,6 +872,10 @@ impl StereoResources {
                 if has_classes {
                     (hands_at as *mut u32).add(super::late_hands::CLASSES).write(1f32.to_bits());
                 }
+                if let Some(work) = &plan {
+                    let to = (hands_at as *mut f32).add(super::late_hands::BACKDROP);
+                    std::ptr::copy_nonoverlapping(work.rows.as_flattened().as_ptr(), to, 4 * super::backdrop::ROWS);
+                }
             }
             // The nearest depth in tiles, once for each pair.
             let pair_key = (self.pair_drawn, constants.rw, constants.rh);
@@ -865,6 +898,15 @@ impl StereoResources {
                 list.SetPipelineState(&sh.pso_people);
                 list.Dispatch((2 * constants.rw).div_ceil(8), constants.rh.div_ceil(8), 1);
                 list.ResourceBarrier(&[transition(tex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+            }
+
+            if let (Some(work), Some([new, _]), Some(backdrop)) = (&plan, &views, &mut self.backdrop) && work.draw {
+                let (read, write) = (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                list.ResourceBarrier(&new.each_ref().map(|t| transition(t, read, write)));
+                list.SetPipelineState(&sh.pso_backdrop);
+                list.Dispatch((2 * constants.src_w).div_ceil(8), constants.src_h.div_ceil(8), 1);
+                list.ResourceBarrier(&new.each_ref().map(|t| transition(t, write, read)));
+                backdrop.drawn();
             }
 
             // Phase 1: Stereo warp into persistent cached eye UAV textures, then copy to OpenXR swapchain.
@@ -1026,7 +1068,9 @@ impl StereoResources {
             device.CreateUnorderedAccessView(&self.land, None, Some(&land_uav_desc), slot(SRVS + 1));
             device.CreateUnorderedAccessView(stage, None, Some(&stage_uav_desc), slot(SRVS + 2));
             device.CreateUnorderedAccessView(stage, None, Some(&stage_uav_desc), slot(SRVS + 3));
-            device.CreateUnorderedAccessView(stage, None, Some(&stage_uav_desc), slot(SRVS + 4));
+            for n in 4..UAVS {
+                device.CreateUnorderedAccessView(stage, None, Some(&stage_uav_desc), slot(SRVS + n));
+            }
         }
 
         let constants = StereoConstants {
@@ -1081,6 +1125,7 @@ mod tests {
             (windows::core::s!("CS_Tiles"), "CS_Tiles"),
             (windows::core::s!("CS_TilesWide"), "CS_TilesWide"),
             (windows::core::s!("CS_People"), "CS_People"),
+            (windows::core::s!("CS_Backdrop"), "CS_Backdrop"),
         ] {
             let bc = crate::host::compile(SOURCE, entry, windows::core::s!("cs_5_1"))
                 .unwrap_or_else(|e| panic!("vrstereo.hlsl {name} failed to compile: {e}"));
