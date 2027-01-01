@@ -1624,8 +1624,9 @@ static FIRED_AT: AtomicU64 = AtomicU64::new(0);
 
 /// When the title works the pump or the bolt by itself after a shot, it shakes the controller once more.
 /// Where the hand does that, this is the time (ms after the shot) to keep it still: the shot's own
-/// shaking is over after 0.4 s, the bolt's begins after 0.55 s and is as strong.
-const SHAKES: std::ops::Range<u64> = 450..1500;
+/// shaking is over after 0.25 s, a sniper rifle's comes back at 0.3 s like a second shot, and the
+/// bolt's begins after 0.55 s and is as strong.
+const SHAKES: std::ops::Range<u64> = 285..1500;
 pub fn since_shot() -> u64 {
     super::now_ms().saturating_sub(FIRED_AT.load(Relaxed))
 }
