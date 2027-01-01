@@ -224,16 +224,20 @@ pub(super) fn note(hands: Hands, carried: Option<&Carried>, body: Matrix, cam: M
     let seen = |v: V| view.map(|a| dot(a, v));
     let from = sub(world(body[3]), world(cam[3]));
     let phone = phone_out();
+    // The title blurs everything behind its wheel: a hand cut out of that leaves sharp edges.
+    let blurred = vr::radial_wheel_open();
+    // The rod and its reel are in the left hand, which stays where the picture has it.
+    let rod = arsenal::rod() && fish::held_by(0);
     let made = [0usize, 1].map(|k| {
         let (grip, held, placed, shown) = (hands.room[k]?, hands.held[k]?, hands.placed[k]?, hands.shown[k]?);
         let goes = if k == 0 && hands.supported { Goes::WithOther } else { Goes::Free };
-        if goes == Goes::Free && put_elsewhere(held, placed) || atwheel::holding(k) || throttle::holding(k) || grab::holds(k) || people::holds(k) || arsenal::rod() && (fish::held_by(k) || fish::cranks()) {
+        if blurred || goes == Goes::Free && put_elsewhere(held, placed) || atwheel::holding(k) || throttle::holding(k) || grab::holds(k) || people::holds(k) || arsenal::rod() && (fish::held_by(k) || fish::cranks()) {
             return None;
         }
-        let gun = carried.filter(|_| k == 1);
+        let gun = carried.filter(|_| k == 1 && !rod);
         let thing = if let Some(c) = gun {
             weapon(c)
-        } else if let Some(b) = in_hand(k) {
+        } else if let Some(b) = in_hand(k).filter(|_| !rod) {
             Some(b)
         } else if phone && (k == 0) == vr::phone_in_left_hand() {
             // The palm is to the other side in each hand, and the phone is turned to the eyes.
@@ -255,7 +259,7 @@ pub(super) fn note(hands: Hands, carried: Option<&Carried>, body: Matrix, cam: M
             thing,
             goes,
             calm: gun.is_some_and(|c| gunplay::is_gun(c.handle)),
-            glass: gun.is_none() && in_hand(k).is_some_and(|b| bottle(&b)),
+            glass: gun.is_none() && !rod && in_hand(k).is_some_and(|b| bottle(&b)),
         })
     });
     vr::note_late_hands(made, Some(vr::Body { at: seen(from), axes: axes.map(seen) }))

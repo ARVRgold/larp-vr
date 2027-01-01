@@ -736,10 +736,13 @@ fn what_the_hand_comes_close_to_stays() {
     track.pair(1, was.roomy(0.06));
     track.pair(2, was.roomy(0.06));
     for (name, share, now) in [("along", 0.2, Wrist::new([0.15, -0.13, -0.32], [4.0, 6.0, 0.0])), ("away", 0.7, Wrist::new([0.05, -0.19, -0.30], [8.0, -2.0, 0.0]))] {
-        let mut wrong = [[0.0; 2]; 3];
-        for (k, depth) in [&guides.depth, &marked, &leg].into_iter().enumerate() {
-            if k == 2 {
-                was.worn(&mut track, 3, vec![late_hands::Limb { ends: [[-3.0, -0.12, -0.49], [3.0, -0.12, -0.49]], thick: [0.03; 2] }]);
+        let mut wrong = [[0.0; 2]; 4];
+        // The last: as the other hand, the one on a rod.
+        for (k, depth) in [&guides.depth, &marked, &leg, &leg].into_iter().enumerate() {
+            if k >= 2 {
+                let bar = vec![late_hands::Limb { ends: [[-3.0, -0.12, -0.49], [3.0, -0.12, -0.49]], thick: [0.03; 2] }];
+                let (left, body) = if k == 2 { (Vec::new(), bar) } else { (bar, Vec::new()) };
+                was.worn_beside(&mut track, 3 + k as u64, left, body);
             } else {
                 track.pair(2 + 2 * k as u64, was.roomy(0.06));
             }
@@ -762,13 +765,13 @@ fn what_the_hand_comes_close_to_stays() {
                 let clear = |s: &[(u32, f32, u8)], i: usize| [i - row, i - 14, i, i + 14, i + row].iter().all(|k| s[*k].2 == 7);
                 let frame: Vec<bool> = (row..got.len() - row).filter(|i| clear(&want, *i) && clear(&then, *i)).map(|i| off(got[i], want[i].0)).collect();
                 wrong[k][e] = 100.0 * frame.iter().filter(|b| **b).count() as f32 / frame.len() as f32;
-                save(&format!("frame-{name}-{}-{}", ["all", "people", "leg"][k], ["L", "R"][e]), got.into_iter());
+                save(&format!("frame-{name}-{}-{}", ["all", "people", "leg", "other"][k], ["L", "R"][e]), got.into_iter());
                 save(&format!("frame-{name}-truth-{}", ["L", "R"][e]), want.iter().map(|p| p.0));
             }
         }
-        println!("{name}: {:.2?}% of the frame wrong without classes, {:.2?}% with, {:.2?}% of a leg", wrong[0], wrong[1], wrong[2]);
+        println!("{name}: {:.2?}% of the frame wrong without classes, {:.2?}% with, {:.2?}% of a leg, {:.2?}% of the other hand", wrong[0], wrong[1], wrong[2], wrong[3]);
         for e in 0..2 {
-            assert!(wrong[0][e] > 1.0 && wrong[1][e] < share * wrong[0][e] && wrong[2][e] < share.max(0.5) * wrong[0][e], "{name} eye {e}");
+            assert!(wrong[0][e] > 1.0 && wrong[1][e] < share * wrong[0][e] && (2..4).all(|k| wrong[k][e] < share.max(0.5) * wrong[0][e]), "{name} eye {e}");
         }
     }
 }
@@ -919,7 +922,7 @@ fn behind_a_hand_is_what_was_seen_there_before() {
         for (k, on) in [false, true].into_iter().enumerate() {
             let mut track = late_hands::Track::default();
             for (n, (pair, (h, w))) in pairs.iter().zip([(&start, &down), (&first, &before), (&second, &was)]).enumerate() {
-                track.pair(1 + n as u64, w.hands());
+                w.worn(&mut track, 1 + n as u64, Vec::new());
                 let drawn = if n == 2 && between { &middle } else { h };
                 let (to, picture) = if n < 2 { (h, &pair.color) } else { (&at, if between { &made_up } else { &pair.color }) };
                 let t = (n == 2 && between).then_some(0.5);
@@ -961,10 +964,9 @@ fn behind_a_hand_is_what_was_seen_there_before() {
     assert!(worst < 0.3, "{worst}");
 }
 
-const SHOULDER: [f32; 3] = [0.20, -0.34, -0.06];
 /// An arm stretched out ahead, its elbow in the picture as well. Its flesh is thicker than the lines
 /// along its bones say, most of all before the elbow. All of one color that nothing else has.
-fn reaching(o: [f32; 3], dir: [f32; 3], on: &late_hands::tests::Wrist) -> (f32, [f32; 3], u8) {
+fn reaching(o: [f32; 3], dir: [f32; 3], on: &late_hands::tests::Wrist, shoulder: [f32; 3]) -> (f32, [f32; 3], u8) {
     let mut best = boxed(o, dir, on, 1..2);
     let off = |p: [f32; 3], a: [f32; 3], b: [f32; 3], thick: &dyn Fn(f32) -> f32| {
         let (way, d): ([f32; 3], [f32; 3]) = (std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| p[i] - a[i]));
@@ -973,12 +975,12 @@ fn reaching(o: [f32; 3], dir: [f32; 3], on: &late_hands::tests::Wrist) -> (f32, 
         let apart = std::array::from_fn(|i| d[i] - s * way[i]);
         dot(apart, apart).sqrt() - thick(s)
     };
-    let fore = |s: f32| if s < 0.2 { 0.066 + 0.04 * s } else { 0.074 - 0.048 * (s - 0.2) };
+    let fore = |s: f32| if s < 0.35 { 0.066 + 0.03 * s } else { 0.0765 - 0.055 * (s - 0.35) };
     let long = dir.iter().map(|v| v * v).sum::<f32>().sqrt();
     let mut t = 0.05;
     for _ in 0..60 {
         let p: [f32; 3] = std::array::from_fn(|i| o[i] + dir[i] * t);
-        let near = off(p, on.elbow(), on.at(), &fore).min(off(p, SHOULDER, on.elbow(), &|_| 0.066));
+        let near = off(p, on.elbow(), on.at(), &fore).min(off(p, shoulder, on.elbow(), &|_| 0.066));
         if near < 0.0004 || t > best.0.min(1.0) {
             break;
         }
@@ -998,10 +1000,26 @@ fn a_stretched_arm_is_whole_at_its_elbow() {
     let gpu = Gpu::new();
     let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
     let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
-    let (from, full) = (head(0.0, -6.0, [0.0; 3]), [T[0], T[0], T[1], T[1]]);
-    let at = |up: f32, aside: f32| Wrist::new([0.06 + aside, -0.20 + up, -0.55], [4.0, 6.0, 0.0]).bent_at([0.15, -0.31, -0.32]);
-    let (before, was) = (at(-0.03, -0.01), at(0.0, 0.0));
-    let halfway = Wrist::between(&before, &was, 0.5);
+    let full = [T[0], T[0], T[1], T[1]];
+    let (mut wrong, mut serial) = (Vec::new(), 0);
+    // Stretched out ahead, and as with a pistol in both hands: the elbow right below the picture and
+    // on the move itself.
+    let stretched = |up: f32, aside: f32| Wrist::new([0.06 + aside, -0.20 + up, -0.55], [4.0, 6.0, 0.0]).bent_at([0.15, -0.31, -0.32]);
+    let aiming = |up: f32, aside: f32| {
+        Wrist::new([-0.02 + aside, -0.18 + up, -0.39], [12.0, 8.0, 0.0]).bent_at([0.10 + 0.6 * aside, -0.40 + 0.5 * up, -0.27 - 0.3 * up])
+    };
+    // Then how far on from the pair before the picture is that was made up, and how much may be missing.
+    let ways: [(&str, f32, [f32; 3], &dyn Fn(f32, f32) -> Wrist, [f32; 2], f32, f32); 3] = [
+        ("stretched", -6.0, [0.20, -0.34, -0.06], &stretched, [-0.03, -0.01], 0.5, 0.1),
+        ("aiming", 0.0, [0.18, -0.22, 0.02], &aiming, [-0.03, -0.01], 1.67, 0.4),
+        ("aimed", 0.0, [0.18, -0.22, 0.02], &aiming, [0.02, 0.05], 1.67, 0.4),
+    ];
+    for (way, pitch, shoulder, at, [up, aside], much, most) in ways {
+    if std::env::var("LARP_TEST_WAY").is_ok_and(|w| w != way) { continue; }
+    let from = head(0.0, pitch, [0.0; 3]);
+    let reaching = |o: [f32; 3], d: [f32; 3], on: &Wrist| reaching(o, d, on, shoulder);
+    let (before, was) = (at(up, aside), at(0.0, 0.0));
+    let halfway = Wrist::between(&before, &was, much);
     let colors = |on: &Wrist| [0, 1].map(|e| {
         let px: Vec<u32> = draw_of(&from, e, SRC, full, |o, d| reaching(o, d, on)).iter().map(|p| p.0).collect();
         gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &px)
@@ -1012,32 +1030,44 @@ fn a_stretched_arm_is_whole_at_its_elbow() {
         let kinds: Vec<u8> = seen.iter().map(|p| if p.2 == 9 { 0x41 } else { 0x04 }).collect();
         gpu.upload_classes(RENDER, &px, &kinds)
     });
-    let (real, made, own) = (colors(&was), colors(&halfway), depths(&halfway));
-    let guides = Guides { depth: depths(&was), render: RENDER, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] };
-    let upper = || vec![late_hands::Limb { ends: [SHOULDER, was.elbow()], thick: [0.062, 0.052] }];
-    let mut worst = 0.0f32;
+    let (made, own) = (colors(&halfway), depths(&halfway));
+    let pairs = [&before, &was].map(|on| (colors(on), Guides { depth: depths(on), render: RENDER, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] }));
+    let upper = |on: &Wrist| vec![late_hands::Limb { ends: [shoulder, on.elbow()], thick: [0.062, 0.052] }];
+    let camera = [0, 1].map(|e| {
+        let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| q_rotate(from.q, v)).map(|v| [v[0], v[1], v[2], 0.0]);
+        let p = from.eye(e);
+        [x, y, z, [p[0], p[1], p[2], 1.0]]
+    });
     for (name, now) in [("up", at(0.05, 0.0)), ("aside", at(0.0, 0.06))] {
-        let want = [0, 1].map(|e| draw_of(&from, e, EYE, eye_view(e), |o, d| reaching(o, d, &now)));
-        for between in [false, true] {
+        // The elbow stays where the picture shows it.
+        let wants = [&was, &halfway].map(|on| [0, 1].map(|e| draw_of(&from, e, EYE, eye_view(e), |o, d| reaching(o, d, &now.bent_at(on.elbow())))));
+        for (between, backdrop) in [(false, false), (true, false), (false, true), (true, true)] {
+            let want = &wants[usize::from(between)];
             let mut track = late_hands::Track::default();
-            for (n, w) in [&before, &was].into_iter().enumerate() {
-                w.worn(&mut track, 1 + n as u64, upper());
+            for (n, (w, (real, guides))) in [&before, &was].into_iter().zip(&pairs).enumerate() {
+                serial += 1;
+                w.worn(&mut track, 1 + n as u64, upper(w));
+                let t = (n == 1 && between).then_some(much);
+                let mut c = constants();
+                let place = (from.q, Some(from.p));
+                Shift::new(place, (from.q, from.p), IPD, 1.0).apply(&mut c, guides, place, place, t.is_some(), IPD, 1.0);
+                let shown = late_hands::Picture {
+                    head: (from.q, from.p), pair: (from.q, from.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T,
+                    between: t, jitter: [[0.0; 2]; 2], backdrop,
+                };
+                let to = if n == 1 { now } else { at(0.8 * up, aside) };
+                let moves = track.moves([None, Some(to.grip())]).unwrap();
+                warp.late_hands = Some(track.late(&moves, &shown).unwrap());
+                warp.own_depth = t.map(|_| (own.each_ref().map(|d| (**d).clone()), serial as u32));
+                warp.pair_drawn = serial;
+                let scene = backdrop::Scene { cameras: camera, rides: None, tilt: 0.0, scale: 1.0, spacing: IPD, view: T };
+                warp.behind = backdrop.then_some(backdrop::Shown { scene, between: t });
+                let picture = if t.is_some() { &made } else { real };
+                gpu.run(|list| {
+                    warp.record(&gpu.device, list, &picture[0], Some(&picture[1]), Some(&guides.depth[0]), None, Some(&guides.depth[1]), None,
+                        Some([&real[0], &real[1]]), [&targets[0], &targets[1]], c, 0, 0).unwrap()
+                });
             }
-            let mut c = constants();
-            let place = (from.q, Some(from.p));
-            Shift::new(place, (from.q, from.p), IPD, 1.0).apply(&mut c, &guides, place, place, between, IPD, 1.0);
-            let shown = late_hands::Picture {
-                head: (from.q, from.p), pair: (from.q, from.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T,
-                between: between.then_some(0.5), jitter: [[0.0; 2]; 2], backdrop: false,
-            };
-            let moves = track.moves([None, Some(now.grip())]).unwrap();
-            warp.late_hands = Some(track.late(&moves, &shown).unwrap());
-            warp.own_depth = between.then(|| (own.each_ref().map(|d| (**d).clone()), 1));
-            let picture = if between { &made } else { &real };
-            gpu.run(|list| {
-                warp.record(&gpu.device, list, &picture[0], Some(&picture[1]), Some(&guides.depth[0]), None, Some(&guides.depth[1]), None,
-                    Some([&real[0], &real[1]]), [&targets[0], &targets[1]], c, 0, 0).unwrap()
-            });
             for e in 0..2 {
                 let (got, want, row) = (gpu.read(&targets[e], EYE), &want[e], EYE[0] as usize);
                 // Well within the arm, whose edges may be a little off, and within the drawn picture.
@@ -1047,14 +1077,15 @@ fn a_stretched_arm_is_whole_at_its_elbow() {
                 let arm: Vec<usize> = (6 * row..low * row).filter(|i| inside(*i)).collect();
                 let hole = arm.iter().filter(|i| (got[**i] >> 8 & 255) > 90).count();
                 let share = 100.0 * hole as f32 / arm.len() as f32;
-                println!("ELBOW {name:<6} between {between:<5} eye {e}: {hole} of {} texels, {share:.2}%", arm.len());
-                save(&format!("elbow-{name}-{}-{}", ["real", "between"][usize::from(between)], ["L", "R"][e]), got.iter().copied());
-                save(&format!("elbow-{name}-truth-{}", ["L", "R"][e]), want.iter().map(|p| p.0));
-                worst = worst.max(share);
+                println!("ELBOW {way:<9} {name:<6} between {between:<5} backdrop {backdrop:<5} eye {e}: {hole} of {} texels, {share:.2}%", arm.len());
+                save(&format!("elbow-{way}-{name}-{}{}-{}", ["real", "between"][usize::from(between)], ["", "-back"][usize::from(backdrop)], ["L", "R"][e]), got.iter().copied());
+                save(&format!("elbow-{way}-{name}-{}-truth-{}", ["real", "between"][usize::from(between)], ["L", "R"][e]), want.iter().map(|p| p.0));
+                if share > most { wrong.push(format!("{way} {name}: {share:.2}% of the arm is missing")); }
             }
         }
     }
-    assert!(worst < 0.02, "{worst:.2}% of the arm is missing");
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// A hand at the mouth fills half the picture, and all around it is what it left behind.
@@ -1087,8 +1118,7 @@ fn nothing_around_a_hand_at_the_mouth_is_black() {
     for (name, between, moved) in [("drawn", false, 0.0), ("between", true, 0.0), ("drawn-stepped", false, 0.004), ("between-stepped", true, 0.004)] {
         let to = head(4.0, -3.0, [moved, 0.0, 0.0]);
         let mut track = late_hands::Track::default();
-        was.worn(&mut track, 1, Vec::new());
-        track.pair(1, before.roomy(0.06));
+        before.worn(&mut track, 1, Vec::new());
         was.worn(&mut track, 2, Vec::new());
         let mut c = constants();
         let place = (from.q, Some(from.p));

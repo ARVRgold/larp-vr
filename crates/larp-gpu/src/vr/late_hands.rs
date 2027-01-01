@@ -250,14 +250,19 @@ impl Track {
         if self.now.is_some_and(|(s, _)| s == serial) {
             return;
         }
-        self.before = self.now.filter(|(s, _)| s.checked_add(1) == Some(serial)).map_or(Hands::NONE, |(_, h)| h);
         self.wears(serial, hands, skin_of(hands.1));
     }
     fn wears(&mut self, serial: u64, mut hands: Hands, skin: Option<Arc<Skin>>) {
+        self.before = self.now.filter(|(s, _)| s.checked_add(1) == Some(serial)).map_or(Hands::NONE, |(_, h)| h);
         // The hand's box goes by where its fingers are.
         for (hand, limbs) in hands.0.iter_mut().zip(skin.iter().flat_map(|s| &s.hands)) {
             if let Some(h) = hand {
                 h.boxes[0] = bounds(limbs, &h.wrist).or(h.boxes[0]);
+                // And its forearm, the first of them, by the bones: whoever noted the hand may only have
+                // guessed the elbow. The skeleton may be that of the camera before or after.
+                let forearm = limbs.first().map(|l| (l.ends[0], sub(h.wrist.at, l.ends[1]), length(sub(l.ends[0], l.ends[1]))));
+                let forearm = forearm.filter(|(_, off, long)| length(*off) < 0.12 && (0.1..0.45).contains(long));
+                h.elbow = forearm.map_or(h.elbow, |(elbow, off, _)| add(elbow, times(off, 0.5)));
             }
         }
         (self.now, self.skin) = (Some((serial, hands)), skin);
@@ -383,11 +388,11 @@ const CUBE_ROWS: usize = 14;
 const EDGE_ROWS: usize = 50;
 const SHIFT_ROWS: usize = 56;
 const JITTER_ROW: usize = 58;
-/// After both hands: how many limbs of the hands and of the rest there are and which hands hold
-/// something, both wrists, the boxes of what they hold, bottles, then the limbs.
+/// After both hands: how many limbs of the hands and of the rest there are, which hands hold
+/// something and how many limbs are the left one's, both wrists, the boxes of what they hold, bottles, then the limbs.
 const SKIN_ROWS: usize = THING_ROWS + 6 + 8 + 2 * (HAND_LIMBS + BODY_LIMBS);
 const THING_ROWS: usize = 3;
-const HAND_LIMBS: usize = 52;
+const HAND_LIMBS: usize = 54;
 const BODY_LIMBS: usize = 20;
 
 /// The room as the shader has it: from the head that drew the picture, in its camera's axes.
@@ -631,6 +636,21 @@ impl Track {
                 word[4 * row + 3] = x.to_bits();
             }
         }
+        #[cfg(feature = "lab")]
+        {
+            static SAID: Mutex<Option<Instant>> = Mutex::new(None);
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if any && said.is_none_or(|t| t.elapsed().as_millis() > 400) {
+                *said = Some(Instant::now());
+                for k in 0..2 {
+                    let Some(h) = hands.0[k] else { continue };
+                    let bones = self.skin.as_ref().and_then(|s| s.hands[k].first().copied()).map(|l| l.ends.map(|v| Seen::new(shown.pair, shown.tilt, shown.scale).place(v)));
+                    let word = |row: usize| f32::from_bits(words[k * HAND + 4 * row + 3]);
+                    crate::vr::log_msg(&format!("vr: lab: late hand {k}: elbow {:.3?} wrist {:.3?} now {:.3?} bones {bones:.3?} cut {} places {} between {:?} view {:.3?} boxes {:.2?}", seen.place(h.elbow), seen.place(h.wrist.at),
+                        moves[k].map(|d| seen.place(d.then(&h.wrist).at)), word(ELBOW_ROW), word(BEND_ROWS + 2), shown.between, shown.view, h.boxes.map(|b| b.map(|b| (b.at, b.half)))));
+                }
+            }
+        }
         if any {
             self.skin_rows(&hands, &Seen::new(shown.pair, shown.tilt, shown.scale), &mut words[2 * HAND..]);
         }
@@ -666,13 +686,23 @@ impl Track {
                 }
             }
         }
-        let mut count = [0usize; 2];
+        let (mut count, mut left) = ([0usize; 2], 0);
         if let Some(skin) = &self.skin {
             // All around an elbow goes along with the forearm, as little as that moves there: else a strip
             // of thick skin stays behind while its old place is cleared, and the arm is torn open.
             let elbows = [0, 1].map(|k| hands.0[k].filter(|_| !skin.hands[k].is_empty()).map(|h| Limb { ends: [h.elbow; 2], thick: [ELBOW; 2] }));
-            let hands = elbows.iter().flatten().chain(skin.hands.iter().flatten()).take(HAND_LIMBS);
-            for (n, limb) in hands.map(|l| (0, l)).chain(skin.body.iter().take(BODY_LIMBS).map(|l| (1, l))) {
+            // A hand that the title has put somewhere, as the one on a rod, is as the body: the other's
+            // box may reach over it, and neither takes it along nor clears it.
+            let goes = |k: usize| hands.0[k].is_some();
+            let put_there = (0..2).filter(|k| !goes(*k)).flat_map(|k| &skin.hands[k]);
+            let of = |k: usize| elbows[k].iter().chain(skin.hands[k].iter().filter(move |_| goes(k)));
+            left = of(0).count().min(HAND_LIMBS);
+            let hands = of(0).chain(of(1)).take(HAND_LIMBS);
+            // Nor does the upper arm keep the forearm's thick skin before the elbow back: where that is
+            // near, the forearm hardly moves either.
+            let upper = |l: &Limb| elbows.iter().flatten().any(|e| length(sub(l.ends[1], e.ends[0])) < 0.03);
+            let body = skin.body.iter().filter(|l| !upper(l)).chain(put_there);
+            for (n, limb) in hands.map(|l| (0, l)).chain(body.map(|l| (1, l))).take(HAND_LIMBS + BODY_LIMBS) {
                 let row = THING_ROWS + 14 + 2 * (count[0] + count[1]);
                 for e in 0..2 {
                     let [x, y, z] = seen.place(limb.ends[e]);
@@ -681,7 +711,7 @@ impl Track {
                 count[n] += 1;
             }
         }
-        put(0, [count[0] as f32, count[1] as f32, things as f32, 0.0]);
+        put(0, [count[0] as f32, count[1] as f32, things as f32, left as f32]);
     }
 }
 /// A bottle by its box, which has `BOTTLE_ROOM` around it: its body and its neck.
@@ -806,7 +836,7 @@ pub(super) mod tests {
             if self.1 { RIFLE } else { PISTOL }
         }
         pub(in super::super) fn between(a: &Self, b: &Self, t: f32) -> Self {
-            Self(Pose::between(&a.0, &b.0, t), a.1, a.2)
+            Self(Pose::between(&a.0, &b.0, t), a.1, std::array::from_fn(|i| a.2[i] + (b.2[i] - a.2[i]) * t))
         }
         /// The controller sits a little ahead of the wrist.
         pub(in super::super) fn grip(&self) -> (V, Q) {
@@ -826,10 +856,17 @@ pub(super) mod tests {
         }
         /// Drawn as part of a skeleton, whose `body` is not the hand's.
         pub(in super::super) fn worn(&self, track: &mut Track, serial: u64, body: Vec<Limb>) {
+            self.worn_beside(track, serial, Vec::new(), body);
+        }
+        /// And with the `left` hand, which the title has put somewhere.
+        pub(in super::super) fn worn_beside(&self, track: &mut Track, serial: u64, left: Vec<Limb>, body: Vec<Limb>) {
             let palm = Limb { ends: [self.0.at, self.0.put([0.16, 0.0, 0.0])], thick: [0.045, 0.040] };
             let arm = Limb { ends: [self.elbow(), self.0.at], thick: [NARROW; 2] };
-            let skin = Skin { hands: [Vec::new(), vec![palm, arm]], body };
-            track.wears(serial, self.roomy(0.06), Some(Arc::new(skin)));
+            let skin = Skin { hands: [left, vec![arm, palm]], body };
+            // Whoever noted it only knew the wrist: straight back from that is not where the elbow is.
+            let mut hands = self.roomy(0.06);
+            hands.0[1].iter_mut().for_each(|h| h.elbow = self.0.put([-0.26, 0.0, 0.0]));
+            track.wears(serial, hands, Some(Arc::new(skin)));
         }
         /// With boxes that reach `by` past what they hold.
         pub(in super::super) fn roomy(&self, by: f32) -> Hands {
