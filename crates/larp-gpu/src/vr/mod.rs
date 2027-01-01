@@ -589,6 +589,15 @@ pub fn set_console_profile(v: u32) {
     VR_CONSOLE_PROFILE.store(v.min(2), Ordering::Relaxed);
 }
 
+/// The one this run started with. What is chosen meanwhile counts from the next start on.
+static CONSOLE_STARTED: AtomicU32 = AtomicU32::new(0);
+pub fn console_started() -> u32 {
+    CONSOLE_STARTED.load(Ordering::Relaxed)
+}
+pub fn set_console_started(v: u32) {
+    CONSOLE_STARTED.store(v.min(2), Ordering::Relaxed);
+}
+
 pub fn dpad_mod_mode() -> u32 {
     VR_DPAD_MOD.load(Ordering::Relaxed)
 }

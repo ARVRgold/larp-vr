@@ -126,6 +126,7 @@ pub fn run(
         Console::SeriesX => 0,
     };
     larp_gpu::vr::set_console_profile(active_profile);
+    larp_gpu::vr::set_console_started(active_profile);
     if active_profile == 2 && std::env::var_os("LARP_ANISOTROPY").is_none() {
         // SAFETY: invoked before title threads start.
         unsafe { std::env::set_var("LARP_ANISOTROPY", "16") };

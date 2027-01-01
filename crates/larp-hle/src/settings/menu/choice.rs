@@ -278,7 +278,7 @@ fn give(s: &mut State, item: Item, to: usize) {
     let now = current(s, item);
     if now == s.menu.choices.was[entry].at {
         for (o, before) in s.menu.choices.was.swap_remove(entry).others {
-            change(s, o, before);
+            super::change_at(s, o, before, item == Item::Vr(VrRow::ConsoleProfile));
         }
     }
     // What could not be set or saved shows the value it still has.
@@ -476,6 +476,27 @@ mod tests {
         }
         assert_eq!(said(&s), None);
         std::fs::remove_file(&s.path).unwrap();
+    }
+
+    #[test]
+    fn another_console_waits_for_the_next_start() {
+        if !in_headset() {
+            return;
+        }
+        let mut s = saving(VR_ADV_PAGE, "console");
+        let console = Item::Vr(VrRow::ConsoleProfile);
+        let of = |s: &State, key: &str| s.opts.iter().position(|o| o.def.key == key).unwrap();
+        let (water, blur) = (of(&s, "water_quality"), of(&s, "motion_blur"));
+        // What the player has set is there again once the console is the old one.
+        super::super::change(&mut s, water, Some(0));
+        let was = s.opts.iter().map(|o| (o.wanted, o.running, o.queued)).collect::<Vec<_>>();
+        give(&mut s, console, 2);
+        assert!(s.opts[water].wanted != Some(0) && s.opts[blur].wanted.is_some());
+        assert!(s.opts.iter().zip(&was).all(|(o, was)| (o.running, o.queued) == (was.1, was.2)));
+        give(&mut s, console, 1);
+        assert_eq!(s.opts[blur].wanted, None);
+        give(&mut s, console, 0);
+        assert_eq!(s.opts.iter().map(|o| (o.wanted, o.running, o.queued)).collect::<Vec<_>>(), was);
     }
 
     #[test]

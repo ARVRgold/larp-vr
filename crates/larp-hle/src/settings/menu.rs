@@ -156,21 +156,20 @@ const PS5_PRO_VR_PRESET: &[(&str, &str)] = &[
     ("directional_screen_space_shadow_quality", "0"),
 ];
 
+/// Only for the next start: in the game that runs these on top of another console's own ones leave
+/// ghosts in the picture, and changed quickly after one another they stop it.
 fn apply_ps5_pro_vr_preset(s: &mut State, enable: bool) {
     for &(key, val) in PS5_PRO_VR_PRESET {
         let Some(o) = s.opts.iter().position(|opt| opt.def.key == key) else {
             continue;
         };
-        let pick = if enable {
-            s.opts[o]
-                .def
-                .choices
-                .iter()
-                .position(|c| c.text.eq_ignore_ascii_case(val))
-        } else {
-            None
-        };
-        change(s, o, pick);
+        let set = s.opts[o].def.choices.iter().position(|c| c.text.eq_ignore_ascii_case(val));
+        if enable {
+            change_at(s, o, set, true);
+        } else if s.opts[o].wanted == set {
+            // What was changed by hand since then stays.
+            change_at(s, o, None, true);
+        }
     }
 }
 
@@ -733,12 +732,9 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
             "3D Screen (IMAX)".into(),
         ],
         VrRow::ConsoleProfile => {
-            let booted_s = larp_gpu::console::current() == larp_gpu::console::Console::SeriesS;
-            vec![
-                if booted_s { "Xbox Series X (Restart)".into() } else { "Xbox Series X".into() },
-                if booted_s { "Xbox Series S".into() } else { "Xbox Series S (Restart)".into() },
-                if booted_s { "PS5 Pro (VR-Tuned, Restart)".into() } else { "PS5 Pro (VR-Tuned)".into() },
-            ]
+            let runs = larp_gpu::vr::console_started() as usize;
+            let all = [["Xbox Series X", "Xbox Series X (Restart)"], ["Xbox Series S", "Xbox Series S (Restart)"], ["PS5 Pro (VR-Tuned)", "PS5 Pro (VR-Tuned, Restart)"]];
+            all.iter().enumerate().map(|(i, name)| name[usize::from(i != runs)].into()).collect()
         }
         VrRow::Resolution => {
             if let Some(o) = resolution_opt(s) {
@@ -1651,7 +1647,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::FirstPerson if larp_gpu::vr::vivr::launched() => ("Camera Perspective", "First Person uses this mod's camera and arms, VIVR First Person those of VIVR. Allow a few seconds for the change."),
         VrRow::FirstPerson => ("Camera Perspective", "First person shows the world through the character's eyes, with your own hands. Third person shows the character from behind. F7 on the keyboard does the same."),
         VrRow::DisplayMode => ("VR Display Mode", "VR puts you inside the world. The 3D Screen choices show the game on a screen in front of you instead, from small to cinema size, which is calmer if VR makes you feel unwell."),
-        VrRow::ConsoleProfile => ("Console Profile", "Which console the game thinks it runs on. Series X is the usual look. Series S draws simpler things far away and is faster. PS5 Pro is tuned for VR: finer textures, water and hair without the heavy ray tracing. It sets about 40 picture settings, and leaving it sets them back."),
+        VrRow::ConsoleProfile => ("Console Profile", "Which console the game thinks it runs on, from the next start on. Series X is the usual look. Series S draws simpler things far away and is faster. PS5 Pro is tuned for VR: finer textures, water and hair without the heavy ray tracing. It sets about 40 picture settings; leaving it sets them back."),
         VrRow::Resolution => ("Resolution", "How sharp the picture is, per eye. Larger is sharper and costs some frame rate and video memory."),
         VrRow::NativeOutput => ("Native Output", "Adds pictures in between for smoother motion: 1x adds none, 2x to 4x show that many for each one drawn. With 20 to 25 drawn a second, 3x comes closest to a 72 Hz headset. Hybrid makes them from both eyes' movement and depth. DLSS FG uses NVIDIA's frame generation; 3x and 4x need a card with Multi Frame Generation."),
         VrRow::StereoModeAdv => ("Legacy / Advanced Stereo", "Older and experimental ways of making the 3D picture, such as Depth 3D, Synced and Kestrel. Choose None to go back to the main modes."),
@@ -2582,6 +2578,11 @@ fn release_vivr(target: Target) {
 }
 
 fn change(s: &mut State, o: usize, to: Pick) {
+    change_at(s, o, to, false);
+}
+
+/// The same. `start`: the running game keeps what it has.
+fn change_at(s: &mut State, o: usize, to: Pick, start: bool) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
         // VIVR temporarily disables the native camera without changing the file.
@@ -2605,7 +2606,7 @@ fn change(s: &mut State, o: usize, to: Pick) {
     }
     opt.wanted = to;
     let saved = format!("written to {}", s.path.display());
-    let when = match opt.when(s.live) {
+    let when = match if start { When::Start("the console") } else { opt.when(s.live) } {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
             super::ours(def.target, to.map(|i| def.choices[i].value));
