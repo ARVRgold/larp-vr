@@ -3403,8 +3403,8 @@ mod host {
                 (pad.right_x, pad.right_y) = (x, y);
             }
             // The stick itself goes before the way the rod leans.
-            if let Some([x, y]) = rod.leans.filter(|_| pad.left_x.hypot(pad.left_y) < 0.3) {
-                (pad.left_x, pad.left_y) = (x, y);
+            if let Some(x) = rod.leans.filter(|_| pad.left_x.hypot(pad.left_y) < 0.3) {
+                (pad.left_x, pad.left_y) = (x, 0.0);
             }
         }
         if crate::arm_ik::phone_out() {

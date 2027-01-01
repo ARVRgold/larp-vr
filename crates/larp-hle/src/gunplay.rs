@@ -1302,6 +1302,12 @@ impl Bones {
         let parent = parent.and_then(|p| read::<i16>(table + 2 * p)).and_then(|v| usize::try_from(v).ok()).filter(|&v| v < active);
         Some(Self { skeleton, active, entries: entries?, parent })
     }
+    /// Of all bones of the thing, the one that is farthest along that axis.
+    #[cfg(feature = "lab")]
+    pub(super) fn farthest(&self, axis: usize) -> Option<V> {
+        let first = read::<usize>(self.skeleton)? + 0x30 + self.active * 48;
+        (0..self.active).filter_map(|i| read::<Bone>(first + i * 48)).filter(|b| valid(*b)).map(position).max_by(|a, b| a[axis].total_cmp(&b[axis]))
+    }
     /// Turns them about `middle`, in the thing's own axes. The others hang on the first one.
     pub(super) fn turn(&self, turn: Q, middle: V) {
         let Some(buffer) = read::<usize>(self.skeleton).filter(|_| read::<u32>(self.skeleton + 0x1d8) == Some(self.active as u32)) else { return };

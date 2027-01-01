@@ -4,8 +4,8 @@
 //! swinging it back and then forward with the right hand casts. Then it is in the left hand, a jerk
 //! hooks the fish, and the right hand turns the crank itself. A fish nibbles first, one short shake,
 //! and is gone if it is pulled at then. Only a jerk while it has the hook, with the rod bent and the
-//! shaking going on, gets to the title. While it fights, the title wants the left stick for where the rod
-//! pulls it: that is the way the rod leans.
+//! shaking going on, gets to the title. While it fights, the title wants the left stick to the other side
+//! than the fish goes: that is the side the rod leans to.
 //!
 //! The crank turns as far as the stick does, whichever way. It is steered to where the hand is, so
 //! that its knob stays in the palm.
@@ -24,10 +24,9 @@ const CAST: f32 = 2.2;
 const JERK: f32 = 1.9;
 /// A rod that leans back this far begins one as well: the sine of its angle behind upright.
 const LEANS: f32 = 0.12;
-/// A rod that leans so far to a side, or back from upright, begins to pull a fish that way, and so far
-/// it pulls with all it has: sines again.
+/// A rod that leans so far to a side begins to pull a fish that way, and so far it pulls with all it
+/// has: sines again.
 const ASIDE: [f32; 2] = [0.17, 0.60];
-const BEHIND: [f32; 2] = [-0.05, 0.35];
 /// The title needs so long to see the trigger, and a line in the water for the fish.
 const HOLDS: Duration = Duration::from_millis(250);
 const SETTLES: Duration = Duration::from_millis(1200);
@@ -68,8 +67,8 @@ pub struct Given {
     pub ready: bool,
     pub pulls: bool,
     pub stick: Option<[f32; 2]>,
-    /// The left stick, as the rod leans, with a fish on the line.
-    pub leans: Option<[f32; 2]>,
+    /// The left stick to the side, as the rod leans, with a fish on the line.
+    pub leans: Option<f32>,
 }
 static GIVEN: Mutex<Option<(Given, Instant)>> = Mutex::new(None);
 pub fn given() -> Option<Given> {
@@ -202,10 +201,9 @@ fn round(at: V) -> Option<f32> {
     (at[0].hypot(at[2]) > MIDDLE).then(|| at[0].atan2(at[2]))
 }
 
-/// The left stick of a rod that leans: the sines of its angles to the right and ahead of upright.
-fn pulls_to(right: f32, ahead: f32) -> [f32; 2] {
-    let far = |v: f32, [from, to]: [f32; 2]| ((v - from) / (to - from)).clamp(0.0, 1.0);
-    [far(right.abs(), ASIDE).copysign(right), -far(-ahead, BEHIND)]
+/// The left stick of a rod that leans: the sine of its angle to the right of upright.
+fn pulls_to(right: f32) -> f32 {
+    ((right.abs() - ASIDE[0]) / (ASIDE[1] - ASIDE[0])).clamp(0.0, 1.0).copysign(right)
 }
 
 /// A cast: the rod goes back, and then forward.
@@ -351,7 +349,17 @@ impl Fishing {
         given.stick = self.crank.map(|c| [c.stick.cos(), c.stick.sin()]);
         if fights {
             let right = unit([right[0], right[1], 0.0]).unwrap_or([0.0; 3]);
-            given.leans = Some(pulls_to(dot(axes[2], right), lean));
+            let leans = pulls_to(dot(axes[2], right));
+            given.leans = Some(leans);
+            #[cfg(feature = "lab")]
+            {
+                static SAID: AtomicU64 = AtomicU64::new(0);
+                if now_ms().saturating_sub(SAID.load(Relaxed)) > 250 {
+                    SAID.store(now_ms(), Relaxed);
+                    let tip = self.rig.as_ref().and_then(|r| r.2.farthest(2)).map(|t| dot((0..3).fold([0.0; 3], |p, i| add(p, scale(axes[i], t[i]))), right) - t[2] * dot(axes[2], right));
+                    vr::log_msg(&format!("vr: lab: fishing: fights, rod leans {leans:.2}, tip bends {tip:.2?} to the right"));
+                }
+            }
         }
         *GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((given, now));
     }
@@ -426,11 +434,9 @@ mod tests {
 
     #[test]
     fn a_leaning_rod_pulls_the_fish() {
-        assert_eq!(pulls_to(0.1, 0.5), [0.0, 0.0], "held ahead it pulls nowhere");
-        assert_eq!(pulls_to(0.7, 0.3), [1.0, 0.0]);
-        assert_eq!(pulls_to(-0.7, -0.4), [-1.0, -1.0]);
-        let [x, y] = pulls_to(-0.3, -0.1);
-        assert!((-0.5..-0.1).contains(&x) && (-0.6..-0.1).contains(&y), "{x} {y}");
+        assert_eq!((pulls_to(0.1), pulls_to(-0.1)), (0.0, 0.0), "about upright it pulls nowhere");
+        assert_eq!((pulls_to(0.7), pulls_to(-0.7)), (1.0, -1.0));
+        assert!((-0.5..-0.1).contains(&pulls_to(-0.3)));
     }
 
     #[test]

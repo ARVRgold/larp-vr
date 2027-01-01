@@ -243,7 +243,7 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         foot.insert(9, key("Pull your hands back in water", "Swim", BOTH, "Reach ahead and pull both hands back towards you, or one after the other: you swim where you look. Keep pulling to go faster. The left stick swims as well."));
     }
     if vr::hand_fishing() != 0 {
-        foot.insert(9, key("Fishing rod", "Cast, hook, reel in", pad::LEFT_TRIGGER | pad::RIGHT_GRIP, "At the water: hold the left trigger and swing the rod back, then forward to cast. Then your left hand has it: close the right grip at the crank and turn it slowly. One short shake is a nibble: wait. When it shakes on, jerk the rod up. Pull the rod back while the fish fights, reel while it rests."));
+        foot.insert(9, key("Fishing rod", "Cast, hook, reel in", pad::LEFT_TRIGGER | pad::RIGHT_GRIP, "Hold the left trigger and swing the rod back and forward: that casts. Turn the crank with your right grip closed. One short shake is a nibble. It shakes on? Jerk the rod up. While the fish fights, lean the rod the other way; reel while it rests."));
     }
     if vr::hand_food() != 0 {
         foot.insert(9, key("Hand to your mouth", "Eat, drink", pad::FACE, "With food or a drink in your hand: each time you bring it to your mouth you take a bite or a sip."));
