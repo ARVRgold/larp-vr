@@ -115,6 +115,9 @@ option!(WEAPON_SEAT, weapon_seat, set_weapon_seat, 1, 1);
 // The right grip closed at a place on the body draws a weapon or puts it away: 1 at the right hip
 // and behind the right shoulder the last one, 2 each weapon has its own place.
 option!(HOLSTERS, holsters, set_holsters, 2, 2);
+// Whether a short squeeze of the right grip also draws away from those places. Only with
+// [`one_job_per_hand`].
+option!(DRAW_ANYWHERE, draw_anywhere, set_draw_anywhere, 1);
 // Native Stereo may draw more than 30 pairs a second ([`pairs_uncapped`]).
 option!(FREE_PAIRS, free_pairs, set_free_pairs, 1, 1);
 /// Whether the title's cap of 60 pictures a second counts pairs of them now.
@@ -139,6 +142,8 @@ option!(HAND_FISTS, hand_fists, set_hand_fists, 1, 1);
 option!(HAND_BLADES, hand_blades, set_hand_blades, 1, 1);
 // What is thrown flies the way the hand swings, or to where it points. Off, to where the player looks.
 option!(HAND_THROWS, hand_throws, set_hand_throws, 1, 1);
+// A fishing rod casts, hooks and reels as the hands move.
+option!(HAND_FISHING, hand_fishing, set_hand_fishing, 1, 1);
 // A knife points 0: down out of the fist, as the title's own animation has it, 1: up and ahead.
 option!(KNIFE_GRIP, knife_grip, set_knife_grip, 1, 1);
 // A gun pointed at somebody is aimed at them, without the left trigger. As above.

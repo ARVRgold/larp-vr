@@ -947,13 +947,18 @@ fn weapon_hash(player: usize, entity: usize) -> Option<u32> {
 
 /// Whether an object is one of the player's weapons, not a part of one. Asked once per object.
 pub(super) fn is_weapon(player: usize, entity: usize, handle: u32) -> bool {
-    static KNOWN: Mutex<Vec<(usize, u32, bool, Instant)>> = Mutex::new(Vec::new());
+    hash_in_slots(player, entity, handle).is_some()
+}
+
+/// Which of the player's weapons an object is. As above.
+pub(super) fn hash_in_slots(player: usize, entity: usize, handle: u32) -> Option<u32> {
+    static KNOWN: Mutex<Vec<(usize, u32, Option<u32>, Instant)>> = Mutex::new(Vec::new());
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     // A "no" is asked again: a weapon can be drawn before its slot is filled in.
-    if let Some(k) = known.iter().find(|k| k.0 == entity && k.1 == handle && (k.2 || k.3.elapsed() < Duration::from_millis(250))) {
+    if let Some(k) = known.iter().find(|k| k.0 == entity && k.1 == handle && (k.2.is_some() || k.3.elapsed() < Duration::from_millis(250))) {
         return k.2;
     }
-    let is = weapon_hash(player, entity).is_some();
+    let is = weapon_hash(player, entity);
     known.retain(|k| k.0 != entity);
     known.push((entity, handle, is, Instant::now()));
     if known.len() > 24 {
@@ -1269,6 +1274,34 @@ fn find_parts(skeleton: usize, parts: usize, mech: &Mech) -> Option<Parts> {
     }
     vr::log_msg(&format!("vr: reload bones total={total} active={active} magazine={} at={mag_at:.3?} slide={}", mag.len(), slide.len()));
     Some(Parts { skeleton, active, mag, mag_at: mag_at?, slide, slide_at: slide_at.unwrap_or_default(), rounds: Vec::new() })
+}
+
+/// Some bones of something the title draws, by their names, where it has them now.
+pub(super) struct Bones {
+    skeleton: usize,
+    active: usize,
+    entries: Vec<usize>,
+}
+impl Bones {
+    pub(super) fn of(entity: usize, which: &[&str]) -> Option<Self> {
+        let (_, skeleton, parts) = title_skeleton(entity).or_else(|| find_skeleton(entity))?;
+        let names = named_bones(skeleton, parts)?;
+        let [_, total, active] = read::<[u32; 3]>(skeleton + 0x1d0)?.map(|v| v as usize);
+        let table = read::<usize>(skeleton)? + 0x30 + 2 * active * 48;
+        let entry = |name: &&str| {
+            let i = names.iter().position(|n| n.name == **name).filter(|&i| i < total)?;
+            read::<i16>(table + 2 * i).and_then(|v| usize::try_from(v).ok()).filter(|&v| v < active)
+        };
+        let entries = which.iter().map(entry).collect::<Option<Vec<_>>>();
+        vr::log_msg(&format!("vr: bones {which:?} of {total}: {entries:?}"));
+        Some(Self { skeleton, active, entries: entries? })
+    }
+    /// Where that one is in the thing's own axes.
+    pub(super) fn place(&self, which: usize) -> Option<V> {
+        let first = read::<usize>(self.skeleton).filter(|_| read::<u32>(self.skeleton + 0x1d8) == Some(self.active as u32))? + 0x30 + self.active * 48;
+        let bone = read::<Bone>(first + self.entries.get(which)? * 48)?;
+        bone.iter().all(|v| v.is_finite()).then(|| position(bone))
+    }
 }
 
 /// How far a bolt's handle turns up, in degrees, and on how much of the pull.
@@ -1616,6 +1649,13 @@ pub(super) fn note_muzzle(player: usize, carried: Option<&Carried>, right: Optio
     });
     let eye = world(cam[3]);
     let line = basis(cam).and_then(|view| {
+        // What is thrown here goes where the hand points.
+        if barrel.is_none() && hurl::holds_trigger() {
+            let ([right, ahead, up], hand) = (basis(body)?, right?.wrist);
+            let hand = add(add(scale(right, hand[0]), scale(ahead, hand[1])), scale(up, hand[2]));
+            // Past the thing itself.
+            return hurl::pointed(1, Some(cam)).map(|way| (add(add(world(body[3]), hand), scale(way, 0.35)), way, view));
+        }
         if by_barrel() {
             return barrel.map(|b| (b.at, b.ahead, view));
         }
@@ -2136,10 +2176,12 @@ pub(super) fn hold_pose(carried: Option<&Carried>, [supported, loads]: [bool; 2]
     if vr::hand_fingers() != 0 {
         let phone = super::phone_out();
         let phone_side = usize::from(!super::hands_changed_over());
-        let full = [supported || loads, carried.is_some() || vr::attachment_axis().is_some()];
+        // The title's own fingers are round a fishing rod.
+        let full = [supported || loads || super::fish::held_by(0), carried.is_some() || vr::attachment_axis().is_some()];
         let fists = vr::unarmed_fist_levels();
         let free: [_; 2] = std::array::from_fn(|side| {
-            let title = phone && phone_side == side;
+            // Round food and drinks as well.
+            let title = phone && phone_side == side || super::food::full(side);
             (!full[side] && !title).then(|| {
                 if super::gesture::finger(side) {
                     return fingers::MIDDLE;
@@ -2155,7 +2197,7 @@ pub(super) fn hold_pose(carried: Option<&Carried>, [supported, loads]: [bool; 2]
                     // The thumb goes round it, wherever it is on the controller.
                     touch.thumb = None;
                 }
-                let holds = steers || super::grab::holds(side) || super::people::holds(side);
+                let holds = steers || super::grab::holds(side) || super::people::holds(side) || side == 1 && super::fish::cranks();
                 fingers::free(&fingers::Controller { touch, trigger, squeeze: cs.squeeze[side], holds, fist: fists[side] })
             })
         });

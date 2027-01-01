@@ -1,0 +1,371 @@
+//! Fishing by hand (LarpCity VR, `hand_fishing`). The title takes the rod from the right hand into the
+//! left one, its crank on the right, and wants the left trigger held, the right one held and let go of
+//! to cast and to hook, and the right stick turned to reel. Here the left trigger readies the rod, and
+//! swinging it back and then forward with the right hand casts. Then it is in the left hand, a jerk
+//! hooks the fish, and the right hand turns the crank itself.
+//!
+//! The crank turns as far as the stick does, whichever way. It is steered to where the hand is, so
+//! that its knob stays in the palm.
+use super::*;
+use std::collections::VecDeque;
+use std::f32::consts::{PI, TAU};
+
+/// In the rod's own axes the tip is along the third, the reel beside the first, and its crank turns
+/// about the second.
+const BONES: [&str; 2] = ["spinninghandle_01", "spinningreel_knob"];
+/// The point of the rod whose speed counts, from its own (m).
+const TIP: f32 = 1.2;
+/// So fast it goes back to begin a cast, forward to cast, and back to hook (m/s).
+const BACK: f32 = 1.0;
+const CAST: f32 = 2.2;
+const JERK: f32 = 1.9;
+/// A rod that leans back this far begins one as well: the sine of its angle behind upright.
+const LEANS: f32 = 0.12;
+/// The title needs so long to see the trigger, and a line in the water for the fish.
+const HOLDS: Duration = Duration::from_millis(250);
+const SETTLES: Duration = Duration::from_millis(1200);
+const HOOKS: Duration = Duration::from_millis(250);
+const AGAIN: Duration = Duration::from_millis(900);
+/// How near the palm comes to the knob to take it, and how far from it the hand lets go (m).
+const REACH: f32 = 0.12;
+const SLIPS: f32 = 0.30;
+/// Nearer to the axis than that the hand turns nothing (m).
+const MIDDLE: f32 = 0.015;
+/// How much of what the crank is behind the hand goes into the stick each time, and at most (radians).
+const PULLS: f32 = 0.2;
+const MOST: f32 = 0.25;
+const FRESH: Duration = Duration::from_millis(250);
+
+/// The rod as it was drawn last: the hand that has it, its rows, and where it sits seen from that wrist.
+#[derive(Clone, Copy)]
+struct Rod {
+    side: usize,
+    entity: usize,
+    handle: u32,
+    rows: Matrix,
+    sits: [V; 4],
+    when: Instant,
+}
+static ROD: Mutex<Option<Rod>> = Mutex::new(None);
+/// The palm of the right hand as the controller has it, in the world.
+static PALM: Mutex<Option<(V, Instant)>> = Mutex::new(None);
+/// Where the knob is in the rod's axes while the hand has it.
+static KNOB: Mutex<Option<(V, Instant)>> = Mutex::new(None);
+
+/// What the title gets instead of the hands' own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Given {
+    /// Its left trigger is held, its right one is.
+    pub ready: bool,
+    pub pulls: bool,
+    pub stick: Option<[f32; 2]>,
+}
+static GIVEN: Mutex<Option<(Given, Instant)>> = Mutex::new(None);
+pub fn given() -> Option<Given> {
+    GIVEN.lock().unwrap_or_else(|e| e.into_inner()).filter(|g| g.1.elapsed() < FRESH).map(|g| g.0)
+}
+
+/// A line is in the water.
+static OUT: AtomicBool = AtomicBool::new(false);
+/// Whether the rod belongs in the left hand now, for the right one to turn its crank.
+pub(super) fn reels() -> bool {
+    vr::hand_fishing() == 0 || OUT.load(Relaxed)
+}
+
+/// Whether that hand has the rod.
+pub(super) fn held_by(side: usize) -> bool {
+    ROD.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|r| r.side == side && r.when.elapsed() < FRESH)
+}
+
+/// Whether the right hand turns the crank.
+pub(super) fn cranks() -> bool {
+    KNOB.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|k| k.1.elapsed() < FRESH)
+}
+
+/// This was drawn in that hand, whose wrist was there.
+pub(super) fn drawn(side: usize, entity: usize, handle: u32, rows: &Matrix, wrist: (V, Q), body: Matrix) {
+    if !arsenal::rod() {
+        return;
+    }
+    let Some(pose) = grab::Pose::new(body, wrist.0, wrist.1) else { return };
+    let [x, y, z] = [0, 1, 2].map(|i| pose.back(xyz(rows[i])));
+    let sits = [x, y, z, pose.back(sub(world(rows[3]), pose.origin))];
+    *ROD.lock().unwrap_or_else(|e| e.into_inner()) = Some(Rod { side, entity, handle, rows: *rows, sits, when: Instant::now() });
+}
+
+/// Puts the right hand on the knob while it turns that.
+pub(super) fn hands(targets: &mut [Option<Target>; 2], body: Matrix) {
+    let pose = |t: &Target| grab::Pose::new(body, t.wrist, t.rotation);
+    let palm = targets[1].as_ref().and_then(pose).map(|p| p.palm(1));
+    *PALM.lock().unwrap_or_else(|e| e.into_inner()) = palm.map(|p| (p, Instant::now()));
+    let knob = KNOB.lock().unwrap_or_else(|e| e.into_inner()).filter(|k| k.1.elapsed() < FRESH).map(|k| k.0);
+    let rod = ROD.lock().unwrap_or_else(|e| e.into_inner()).filter(|r| r.side == 0 && r.when.elapsed() < FRESH);
+    let Some((((knob, rod), palm), (left, axes))) = knob.zip(rod).zip(palm).zip(targets[0].as_ref().and_then(pose).zip(basis(body))) else { return };
+    let seen = (0..3).fold(rod.sits[3], |p, i| add(p, scale(rod.sits[i], knob[i])));
+    let off = sub(add(left.origin, left.out(seen)), palm);
+    if let Some(right) = targets[1].as_mut().filter(|_| length(off) < 0.5) {
+        right.wrist = add(right.wrist, axes.map(|a| dot(a, off)));
+    }
+}
+
+/// The hand on the crank: where round its axis it was, and where the stick is.
+#[derive(Clone, Copy, Debug)]
+struct Crank {
+    hand: f32,
+    stick: f32,
+    /// How far it went since it was last counted (radians).
+    went: f32,
+}
+impl Crank {
+    /// The hand is at `hand` now, the knob at `knob` (radians).
+    fn turn(&mut self, hand: Option<f32>, knob: f32) {
+        let hand = hand.unwrap_or(self.hand);
+        let by = wrapped(hand - self.hand) + (wrapped(hand - knob) * PULLS).clamp(-MOST, MOST);
+        self.hand = hand;
+        self.went += by;
+        // The title's crank goes the other way round than the stick.
+        self.stick = wrapped(self.stick - by);
+    }
+}
+fn wrapped(a: f32) -> f32 {
+    (a + PI).rem_euclid(TAU) - PI
+}
+/// Where round the crank's axis something is, `None` right at it. `at` from its middle, in the rod's axes.
+fn round(at: V) -> Option<f32> {
+    (at[0].hypot(at[2]) > MIDDLE).then(|| at[0].atan2(at[2]))
+}
+
+/// A cast: the rod goes back, and then forward.
+#[derive(Clone, Copy, Debug, Default)]
+struct Cast {
+    back: Option<Instant>,
+    /// When the last one went, or the rod came into this hand.
+    last: Option<Instant>,
+}
+impl Cast {
+    /// Whether the title's trigger is held. `speed`: of the tip, ahead; `lean`: the sine of the rod's
+    /// angle ahead of upright.
+    fn step(&mut self, ready: bool, speed: f32, lean: f32, now: Instant) -> bool {
+        match self.back {
+            _ if !ready => self.back = None,
+            None if self.last.is_some_and(|at| now.saturating_duration_since(at) < AGAIN) => {}
+            None if speed < -BACK || lean < -LEANS => self.back = Some(now),
+            Some(since) if speed > CAST && now.saturating_duration_since(since) >= HOLDS => *self = Self { back: None, last: Some(now) },
+            _ => {}
+        }
+        self.back.is_some()
+    }
+}
+
+pub(super) struct Fishing {
+    /// Of that rod.
+    rig: Option<(usize, u32, gunplay::Bones)>,
+    side: usize,
+    path: VecDeque<(Instant, V)>,
+    cast: Cast,
+    /// Since when a line is in the water, and when that was last seen.
+    out: Option<(Instant, Instant)>,
+    hooked: Option<Instant>,
+    crank: Option<Crank>,
+    /// The hand has turned the crank to the end and its grip is still closed.
+    cranked: bool,
+    /// The right hand is at the knob, and where that is.
+    pub(super) reaches: bool,
+    knob: Option<V>,
+}
+
+impl Fishing {
+    pub(super) const NONE: Self = Self { rig: None, side: 1, path: VecDeque::new(), cast: Cast { back: None, last: None }, out: None, hooked: None, crank: None, cranked: false, reaches: false, knob: None };
+
+    /// After the title's tick, on its thread. `closed`: the right grip, which this may have; `view`: the
+    /// camera.
+    pub(super) fn tick(&mut self, closed: bool, view: Option<Matrix>, now: Instant) {
+        let rod = ROD.lock().unwrap_or_else(|e| e.into_inner()).filter(|r| vr::hand_fishing() != 0 && arsenal::rod() && !vr::in_vehicle() && now.saturating_duration_since(r.when) < FRESH);
+        let rod = rod.filter(|r| read::<u32>(r.entity + 0x9c) == Some(r.handle));
+        let Some((rod, [_, ahead, _])) = rod.zip(view.and_then(basis)) else {
+            if self.knob.is_some() || !self.path.is_empty() {
+                *GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *KNOB.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self = Self { rig: self.rig.take(), ..Self::NONE };
+                OUT.store(false, Relaxed);
+            }
+            return;
+        };
+        if std::mem::replace(&mut self.side, rod.side) != rod.side {
+            // From one hand into the other is no swing.
+            self.path.clear();
+            self.cast = Cast { back: None, last: Some(now) };
+            self.cranked = rod.side == 1;
+            self.out = self.out.map(|o| (now, o.1));
+            vr::pulse(rod.side, 0.4, 60);
+        }
+        let axes = [0, 1, 2].map(|i| unit(xyz(rod.rows[i])).unwrap_or([0.0; 3]));
+        let at = world(rod.rows[3]);
+        let tip = add(at, scale(axes[2], TIP));
+        if self.path.back().is_none_or(|last| rod.when > last.0) {
+            self.path.push_back((rod.when, tip));
+            while self.path.len() > 30 {
+                self.path.pop_front();
+            }
+        }
+        let ahead = unit([ahead[0], ahead[1], 0.0]).unwrap_or([0.0; 3]);
+        let speed = dot(latest(&self.path), ahead);
+        let lean = dot(axes[2], ahead);
+
+        // With a line in the water the title offers to take it back (B); before that it does not.
+        let offers = larp_game::prompts::shown;
+        if offers(5) {
+            let since = self.out.map_or(now, |o| o.0);
+            self.out = Some((since, now));
+        } else if self.out.is_some_and(|o| now.saturating_duration_since(o.1) > Duration::from_millis(400) && (offers(12) || self.crank.is_none())) {
+            self.out = None;
+        }
+        OUT.store(self.out.is_some(), Relaxed);
+        let ready = vr::playing_state().left_trigger > 0.4;
+        self.cranked &= closed;
+        let mut given = Given { ready, ..Given::default() };
+        if let Some((since, _)) = self.out {
+            self.cast = Cast::default();
+            let again = self.hooked.is_none_or(|h| now.saturating_duration_since(h) > AGAIN);
+            if speed < -JERK && again && now.saturating_duration_since(since) > SETTLES {
+                vr::log_msg(&format!("vr: fishing: a jerk at {speed:.1} m/s"));
+                vr::pulse(rod.side, 0.5, 40);
+                self.hooked = Some(now);
+            }
+            given.pulls = self.hooked.is_some_and(|h| now.saturating_duration_since(h) < HOOKS);
+            given.ready |= given.pulls;
+        } else {
+            self.hooked = None;
+            let was = self.cast.back;
+            given.pulls = self.cast.step(ready && !self.cranked, speed, lean, now);
+            match (was, self.cast.back) {
+                (None, Some(_)) => vr::pulse(rod.side, 0.25, 30),
+                (Some(at), None) => {
+                    if ready {
+                        vr::pulse(rod.side, 0.6, 60);
+                        outing::did(outing::Did::Casts);
+                    }
+                    vr::log_msg(&format!("vr: fishing: cast={ready} at {speed:.1} m/s after {} ms", now.saturating_duration_since(at).as_millis()));
+                }
+                _ => {}
+            }
+        }
+        self.turn(&rod, axes, at, closed, now);
+        given.ready |= self.crank.is_some();
+        given.stick = self.crank.map(|c| [c.stick.cos(), c.stick.sin()]);
+        *GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((given, now));
+    }
+
+    /// Where the crank waits for a hand, and whether one is there.
+    pub(super) fn mark(&self) -> Option<(V, bool)> {
+        self.knob.filter(|_| self.crank.is_none()).map(|at| (at, self.reaches))
+    }
+
+    /// The right hand at the crank.
+    fn turn(&mut self, rod: &Rod, axes: [V; 3], at: V, closed: bool, now: Instant) {
+        if self.rig.as_ref().is_none_or(|r| (r.0, r.1) != (rod.entity, rod.handle)) {
+            self.rig = gunplay::Bones::of(rod.entity, &BONES).map(|bones| (rod.entity, rod.handle, bones));
+        }
+        let bones = self.rig.as_ref().and_then(|r| Some((r.2.place(0)?, r.2.place(1)?)));
+        let palm = PALM.lock().unwrap_or_else(|e| e.into_inner()).filter(|p| p.1.elapsed() < FRESH).map(|p| p.0);
+        let Some(((middle, knob), palm)) = bones.zip(palm).filter(|_| self.out.is_some() && rod.side == 0) else {
+            (self.crank, self.reaches, self.knob) = (None, false, None);
+            *KNOB.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return;
+        };
+        let hand = axes.map(|a| dot(a, sub(palm, at)));
+        let far = length(sub(hand, knob));
+        let was = self.reaches;
+        self.reaches = self.crank.is_some() || far < if was { REACH * 1.25 } else { REACH };
+        if self.reaches && !was {
+            vr::pulse(1, 0.3, 40);
+        }
+        let (angle, there) = (round(sub(hand, middle)), round(sub(knob, middle)).unwrap_or(0.0));
+        // Out to the side of the crank counts as away from it, not how far round it is.
+        let side = (hand[1] - knob[1]).abs().max((hand[0] - middle[0]).hypot(hand[2] - middle[2]) - 0.07);
+        self.crank = match self.crank.take() {
+            Some(mut c) if closed && side < SLIPS => {
+                c.turn(angle, there);
+                if c.went.abs() > TAU {
+                    c.went = 0.0;
+                    outing::did(outing::Did::Reels);
+                }
+                Some(c)
+            }
+            None if closed && self.reaches => {
+                vr::pulse(1, 0.6, 40);
+                Some(Crank { hand: angle.unwrap_or(there), stick: 0.0, went: 0.0 })
+            }
+            _ => None,
+        };
+        self.knob = Some((0..3).fold(at, |p, i| add(p, scale(axes[i], knob[i]))));
+        *KNOB.lock().unwrap_or_else(|e| e.into_inner()) = self.crank.map(|_| (knob, now));
+    }
+}
+
+/// How fast and which way it goes now, over the last 40 ms and more.
+fn latest(path: &VecDeque<(Instant, V)>) -> V {
+    let Some(last) = path.back() else { return [0.0; 3] };
+    let before = path.iter().rev().find(|s| last.0.saturating_duration_since(s.0) >= Duration::from_millis(40));
+    let v = before.map(|b| scale(sub(last.1, b.1), 1.0 / last.0.saturating_duration_since(b.0).as_secs_f32()));
+    v.filter(|v| length(*v) < 40.0).unwrap_or([0.0; 3])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_swing_back_and_forward_casts() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut c = Cast::default();
+        assert!(!c.step(false, -3.0, -0.5, at(0)), "only with the trigger held");
+        assert!(!c.step(true, 0.1, 0.5, at(10)) && !c.step(true, 3.0, 0.5, at(20)));
+        assert!(c.step(true, -1.4, 0.3, at(100)) && c.step(true, 0.0, -0.4, at(300)));
+        assert!(c.step(true, 1.0, -0.2, at(400)), "slowly is no cast");
+        assert!(!c.step(true, 2.6, 0.1, at(450)), "the title casts when its trigger is let go of");
+        assert!(!c.step(true, 4.0, 0.6, at(470)));
+        assert!(!c.step(true, -3.0, -0.3, at(700)) && c.step(true, -3.0, -0.3, at(1400)), "the swing of the last one is no new one");
+        // Held back over the shoulder first, and too soon forward again.
+        let mut c = Cast::default();
+        assert!(c.step(true, 0.0, -0.3, at(1000)) && c.step(true, 5.0, 0.0, at(1100)) && !c.step(true, 5.0, 0.5, at(1260)));
+        assert!(c.step(true, 0.0, -0.3, at(3000)) && !c.step(false, 0.0, -0.3, at(3100)));
+    }
+
+    /// The title's crank goes as far as the stick, the other way round, a little late.
+    fn cranked(hand: impl Fn(f32) -> f32, began: f32) -> f32 {
+        let mut c = Crank { hand: hand(0.0), stick: 0.0, went: 0.0 };
+        let (mut knob, mut seen, mut off) = (began, VecDeque::from([0.0f32; 3]), 0.0f32);
+        for i in 1..240 {
+            let angle = hand(i as f32 / 60.0);
+            c.turn(Some(wrapped(angle)), wrapped(knob));
+            seen.push_back(c.stick);
+            let last = seen.pop_front().unwrap();
+            knob -= wrapped(seen[0] - last);
+            if i > 120 {
+                off = off.max(wrapped(angle - knob).abs());
+            }
+        }
+        off
+    }
+
+    #[test]
+    fn the_knob_stays_in_the_hand() {
+        for speed in [0.0, 1.5, 6.0, -6.0, 10.0] {
+            let off = cranked(|t| speed * t, 0.4);
+            assert!(off < 0.45, "{speed} rad/s: {off}");
+        }
+        assert!(cranked(|t| (3.0 * t).sin() * 2.0, 0.0) < 0.45);
+    }
+
+    #[test]
+    fn angles_go_the_way_the_bones_turn() {
+        // The title's own poses of the crank: its turn about the second axis, and where the knob is.
+        let middle = [0.104, 0.0, -0.020];
+        let angle = |q: [f32; 2], knob: V| (wrapped(2.0 * q[0].atan2(q[1])), round(sub(knob, middle)).unwrap());
+        let (a, b) = (angle([0.95, 0.31], [0.140, -0.081, -0.079]), angle([0.74, 0.67], [0.172, -0.081, -0.032]));
+        assert!((wrapped(a.0 - b.0) - wrapped(a.1 - b.1)).abs() < 0.08, "{a:?} {b:?}");
+        assert!(round([0.005, 0.3, 0.005]).is_none());
+    }
+}

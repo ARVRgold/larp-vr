@@ -185,6 +185,26 @@ static TICKED: AtomicU64 = AtomicU64::new(0);
 static DRAWS: AtomicU32 = AtomicU32::new(0);
 /// Asked for in the place of a place: the last weapon, and its bit in [`DRAWS`].
 const LAST: usize = PLACES;
+/// And that what is in the hand is put away, wherever that is.
+const AWAY: usize = PLACES + 1;
+/// The same with what is no weapon to carry.
+const ANYTHING: usize = PLACES + 2;
+/// What the title has in the hand (0: nothing), and when that was asked.
+static NOW: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+
+/// The title's fishing rod.
+pub(super) const FISHING_ROD: u32 = 0xCCCA_787D;
+static ROD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the title has a fishing rod in the player's hands.
+pub fn rod() -> bool {
+    ROD.load(Acquire)
+}
+
+/// What the title has in the hand on foot, 0 for nothing. `None`: that is not known.
+pub(super) fn holds() -> Option<u32> {
+    NOW.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, at)| at.elapsed() < Duration::from_millis(300)).map(|(held, _)| held)
+}
 
 /// The right grip closed at that place. Whether it needs no button of the title's.
 pub fn ask(place: usize) -> bool {
@@ -202,6 +222,15 @@ pub fn has_last() -> bool {
 
 pub fn ask_last() {
     ASKED.store(LAST as u32 + 1, Release);
+}
+
+pub fn ask_away() {
+    ASKED.store(AWAY as u32 + 1, Release);
+}
+
+/// The same, whatever it is: a fishing rod too.
+pub(super) fn empty_the_hand() {
+    ASKED.store(ANYTHING as u32 + 1, Release);
 }
 
 pub(super) fn known(base: usize) -> bool {
@@ -350,14 +379,74 @@ pub(super) fn hold(base: usize, id: u32, hash: u32) -> bool {
     inventory >= 65536 && manager >= 65536 && own(base, inventory, hash).is_some_and(|item| equip(base, id, manager, item))
 }
 
+/// The first time the title takes a rod out it does not hear the left trigger with it; the second time
+/// it does. So it is put away and taken out again once, when it is there.
+fn rod_again(base: usize, player: usize, held: u32, now: Instant) {
+    /// It is drawn, and the title has loaded what goes with it. Then the hand is seen empty.
+    const DRAWN: Duration = Duration::from_millis(1000);
+    const EMPTY: Duration = Duration::from_millis(250);
+    /// Whose rod it was, since when the title is as it is, and whether the rod was put away.
+    static DONE: Mutex<(usize, u32)> = Mutex::new((0, 0));
+    static SINCE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let Some(id) = read::<u32>(player + 0x9c) else { return };
+    let (mut since, mut done) = (SINCE.lock().unwrap_or_else(|e| e.into_inner()), DONE.lock().unwrap_or_else(|e| e.into_inner()));
+    if *done == (player, id) || !(held == FISHING_ROD || (held == 0 && since.is_some_and(|s| s.1))) {
+        *since = None;
+        return;
+    }
+    let (at, away) = *since.get_or_insert((now, false));
+    let passed = now.saturating_duration_since(at);
+    if !away && passed > DRAWN {
+        *since = hold(base, id, HANDS).then_some((now, true));
+    } else if away && held == 0 && passed > EMPTY {
+        vr::log_msg(&format!("vr: fishing: the rod is taken out again, given={}", hold(base, id, FISHING_ROD)));
+        *done = (player, id);
+        *since = None;
+    } else if away && passed > DRAWN {
+        *done = (player, id);
+    }
+}
+
+/// So long a weapon that was put away may still be seen in the hand.
+const LEAVES: Duration = Duration::from_millis(600);
+
+/// Once the title has nothing in the hand, neither has this mod: no crosshair, no finger at a trigger.
+fn empties(was: Option<u32>, held: Option<u32>) {
+    static SINCE: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+    let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    match was {
+        _ if held != Some(0) => *since = None,
+        Some(had) if had != 0 => *since = Some((had, Instant::now())),
+        _ => {}
+    }
+    let Some((had, at)) = *since else { return };
+    if at.elapsed() < LEAVES {
+        vr::forget_weapon_in_hand();
+    } else {
+        if vr::current_weapon() != 0 {
+            vr::log_msg(&format!("vr: holsters: {had:08x} is away, and something of it is still in the hand: {:08x}", vr::current_weapon()));
+        }
+        *since = None;
+    }
+}
+
 /// After the title's own tick, on its thread.
 pub fn tick() {
     let base = BASE.load(Acquire);
     // What was asked for where it cannot be done is not done later.
     let asked = (ASKED.swap(0, AcqRel) as usize).checked_sub(1);
-    let on = base != 0 && vr::holsters() == 2 && vr::active() && !vr::in_vehicle() && !vr::in_cutscene() && crate::vehicle::in_world() && known(base);
+    let on = base != 0 && vr::active() && !vr::in_vehicle() && !vr::in_cutscene() && crate::vehicle::in_world() && known(base);
     let player = on.then(|| read::<usize>(base + PLAYER_SLOT).filter(|&p| p >= 65536)).flatten();
-    let Some((player, id)) = player.and_then(|p| Some((p, read::<u32>(p + 0x9c)?))) else {
+    let held = player.map(|player| in_hand(base, player));
+    let was = std::mem::replace(&mut *NOW.lock().unwrap_or_else(|e| e.into_inner()), held.map(|held| (held, Instant::now())));
+    if was.map(|w| w.0) != held {
+        ROD.store(held == Some(FISHING_ROD), Release);
+    }
+    empties(was.map(|w| w.0), held);
+    if let Some((player, held)) = player.zip(held) {
+        rod_again(base, player, held, Instant::now());
+    }
+    let Some((held, player, id)) = player.zip(held).filter(|_| vr::holsters() == 2).and_then(|(p, held)| Some((held, p, read::<u32>(p + 0x9c)?))) else {
         vr::set_holsters_worth(None);
         return;
     };
@@ -381,7 +470,6 @@ pub fn tick() {
     let carried: Vec<(u32, Class)> = hashes.iter().filter(|&&h| own(base, inventory, h).is_some())
         .filter_map(|&h| group(base, h).and_then(|(group, kind)| Some((h, class(group, kind)?)))).collect();
     s.slots = assign(&carried, &vr::holster_kept(), s.slots);
-    let held = in_hand(base, player);
     let at_home = carried.iter().find(|c| c.0 == held).map_or(&[][..], |c| homes(c.1));
     // Something in the hand that is no weapon to carry, such as a tool: left alone.
     let foreign = held != 0 && !carried.iter().any(|c| c.0 == held);
@@ -397,7 +485,9 @@ pub fn tick() {
     let last = if held == 0 && carried.iter().any(|c| c.0 == s.had) { Act::Draw(s.had) } else { Act::Nothing };
     let act = |place: usize| match place {
         LAST => last,
-        _ if foreign => Act::Nothing,
+        ANYTHING if held != 0 => Act::Away(false),
+        _ if foreign || place == ANYTHING => Act::Nothing,
+        AWAY => if held != 0 { Act::Away(false) } else { Act::Nothing },
         _ => decide(place, held, at_home, &s.slots),
     };
     let places = |is: fn(Act) -> bool| (0..PLACES).filter(|&p| is(act(p))).map(|p| 1 << p).sum::<u32>();

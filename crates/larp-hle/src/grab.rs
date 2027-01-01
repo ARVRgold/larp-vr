@@ -158,6 +158,7 @@ struct Store {
     /// And how far from a radio, while the title offers to turn one on.
     radio: [Option<f32>; 2],
     throw: hurl::Throw,
+    fish: fish::Fishing,
     ticked: Option<Instant>,
 }
 impl Store {
@@ -193,6 +194,7 @@ impl Store {
             offers: [None; 2],
             radio: [None; 2],
             throw: hurl::Throw::NONE,
+            fish: fish::Fishing::NONE,
             ticked: None,
         }
     }
@@ -638,25 +640,25 @@ pub(super) fn palm_of(frame: &Frame, k: usize) -> Option<V> {
 
 /// The wrist in the world, and from its axes to the world's and back.
 #[derive(Clone, Copy)]
-struct Pose {
-    origin: V,
+pub(super) struct Pose {
+    pub(super) origin: V,
     axes: [V; 3],
     rotation: Q,
 }
 impl Pose {
-    fn new(body: Matrix, wrist: V, rotation: Q) -> Option<Self> {
+    pub(super) fn new(body: Matrix, wrist: V, rotation: Q) -> Option<Self> {
         let axes = basis(body)?;
         let origin = add(world(body[3]), std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * wrist[k]).sum()));
         Some(Self { origin, axes, rotation })
     }
-    fn out(&self, v: V) -> V {
+    pub(super) fn out(&self, v: V) -> V {
         let v = qrot(self.rotation, v);
         std::array::from_fn(|i| (0..3).map(|k| self.axes[k][i] * v[k]).sum())
     }
-    fn back(&self, v: V) -> V {
+    pub(super) fn back(&self, v: V) -> V {
         qrot(conj(self.rotation), self.axes.map(|a| dot(a, v)))
     }
-    fn palm(&self, side: usize) -> V {
+    pub(super) fn palm(&self, side: usize) -> V {
         add(self.origin, self.out(PALM[side]))
     }
     /// How a thing at `rows` sits, once its surface is at the palm.
@@ -840,6 +842,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     if s.throw.tick(base, player, frame.zip(palms[1]).map(|(f, p)| (f.when, p)), frame.map(|f| f.view), now) {
         vr::pulse(1, 0.4, 40);
     }
+    s.fish.tick(closed[1], frame.map(|f| f.view), now);
     let own = read::<[f32; 4]>(player + 0x70).map_or([0.0; 3], world);
     s.throw.meets(base, player, |at| s.people.find(base, player, own, at), now);
     let mut presses = [false; 2];
@@ -864,8 +867,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         if (s.food.reaches[k] || s.food.pages[k]) && matches!(s.hand[k], Hand::Empty) {
             s.near[k] = None;
             if pressed && s.food.reaches[k] {
-                vr::log_msg(&format!("vr: food: hand {k} takes one out of the pack"));
-                vr::press(vr::Presses::Eats, 150);
+                s.food.closes(k);
                 vr::pulse(k, 0.7, 60);
             }
         }
@@ -933,12 +935,12 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         };
     }
     s.picks.tick(base, player, now);
-    let empty = |k: usize| matches!(s.hand[k], Hand::Empty) && s.guns[k].is_none() && !s.food.reaches[k] && !s.food.pages[k] && !s.people.busy(k);
+    let empty = |k: usize| matches!(s.hand[k], Hand::Empty) && s.guns[k].is_none() && !food::full(k) && !s.food.reaches[k] && !s.food.pages[k] && !s.people.busy(k);
     let offers = std::array::from_fn(|k| s.offers[k].filter(|_| empty(k)));
     // What lies loose the hand itself takes.
     let takes = std::array::from_fn(|k| presses[k] && s.near[k].is_none());
     let radio = std::array::from_fn(|k| s.radio[k].filter(|_| empty(k)));
-    s.take.tick(offers, radio, takes, closed, (0..2).find(|&k| s.food.reaches[k]), now);
+    s.take.tick(offers, radio, takes, closed, s.food.packs(), now);
     let dt = s.ticked.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
     let feet = frame.and_then(|_| read::<[f32; 4]>(player + 0x70)).map(world);
     let mut hands: [door::Palm; 2] = std::array::from_fn(|k| door::Palm {
@@ -980,7 +982,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         } else if s.door_near[k] && !had.0[k] {
             vr::pulse(k, 0.35, 50);
         }
-        NEAR[k].store(s.near[k].is_some() || s.door_near[k] || s.people.busy(k) || s.food.reaches[k] || s.food.pages[k] || s.take.reaches[k] || s.take.plays[k] || s.guns[k].is_some(), Release);
+        NEAR[k].store(s.near[k].is_some() || s.door_near[k] || s.people.busy(k) || s.food.reaches[k] || s.food.pages[k] || s.take.reaches[k] || s.take.plays[k] || s.guns[k].is_some() || k == 1 && s.fish.reaches, Release);
     }
     // There are tens of thousands of them, most of them far away: a part each time.
     let began = Instant::now();
@@ -1100,7 +1102,10 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
         all
     }).unwrap_or_default();
     s.marked = shown.iter().map(|m| m.2).collect();
-    *MARKS.lock().unwrap_or_else(|e| e.into_inner()) = (shown.iter().map(|m| (m.3, m.0)).collect(), (!shown.is_empty()).then_some(now));
+    let crank = s.fish.mark().filter(|_| vr::hand_marks() != 0);
+    let marks: Vec<_> = crank.into_iter().chain(shown.iter().map(|m| (m.3, m.0))).take(vr::MARKS).collect();
+    let fresh = (!marks.is_empty()).then_some(now);
+    *MARKS.lock().unwrap_or_else(|e| e.into_inner()) = (marks, fresh);
     if chatty() {
         static SEEN: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
         static SCANS: AtomicU32 = AtomicU32::new(0);

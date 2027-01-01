@@ -18,15 +18,23 @@ pub enum Scene {
     Beach = 1,
     /// The same with guns in the sand.
     Guns,
+    /// At the water of that beach, where a line can be cast.
+    Water,
     /// In a 247 Supermarket, before the fridges.
     Store,
     /// Where cars are parked.
     Street,
+    /// A small airfield, with a helicopter.
+    Airfield,
+    /// High up in the aircraft the player sits in.
+    High,
+    /// A runway, with a plane.
+    Runway,
 }
 
 impl Scene {
     pub(super) fn from(n: u32) -> Option<Self> {
-        [Self::Beach, Self::Guns, Self::Store, Self::Street].into_iter().find(|s| *s as u32 == n)
+        [Self::Beach, Self::Guns, Self::Water, Self::Store, Self::Street, Self::Airfield, Self::High, Self::Runway].into_iter().find(|s| *s as u32 == n)
     }
     /// On the ground (m).
     fn place(self) -> V {
@@ -34,6 +42,30 @@ impl Scene {
             Self::Beach | Self::Guns => [-3277.5, -5500.3, 2.6],
             Self::Store => [-2000.1, -5353.8, 5.6],
             Self::Street => STREET,
+            Self::Water => [-3273.1, -5500.2, 1.5],
+            Self::Airfield => testing::AIRFIELD,
+            Self::High => testing::UP,
+            Self::Runway => testing::RUNWAY,
+        }
+    }
+    /// Who is this near to it need not be taken there (m).
+    fn near(self) -> f32 {
+        match self {
+            Self::Water => 2.5,
+            // What is put down lies before the eyes: not in the water.
+            Self::Guns => 4.0,
+            // The store is right beside it.
+            Self::Store | Self::Street => 7.0,
+            Self::High => 0.0,
+            _ => 25.0,
+        }
+    }
+    /// What is brought there.
+    fn craft(self) -> Option<(Tool, usize)> {
+        match self {
+            Self::Airfield => Some((Tool::Helicopter, 0)),
+            Self::Runway => Some((Tool::Plane, 1)),
+            _ => None,
         }
     }
 }
@@ -60,7 +92,7 @@ pub enum Status {
     Saves,
     /// The player is on the way to a place.
     Travels,
-    /// The guns are laid out.
+    /// The guns are laid out, or a vehicle comes.
     Lays,
     /// There, and everything is there.
     There,
@@ -86,9 +118,12 @@ pub enum Did {
     Seats,
     Throws,
     Eats,
+    /// A line was cast, and the crank went round once.
+    Casts,
+    Reels,
 }
-pub type Counts = [u32; 6];
-static DID: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+pub type Counts = [u32; 8];
+static DID: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
 
 pub(super) fn did(what: Did) {
     DID[what as usize].fetch_add(1, Release);
@@ -179,6 +214,9 @@ const LOADS: usize = 0x09DF_77C0;
 const SAVES_WITHIN: Duration = Duration::from_secs(20);
 const LOADS_WITHIN: Duration = Duration::from_secs(6);
 const ONE_GUN: Duration = Duration::from_secs(4);
+const CRAFT_WITHIN: Duration = Duration::from_secs(25);
+/// So many dollars are in the purse in a store at least.
+const PURSE: i32 = 200;
 
 fn knows(base: usize) -> bool {
     grab::there(base, &[DO_AUTOSAVE, grab::PLACE]) && read::<[u8; 7]>(base + LOAD.1).is_some_and(|b| b == LOAD.0[..7])
@@ -199,10 +237,14 @@ struct State {
     since: Instant,
     /// The test tools' switches as they were.
     tools: [bool; 3],
+    /// Where the player's own weapons belong on the body.
+    worn: Vec<(u32, usize)>,
     left: VecDeque<(u32, V)>,
     lays: Lays,
     /// The title has begun to load.
     loading: bool,
+    /// The lessons at the store and in the street begin with empty hands.
+    tidies: Option<Instant>,
 }
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 const TOOLS: [Tool; 3] = [Tool::Ammo, Tool::Unhurt, Tool::Police];
@@ -241,7 +283,7 @@ pub fn tick() {
             return;
         }
         shows(Status::Saves);
-        *state = Some(State { stage: Status::Saves, since: now, tools: TOOLS.map(testing::is_on), left: VecDeque::new(), lays: Lays::Next, loading: false });
+        *state = Some(State { stage: Status::Saves, since: now, tools: TOOLS.map(testing::is_on), worn: vr::holster_kept(), left: VecDeque::new(), lays: Lays::Next, loading: false, tidies: None });
         return;
     }
     let Some(s) = state.as_mut() else { return };
@@ -285,6 +327,10 @@ pub fn tick() {
             if s.loading && !loads && grab::settled(base) && passed > Duration::from_secs(1) {
                 HELD_BACK.store(false, Release);
                 TOOLS.iter().zip(s.tools).for_each(|(&t, was)| testing::set(t, was));
+                if vr::holster_kept() != s.worn {
+                    vr::set_holster_kept(std::mem::take(&mut s.worn));
+                    std::thread::spawn(vr::save_settings);
+                }
                 vr::log_msg(&format!("vr: practice: everything is as it was, after {passed:.1?}"));
                 IN_HAND.store(0, Release);
                 *state = None;
@@ -300,7 +346,7 @@ pub fn tick() {
             let Some(player) = player() else { return };
             held(base, player);
             if let Some(to) = Scene::from(WANTED.swap(0, AcqRel)).filter(|to| *to as u32 != AT.load(Acquire)) {
-                let near = read::<[f32; 4]>(player + 0x70).map(world).is_some_and(|p| length(sub(p, to.place())) < 25.0);
+                let near = read::<[f32; 4]>(player + 0x70).map(world).is_some_and(|p| length(sub(p, to.place())) < to.near());
                 vr::log_msg(&format!("vr: practice: to {to:?}, near={near}"));
                 if !near {
                     testing::travel(to.place());
@@ -308,10 +354,32 @@ pub fn tick() {
                 AT.store(to as u32, Release);
                 (s.stage, s.since) = (Status::Travels, now);
             }
+            if s.tidies.is_some_and(|at| now.saturating_duration_since(at) > Duration::from_millis(1500)) {
+                s.tidies = None;
+                arsenal::empty_the_hand();
+            }
             match s.stage {
                 Status::Travels if testing::arrived() && passed > Duration::from_millis(1500) => {
                     s.stage = Status::There;
-                    if AT.load(Acquire) == Scene::Guns as u32
+                    let at = Scene::from(AT.load(Acquire));
+                    if at == Some(Scene::Store)
+                        && let Some(id) = read::<u32>(player + 0x9c)
+                    {
+                        testing::cash(base, id, PURSE);
+                    }
+                    // One to draw at the wheel. The player's own may still lie on the beach.
+                    if at == Some(Scene::Street)
+                        && let Some(id) = read::<u32>(player + 0x9c)
+                        && arsenal::inventory(base, id).is_some_and(|all| arsenal::own(base, all, GUNS[0].1).is_none())
+                    {
+                        testing::give(base, id, GUNS[0].1, 60);
+                    }
+                    s.tidies = matches!(at, Some(Scene::Store | Scene::Street)).then_some(now);
+                    if let Some((tool, which)) = at.and_then(Scene::craft) {
+                        testing::ask(tool, which);
+                        (s.stage, s.since) = (Status::Lays, now);
+                    }
+                    if at == Some(Scene::Guns)
                         && let Some(rows) = read::<Matrix>(player + 0x40)
                     {
                         // Before the eyes: the body may stand another way.
@@ -321,7 +389,11 @@ pub fn tick() {
                         (s.stage, s.since, s.lays) = (Status::Lays, now, Lays::Next);
                     }
                 }
-                Status::Lays => lay(base, player, s, now),
+                Status::Lays => match Scene::from(AT.load(Acquire)).and_then(Scene::craft) {
+                    Some((tool, _)) if testing::said(tool) == Some("Coming") && passed < CRAFT_WITHIN => {}
+                    Some(_) => s.stage = Status::There,
+                    None => lay(base, player, s, now),
+                },
                 _ => {}
             }
         }
@@ -388,12 +460,11 @@ fn lay(base: usize, player: usize, s: &mut State, now: Instant) {
     };
 }
 
-/// Gives the gun of that kind for this lesson, if the player cannot pick it up any more.
+/// Gives the gun of that kind for this lesson, if the player cannot pick it up any more, and what does
+/// not lie there.
 pub fn hand_over(kind: Tool) {
-    if let Some(&(_, hash)) = GUNS.iter().find(|g| g.0 == kind)
-        && let Some(which) = kind.guns().iter().position(|g| g.0 == hash)
-        && HELD_BACK.load(Acquire)
-    {
+    let which = GUNS.iter().find(|g| g.0 == kind).map_or(Some(0), |gun| kind.guns().iter().position(|g| g.0 == gun.1));
+    if let Some(which) = which.filter(|_| !kind.guns().is_empty() && HELD_BACK.load(Acquire)) {
         testing::ask(kind, which);
     }
 }

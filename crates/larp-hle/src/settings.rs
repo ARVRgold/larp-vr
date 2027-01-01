@@ -39,6 +39,8 @@ use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Tar
 
 #[cfg(test)]
 pub(crate) use menu::first_binding_row;
+#[cfg(feature = "lab")]
+pub(crate) use menu::practise_at;
 pub(crate) use menu::{BACK_PADS, BackPads, PAD_BACK, SCRIPT_BACK, VR_BACK, ask_open, input_with_pad_ids, practising, trigger_spent};
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,

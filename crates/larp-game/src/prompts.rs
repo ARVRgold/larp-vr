@@ -323,6 +323,11 @@ const GRIP_PLATFORMS: [&[u8]; 2] = [b"platform_gripl", b"platform_gripr"];
 /// them, and RB out of a pack. And those whose pictures are the grips': LB and RB.
 const TAKE_SOURCES: [u8; 4] = [3, 4, 6, 11];
 const GRIP_SOURCES: [u8; 2] = [8, 11];
+/// The pictures of the right stick to the left and to the right, where LB and RB stand for what that
+/// does in VR ([`by_the_stick`]).
+const STICK_LOOK: usize = GRIP_LOOK + GRIP_PLATFORMS.len();
+const STICK_PLATFORM: &[u8] = b"platform_stick";
+const STICK_ICONS: [(u8, u32); 2] = [(8, 23), (11, 24)];
 
 /// The button at the same place in the other hand: LB and RB, A and X, B and Y.
 fn other_hand(number: u32) -> Option<u32> {
@@ -346,6 +351,19 @@ pub fn on_the_other_hand(sources: u16) {
     if OTHER_HAND.load(Ordering::Relaxed) != sources {
         OTHER_HAND.store(sources, Ordering::Relaxed);
     }
+}
+
+static BY_THE_STICK: AtomicBool = AtomicBool::new(false);
+
+/// Shows LB and RB as the right stick, for as long as a row of a radio's stations is open: the grips
+/// do nothing there.
+pub fn by_the_stick(on: bool) {
+    if BY_THE_STICK.load(Ordering::Relaxed) != on {
+        BY_THE_STICK.store(on, Ordering::Relaxed);
+    }
+}
+fn stick_look(source: u8) -> Option<usize> {
+    (BY_THE_STICK.load(Ordering::Relaxed) && STICK_ICONS.iter().any(|s| s.0 == source)).then_some(STICK_LOOK)
 }
 
 static TO_THE_MOUTH: AtomicBool = AtomicBool::new(false);
@@ -864,13 +882,13 @@ pub(crate) const LIVE_PLATFORM: &[u8] = b"platform_live";
 pub(crate) const LOOK_PROBE: &[u8] = b"larp_look.Current";
 
 /// Three standard looks, the current on-foot and driving key caps, the other hand's button, the
-/// face, and the grips.
-pub(crate) const LOOK_MARKERS: [&[u8]; GRIP_LOOK + 2] = [
+/// face, the grips, and the right stick.
+pub(crate) const LOOK_MARKERS: [&[u8]; STICK_LOOK + 1] = [
     b"larp_look.L0", b"larp_look.L1", b"larp_look.L2", b"larp_look.L3", b"larp_look.L4",
     b"larp_look.L5", b"larp_look.L6", b"larp_look.L7", b"larp_look.L8", b"larp_look.L9",
     b"larp_look.L10", b"larp_look.L11", b"larp_look.L12", b"larp_look.L13",
     b"larp_look.L14", b"larp_look.L15", b"larp_look.L16", b"larp_look.L17", b"larp_look.L18",
-    b"larp_look.L19", b"larp_look.L20", b"larp_look.L21",
+    b"larp_look.L19", b"larp_look.L20", b"larp_look.L21", b"larp_look.L22",
 ];
 
 const CAP_PROBE: &[u8] = b"larp_look.Cap";
@@ -1063,7 +1081,7 @@ fn live_base(
     Some(())
 }
 
-fn add_gameplay_caps(classes: &mut Vec<Vec<u8>>, number: u32, key_icons: u64, driving_icons: u64, other_icons: u64, face_icons: u64, grips: bool) {
+fn add_gameplay_caps(classes: &mut Vec<Vec<u8>>, number: u32, key_icons: u64, driving_icons: u64, other_icons: u64, face_icons: u64, [grips, stick]: [bool; 2]) {
     let keyboard = alternate_platform(Some(Style::KeyCaps));
     for source in FOOT_SOURCES {
         let icon = PAD_ICONS[usize::from(source)];
@@ -1093,6 +1111,7 @@ fn add_gameplay_caps(classes: &mut Vec<Vec<u8>>, number: u32, key_icons: u64, dr
     });
     classes.push(icon_class(if face_icons & (1 << number) != 0 { FACE_PLATFORM } else { alternate_platform(None) }, number));
     classes.extend(GRIP_PLATFORMS.map(|grip| icon_class(if grips { grip } else { alternate_platform(None) }, number)));
+    classes.push(icon_class(if stick { STICK_PLATFORM } else { alternate_platform(None) }, number));
 }
 
 /// `base` (an icon movie, as the title's or redrawn) with a copy of each
@@ -1118,7 +1137,7 @@ pub(crate) fn with_alternates(
         .collect::<Result<_, Refusal>>()?;
     let mut copies = Vec::new();
     let mut exported = Vec::with_capacity(read.len());
-    let (mut other_icons, mut grip_icons) = (0u64, 0u64);
+    let (mut other_icons, mut grip_icons, mut stick_icons) = (0u64, 0u64, 0u64);
     for (style, icons) in &read {
         let mut sprites: HashMap<u32, u16> = HashMap::new();
         for (sprite, name) in icons.movie.classes().ok_or(Refusal::Unreadable)? {
@@ -1156,6 +1175,13 @@ pub(crate) fn with_alternates(
                     copies.push(gfx::SpriteCopy { from: &icons.movie, sprite, class: icon_class(platform, take) });
                 }
                 grip_icons |= 1 << take;
+            }
+        }
+        for (source, way) in STICK_ICONS.into_iter().filter(|_| style.is_none()) {
+            let number = PAD_ICONS[usize::from(source)];
+            if let Some(&sprite) = sprites.get(&way).filter(|_| [number, way].iter().all(|n| numbers & (1 << n) != 0)) {
+                copies.push(gfx::SpriteCopy { from: &icons.movie, sprite, class: icon_class(STICK_PLATFORM, number) });
+                stick_icons |= 1 << number;
             }
         }
         exported.push(Exported { style: *style, numbers });
@@ -1228,7 +1254,7 @@ pub(crate) fn with_alternates(
             };
             let mut classes = LOOKS.map(class).to_vec();
             if key_icons & (1 << number) != 0 && PAD_ICONS.contains(&number) {
-                add_gameplay_caps(&mut classes, number, key_icons, driving_icons, other_icons, face_icons, grip_icons & (1 << number) != 0);
+                add_gameplay_caps(&mut classes, number, key_icons, driving_icons, other_icons, face_icons, [grip_icons, stick_icons].map(|icons| icons & (1 << number) != 0));
             }
             (number, classes)
         })
@@ -1464,7 +1490,7 @@ mod tests {
             let labels = [30, 32, 31, 33].map(|number| {
                 let source = cap_number(&cap_probe(number).unwrap()).unwrap();
                 let mut names = super::LOOKS.map(|style| icon_class(alternate_platform(style), number)).to_vec();
-                add_gameplay_caps(&mut names, number, u64::MAX, 0, 0, 0, false);
+                add_gameplay_caps(&mut names, number, u64::MAX, 0, 0, 0, [false; 2]);
                 let class = &names[layout.marker(source)];
                 assert!(class.starts_with(alternate_platform(Some(super::Style::KeyCaps))));
                 let icon = icon_number(class).unwrap();
@@ -1972,7 +1998,7 @@ mod tests {
             let mut names = super::LOOKS
                 .map(|style| super::icon_class(super::alternate_platform(style), number))
                 .to_vec();
-            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, 0, 0, false);
+            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, 0, 0, [false; 2]);
             let name = &names[layout.marker(source)];
             let &(id, _) = classes.iter().find(|(_, class)| *class == name.as_slice()).unwrap();
             let sprite = sprites.iter().find(|s| s.id == id).unwrap();
@@ -2016,7 +2042,7 @@ mod tests {
         for (number, other) in [(30, 32), (32, 30), (31, 33), (33, 31), (34, 36), (36, 34)] {
             assert_eq!(super::other_hand(number), Some(other));
             let mut names = Vec::new();
-            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, u64::MAX, 0, false);
+            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, u64::MAX, 0, [false; 2]);
             let class = super::icon_class(super::OTHER_PLATFORM, number);
             assert_eq!(names[super::OTHER_LOOK - super::FOOT_LOOK], class);
             assert_eq!(shown(&class), shown(&super::icon_class(super::alternate_platform(None), other)));
@@ -2030,7 +2056,7 @@ mod tests {
         assert_eq!(classes.iter().filter(|(_, name)| name.starts_with(super::FACE_PLATFORM)).count(), 1);
         for (number, with) in [(eats, true), (30, false)] {
             let mut names = Vec::new();
-            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, u64::MAX, 1 << eats, false);
+            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, u64::MAX, 1 << eats, [false; 2]);
             assert_eq!(names[super::FACE_LOOK - super::FOOT_LOOK].starts_with(super::FACE_PLATFORM), with);
         }
         // Taking things has the two grips.
@@ -2041,9 +2067,17 @@ mod tests {
                 assert_eq!(shown(&super::icon_class(platform, take)), shown(&super::icon_class(super::alternate_platform(None), grip)));
                 assert_eq!(classes.iter().filter(|(_, name)| name.starts_with(platform)).count(), super::TAKE_SOURCES.len());
                 let mut names = Vec::new();
-                super::add_gameplay_caps(&mut names, take, u64::MAX, driving_icons, u64::MAX, 0, true);
+                super::add_gameplay_caps(&mut names, take, u64::MAX, driving_icons, u64::MAX, 0, [true, false]);
                 assert!(names[super::GRIP_LOOK + k - super::FOOT_LOOK].starts_with(platform) && names.len() + super::FOOT_LOOK == super::LOOK_MARKERS.len());
             }
+        }
+        // A radio's row has the right stick in the place of LB and RB.
+        for (source, way) in super::STICK_ICONS {
+            let number = super::PAD_ICONS[usize::from(source)];
+            assert_eq!(shown(&super::icon_class(super::STICK_PLATFORM, number)), shown(&super::icon_class(super::alternate_platform(None), way)));
+            let mut names = Vec::new();
+            super::add_gameplay_caps(&mut names, number, u64::MAX, driving_icons, u64::MAX, 0, [false, true]);
+            assert!(names[super::STICK_LOOK - super::FOOT_LOOK].starts_with(super::STICK_PLATFORM) && names.len() + super::FOOT_LOOK == super::LOOK_MARKERS.len());
         }
         // And only the button that is meant becomes one.
         super::within_reach(Some((1, 6)));

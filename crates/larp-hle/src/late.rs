@@ -186,8 +186,8 @@ fn weapon(c: &Carried) -> Option<Crate> {
         middle = scale(add(least, most), 0.5);
     }
     let mut half = sub(middle, least).map(|v| v * size + ROUND);
-    if gunplay::is_pistol(c.handle) {
-        // It may be spinning on the finger.
+    if gunplay::is_pistol(c.handle) && spin::turned(c.handle).is_some() {
+        // It spins on the finger.
         half = [half[0].max(half[2]); 3];
     }
     Some(Crate {
@@ -212,7 +212,7 @@ pub(super) fn note(hands: Hands, carried: Option<&Carried>, body: Matrix, cam: M
     let made = [0usize, 1].map(|k| {
         let (grip, held, placed, shown) = (hands.room[k]?, hands.held[k]?, hands.placed[k]?, hands.shown[k]?);
         let goes = if k == 0 && hands.supported { Goes::WithOther } else { Goes::Free };
-        if goes == Goes::Free && put_elsewhere(held, placed) || atwheel::holding(k) || grab::holds(k) || people::holds(k) {
+        if goes == Goes::Free && put_elsewhere(held, placed) || atwheel::holding(k) || grab::holds(k) || people::holds(k) || arsenal::rod() && (fish::held_by(k) || fish::cranks()) {
             return None;
         }
         let gun = carried.filter(|_| k == 1);

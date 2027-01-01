@@ -3088,7 +3088,7 @@ mod host {
 
     /// The pad of [`super::hands`].
     fn one_job_per_hand(vr: &larp_gpu::vr::VrControllerState) -> PadState {
-        use super::hands::{Given, Hands, Held, Place};
+        use super::hands::{Bare, Given, Hands, Held, Place};
         use crate::vehicle::Seat;
         use std::sync::Mutex;
         static HANDS: Mutex<Hands> = Mutex::new(Hands::new());
@@ -3138,7 +3138,9 @@ mod host {
         let wheel_in_both = at_wheel == [true, true];
         // With both hands on an aircraft's controls A and Y are this mod's: nobody jumps out by mistake.
         // X and B turn the nose.
-        let both = fly_both || if wheel_in_both { vr.x } else { grips.both(closed, strict) };
+        // The controls practice goes on with A and back with B.
+        let practising = crate::settings::practising();
+        let both = fly_both || if wheel_in_both { vr.x || (practising && (vr.a || vr.b)) } else { grips.both(closed, strict) };
         let chord = both && pressed.iter().any(|&p| p);
         let held = grips.step(closed, chord, now);
         super::GRIPS_APART.store(strict && !fly_both && (wheel_in_both || !grips.both([true, true], true)), Ordering::Relaxed);
@@ -3164,11 +3166,23 @@ mod host {
         let holds = crate::arm_ik::grab::holds(1) || crate::arm_ik::people::holds(1);
         let climbs = crate::arm_ik::climb::pushes().filter(|_| place == Place::Foot);
         let held = held.map(|held| held && climbs.is_none());
-        let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !phone && !holds && climbs.is_none() && !crate::arm_ik::people::carries());
+        let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !(phone && phone_side == 1) && !holds && climbs.is_none() && !crate::arm_ik::people::carries());
         // A hand with nothing else to do takes what lies in its reach.
         let empty = |side: usize| place == Place::Foot && climbs.is_none() && !(phone && phone_side == side) && !larp_gpu::vr::radial_wheel_open();
         let held = crate::arm_ik::grab::claim(held, [empty(0) && !crate::arm_ik::gunplay::left_hand_busy(), empty(1) && (!armed || crate::arm_ik::grab::gun_near()) && at_holster.is_none()]);
         let (right, draw) = HOLSTER.lock().unwrap_or_else(|e| e.into_inner()).step(held[1], at_holster, now, crate::arm_ik::arsenal::ask);
+        // Weapons are drawn where they are on the body. What lies there to pick up is the title's.
+        let pickup = place == Place::Foot && !phone && crate::arm_ik::grab::pickup_near();
+        let seated = matches!(place, Place::Wheel | Place::Seat);
+        let bare = match larp_gpu::vr::holster_reached() {
+            _ if armed || own_gun || pickup || larp_gpu::vr::holsters() == 0 || larp_gpu::vr::draw_anywhere() != 0 || !crate::firstperson::on() => Bare::No,
+            // Only where the hands are known to be off the wheel the trigger shoots without the grip.
+            _ if place == Place::Wheel && !loose => Bare::No,
+            // Then there are no places on the body in a vehicle.
+            _ if seated && larp_gpu::vr::vehicle_hands() == 0 => Bare::No,
+            Some(_) if seated => Bare::There,
+            _ => Bare::Away,
+        };
         // The title turns an aircraft with both sticks and both grips.
         let air_pad = place == Place::Air && larp_gpu::vr::other_dpad_mod(vr);
         let input = Held {
@@ -3184,7 +3198,8 @@ mod host {
             stick_drives: larp_gpu::vr::stick_drives() != 0,
             magazine: larp_gpu::vr::current_weapon() != 0 && larp_gpu::vr::manual_reload() != 0 && place == Place::Foot,
             armed,
-            draws: !armed && place == Place::Foot && crate::arm_ik::arsenal::has_last() && !crate::arm_ik::grab::pickup_near(),
+            draws: !armed && place == Place::Foot && crate::arm_ik::arsenal::has_last() && !pickup,
+            bare,
             phone_right: !larp_gpu::vr::phone_in_left_hand(),
             free: crate::native_actions::may_crouch(),
             grips: [held[0], right],
@@ -3194,12 +3209,12 @@ mod host {
             right_stick: [vr.right_x, vr.right_y],
             keys,
             busy: crate::arm_ik::gunplay::left_hand_busy(),
-            pickup: place == Place::Foot && !phone && crate::arm_ik::grab::pickup_near(),
+            pickup,
             full: crate::arm_ik::food::full(1) && !armed,
             eats: crate::arm_ik::food::eats(),
             triggers: [trig_dz(vr.left_trigger), trig_dz(vr.right_trigger)],
         };
-        let Given { mut buttons, crouch, cover, draws, mut aims, stick_taken, right_taken, left_trigger: mut brake, right_trigger: gas } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
+        let Given { mut buttons, crouch, cover, draws, away, mut aims, stick_taken, right_taken, left_trigger: mut brake, right_trigger: gas } = HANDS.lock().unwrap_or_else(|e| e.into_inner()).step(&input, now);
         if scope.trigger {
             brake = 0.0;
         }
@@ -3215,6 +3230,9 @@ mod host {
         let looks_behind = vr.right_stick_click && !larp_gpu::vr::look_behind_off();
         if draws {
             crate::arm_ik::arsenal::ask_last();
+        }
+        if away {
+            crate::arm_ik::arsenal::ask_away();
         }
         super::VR_ASKS.store(u32::from(crouch) | u32::from(cover) << 1 | u32::from(looks_behind) << 2 | u32::from(aims) << 3, Ordering::Relaxed);
         let car = crate::vehicle::seat() == Seat::Driver && !crate::vehicle::on_two_wheels();
@@ -3239,7 +3257,7 @@ mod host {
         for (on, button) in [
             (draw || vr.left_bumper || by_hand(Presses::Leafs), LEFT_SHOULDER), (vr.right_bumper || by_hand(Presses::Eats), RIGHT_SHOULDER), (swings || by_hand(Presses::X), X), (by_hand(Presses::Y), Y), (by_hand(Presses::Blocks) || lines.is_some_and(|l| l.opens), A), (place == Place::Wheel && by_hand(Presses::Horn), LEFT_STICK),
             (vr.dpad_up, UP), (vr.dpad_down, DOWN), (vr.dpad_left, LEFT), (vr.dpad_right, RIGHT),
-            (vr.view, VIEW), (vr.menu || (both && vr.a && !fly_both), MENU),
+            (vr.view, VIEW), (vr.menu || (both && vr.a && !fly_both && !practising), MENU),
             (air_pad && vr.left_y > 0.45, UP), (air_pad && vr.left_y < -0.45, DOWN),
             (air_pad && vr.left_x < -0.45, LEFT), (air_pad && vr.left_x > 0.45, RIGHT),
         ] {
@@ -3359,6 +3377,17 @@ mod host {
         if keys & gesture::TRIGGER != 0 || crate::arm_ik::scope::glasses() {
             pad.left_trigger = 1.0;
         }
+        if let Some(rod) = crate::arm_ik::fish::given() {
+            if rod.ready {
+                pad.left_trigger = 1.0;
+            }
+            if rod.pulls {
+                pad.right_trigger = 1.0;
+            }
+            if let Some([x, y]) = rod.stick {
+                (pad.right_x, pad.right_y) = (x, y);
+            }
+        }
         if crate::arm_ik::phone_out() {
             let keys = poke::keys();
             for (key, button) in [(poke::UP, UP), (poke::DOWN, DOWN), (poke::LEFT, LEFT), (poke::RIGHT, RIGHT), (poke::SELECT, A), (poke::BACK, B)] {
@@ -3402,7 +3431,9 @@ mod host {
                 pointed: larp_gpu::vr::station_pointed(),
             }, std::time::Instant::now());
             vr.dpad_left |= given.left;
-            larp_gpu::vr::set_stations_open(given.left || LEFT_HELD.load(Ordering::Relaxed));
+            let stations = given.left || LEFT_HELD.load(Ordering::Relaxed);
+            larp_gpu::vr::set_stations_open(stations);
+            larp_game::prompts::by_the_stick(stations && larp_gpu::vr::radial_wheel_open());
             (vr.a, vr.y) = (vr.a || given.a, vr.y || given.y);
             if let Some(way) = given.stick {
                 (vr.right_x, vr.right_y) = (way, 0.0);
@@ -3430,7 +3461,7 @@ mod host {
         static PHONE: std::sync::Mutex<super::phone::PhoneKeys> = std::sync::Mutex::new(super::phone::PhoneKeys::new());
         let mut phone = PHONE.lock().unwrap_or_else(|e| e.into_inner());
         let phone_out = crate::arm_ik::phone_out();
-        // Both grips and B leave out a step of the controls practice.
+        // Both grips with A or B are for the controls practice.
         static PRACTICE_B: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let skips = super::menu_x_consumed(vr.b, both_grips && crate::settings::practising(),
             PRACTICE_B.load(std::sync::atomic::Ordering::Relaxed));
@@ -3495,7 +3526,7 @@ mod host {
         }
         // Left Grip + Right Grip + A acts as Pause/Map (MENU) for Steam Link users
         // where SteamVR reserves the Left Menu button for the SteamVR Dashboard.
-        if vr.menu || (both_grips && vr.a) {
+        if vr.menu || (both_grips && vr.a && !crate::settings::practising()) {
             buttons |= MENU;
         }
         let stick_dz = |x: f32, y: f32| -> (f32, f32) {

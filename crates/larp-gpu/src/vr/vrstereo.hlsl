@@ -961,14 +961,17 @@ bool goes_along(float3 p)
     uint hands = 2u * (uint)skin.x, rest = hands + 2u * (uint)skin.y, things = (uint)skin.z;
     if (rest == 0u)
         return true;
-    bool held = false, near_one = false;
+    bool held = false, inside = false, near_one = false;
     [unroll]
     for (uint k = 0u; k < 2u; ++k)
     {
         near_one = near_one || (skin_wrists[k].w > 0.5 && length(p - skin_wrists[k].xyz) < 0.5);
         float4 q = float4(p, 1.0);
-        held = held || ((things >> k & 1u) != 0u
-            && all(abs(float3(dot(skin_things[3u * k], q), dot(skin_things[3u * k + 1u], q), dot(skin_things[3u * k + 2u], q))) < 1.0));
+        float3 x = skin_things[3u * k].xyz, y = skin_things[3u * k + 1u].xyz, z = skin_things[3u * k + 2u].xyz;
+        float3 off = abs(float3(dot(skin_things[3u * k], q), dot(skin_things[3u * k + 1u], q), dot(skin_things[3u * k + 2u], q)));
+        bool there = (things >> k & 1u) != 0u;
+        held = held || (there && all(off < 1.0));
+        inside = inside || (there && all(off < max(0.4, 1.0 - 0.018 * sqrt(float3(dot(x, x), dot(y, y), dot(z, z))))));
     }
     if (!near_one && !held)
         return false;
@@ -976,7 +979,9 @@ bool goes_along(float3 p)
     [loop]
     for (uint i = hands; i < rest; i += 2u)
         body = min(body, off_limb(p, skin_limbs[i], skin_limbs[i + 1u]));
-    if (held && body > 0.015)
+    // Clothes stand out from the body's lines, wide trousers most of all: close to it only what is
+    // within the thing itself goes along, not what is in the room around it.
+    if (held && body > (inside ? 0.015 : 0.06))
         return true;
     [loop]
     for (uint j = 0u; j < hands; j += 2u)

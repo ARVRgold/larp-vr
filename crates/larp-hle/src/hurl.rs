@@ -14,8 +14,9 @@ const THROWN: [u32; 5] = [0x517A_B3F0, 0x82AC_E2D4, 0xC24E_18BF, DRINK, 0x665A_2
 /// What the title holds a can or a bottle as, full or empty, and its knife: those are thrown here.
 const DRINK: u32 = 0x7834_603F;
 const KNIFE: u32 = 0x6B99_2EEE;
-/// How fast they leave a hand that only points (m/s).
-const POINTED: f32 = 17.0;
+/// How fast they leave a hand that only points (m/s), and how far away at most that aims (m).
+const POINTED: f32 = 22.0;
+const AIMS: f32 = 35.0;
 /// Thrown they are looked after for so long, or until they are slower than this (m/s).
 const FLIES: Duration = Duration::from_secs(3);
 const LIES: f32 = 2.0;
@@ -206,7 +207,13 @@ impl Throw {
             vr::log_msg(&format!("vr: throw: no swing ({:.1} m/s), as the title throws", length(speed)));
             return false;
         };
-        let speed = if swung { flies(speed) } else { pointed(1, view).map_or([0.0; 3], |way| aimed(way, POINTED)) };
+        let speed = if swung {
+            flies(speed)
+        } else {
+            // To where the crosshair is, whose line starts at the hand.
+            let there = aim::point(AIMS).map(|there| lands(sub(there, world(rows[3])), POINTED, if own == Some(KNIFE) { FLAT } else { f32::MAX }));
+            there.or_else(|| pointed(1, view).map(|way| aimed(way, POINTED))).unwrap_or([0.0; 3])
+        };
         vr::log_msg(&format!("vr: throw: {:.1} m/s {speed:.1?} swung={swung} own={own:08x?}", length(speed)));
         if own == Some(DRINK) {
             let free = grab::release(base, held.entity, speed);
@@ -243,6 +250,21 @@ pub(super) fn aimed(way: V, speed: f32) -> V {
     let Some(way) = unit(way) else { return [0.0; 3] };
     let level = way[0].hypot(way[1]);
     scale(unit(add(way, [0.0, 0.0, 0.11 * level])).unwrap_or(way), speed)
+}
+
+/// A knife leaves no steeper above the line to where it is to go: it is no grenade.
+const FLAT: f32 = 0.3;
+
+/// How fast something has to leave, this fast, to come by at `to` from there. What is too far for
+/// that goes as far as it can, or as this much above the straight line lets it.
+fn lands(to: V, speed: f32, above: f32) -> V {
+    let (level, g) = (to[0].hypot(to[1]), -GRAVITY[2]);
+    let Some(ahead) = unit([to[0], to[1], 0.0]).filter(|_| level > 0.05) else { return scale(unit(to).unwrap_or([0.0; 3]), speed) };
+    let v2 = speed * speed;
+    let left = v2 * v2 - g * (g * level * level + 2.0 * to[2] * v2);
+    // The flatter one of the two ways there.
+    let up = if left > 0.0 { (v2 - left.sqrt()) / (g * level) } else { v2 / (g * level) };
+    scale(unit(add(ahead, [0.0, 0.0, up.min(to[2] / level + above)])).unwrap_or(ahead), speed)
 }
 
 /// How fast it leaves a hand that was this fast.
@@ -284,6 +306,22 @@ mod tests {
         let t = 6.0 / v[1];
         assert!((v[2] * t - 0.5 * 9.81 * t * t).abs() < 0.25);
         assert_eq!(aimed([0.0, 0.0, -1.0], 10.0), [0.0, 0.0, -10.0]);
+    }
+
+    #[test]
+    fn what_is_thrown_at_the_crosshair_gets_there() {
+        for to in [[0.0, 8.0, -1.2], [6.0, -9.0, 3.0], [-25.0, 10.0, 0.5], [0.0, 2.0, -1.4]] {
+            let v = lands(to, 22.0, f32::MAX);
+            assert!((length(v) - 22.0).abs() < 1e-3);
+            let t = to[0].hypot(to[1]) / v[0].hypot(v[1]);
+            let at = add(scale(v, t), scale(GRAVITY, 0.5 * t * t));
+            assert!(length(sub(at, to)) < 0.02, "{to:?} {at:?}");
+        }
+        // Straight down, and further than it flies.
+        assert_eq!(lands([0.0, 0.0, -1.0], 10.0, FLAT), [0.0, 0.0, -10.0]);
+        assert!(lands([0.0, 60.0, 0.0], 22.0, f32::MAX)[2] > lands([0.0, 60.0, 0.0], 22.0, FLAT)[2]);
+        // A blade gets to what is 20 m away.
+        assert_eq!(lands([0.0, 20.0, -1.0], 22.0, FLAT), lands([0.0, 20.0, -1.0], 22.0, f32::MAX));
     }
 
     #[test]

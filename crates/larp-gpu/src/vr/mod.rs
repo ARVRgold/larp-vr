@@ -61,7 +61,7 @@ pub use marks::{MARKS, show_arrow, show_marks};
 pub use wheel_pointer::{Station, set_stations_open, station_pointed, wheel_pointed};
 pub use crosshair::{camera_from, camera_level, crosshair_choice, set_aim_distance, set_aim_line, set_crosshair_choice, title_aim};
 mod weapon_calib;
-pub use weapon_calib::{note_weapon_in_hand, note_tool, note_gun, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
+pub use weapon_calib::{note_weapon_in_hand, forget_weapon_in_hand, note_tool, note_gun, current_weapon, weapon_calib, weapon_is_calibrated, set_weapon_calib, reset_weapon_calib, weapon_grip, learn_weapon_grip, weapon_calib_unsaved, save_weapon_calib, FIELDS as WEAPON_CALIB_FIELDS, LIMITS as WEAPON_CALIB_LIMITS};
 mod center;
 
 pub fn level_recenter() -> bool {
@@ -69,10 +69,10 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{snap_turn, set_snap_turn, snap_step, tunnel, set_tunnel, exact_depth, set_exact_depth, body_in_hand, set_body_in_hand, hand_lead, set_hand_lead, late_hands, set_late_hands, hand_chute, set_hand_chute, plane_lean, set_plane_lean, vehicle_lean, set_vehicle_lean, flight_hint, set_flight_hint, hand_flying, set_hand_flying, scope_upright, set_scope_upright, left_hand_aims, set_left_hand_aims, bike_lean, set_bike_lean, people_stagger, set_people_stagger, crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, load_manual_reload, reload_on, reload_style, set_reload_style, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, hand_blades, set_hand_blades, hand_throws, set_hand_throws, knife_grip, set_knife_grip, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_swim, set_hand_swim, hand_gestures, set_hand_gestures, hand_food, set_hand_food, hand_take, set_hand_take, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, mirror_frames, set_mirror_frames, exact_frames, set_exact_frames, set_mirrors, mirror_normals, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, phone_touch, set_phone_touch, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, reload_arrows, set_reload_arrows, bolt_by_hand, set_bolt_by_hand, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
+pub use comfort::{snap_turn, set_snap_turn, snap_step, tunnel, set_tunnel, exact_depth, set_exact_depth, body_in_hand, set_body_in_hand, hand_lead, set_hand_lead, late_hands, set_late_hands, hand_chute, set_hand_chute, plane_lean, set_plane_lean, vehicle_lean, set_vehicle_lean, flight_hint, set_flight_hint, hand_flying, set_hand_flying, scope_upright, set_scope_upright, left_hand_aims, set_left_hand_aims, bike_lean, set_bike_lean, people_stagger, set_people_stagger, crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, load_manual_reload, reload_on, reload_style, set_reload_style, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, draw_anywhere, set_draw_anywhere, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, hand_blades, set_hand_blades, hand_throws, set_hand_throws, hand_fishing, set_hand_fishing, knife_grip, set_knife_grip, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_swim, set_hand_swim, hand_gestures, set_hand_gestures, hand_food, set_hand_food, hand_take, set_hand_take, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, mirror_frames, set_mirror_frames, exact_frames, set_exact_frames, set_mirrors, mirror_normals, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, phone_touch, set_phone_touch, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, reload_arrows, set_reload_arrows, bolt_by_hand, set_bolt_by_hand, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
 mod pd;
 mod holster;
-pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holsters_worth};
+pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holster_kept, set_holsters_worth};
 mod menu_pointer;
 mod menu_sheet;
 mod menu_button;
@@ -1213,6 +1213,12 @@ pub fn set_hands_full(yes: bool) {
     HANDS_FULL.store(yes, Ordering::Relaxed);
 }
 
+static NO_CROSSHAIR: AtomicBool = AtomicBool::new(false);
+/// What is in the hand is aimed by swinging it, as a fishing rod is.
+pub fn set_no_crosshair(yes: bool) {
+    NO_CROSSHAIR.store(yes, Ordering::Relaxed);
+}
+
 /// True when the player is on foot in VR, unarmed (no held weapon/prop attached to hands),
 /// with motion controls + tracked hands active and no overlay open. In this state, squeezing
 /// LT/RT curls the left/right hand into a fist and arms fist-swing melee instead of firing/aiming.
@@ -1625,6 +1631,7 @@ pub fn save_settings() {
          pistol_larger = {}\n\
          weapon_seat = {}\n\
          holsters = {}\n\
+         draw_anywhere = {}\n\
          holster_places = {}\n\
          hand_grab = {}\n\
          hand_marks = {}\n\
@@ -1634,6 +1641,7 @@ pub fn save_settings() {
          hand_fists = {}\n\
          hand_blades = {}\n\
          hand_throws = {}\n\
+         hand_fishing = {}\n\
          knife_grip = {}\n\
          hand_climb = {}\n\
          hand_swim = {}\n\
@@ -1777,6 +1785,7 @@ pub fn save_settings() {
         pistol_larger(),
         weapon_seat(),
         holsters(),
+        draw_anywhere(),
         holster::kept_text(),
         hand_grab(),
         hand_marks(),
@@ -1786,6 +1795,7 @@ pub fn save_settings() {
         hand_fists(),
         hand_blades(),
         hand_throws(),
+        hand_fishing(),
         knife_grip(),
         hand_climb(),
         hand_swim(),
@@ -1997,6 +2007,7 @@ pub fn take_settings(text: &str) {
             "hand_fists" => if let Ok(n) = val.parse::<u32>() { set_hand_fists(n); loaded += 1; },
             "hand_blades" => if let Ok(n) = val.parse::<u32>() { set_hand_blades(n); loaded += 1; },
             "hand_throws" => if let Ok(n) = val.parse::<u32>() { set_hand_throws(n); loaded += 1; },
+            "hand_fishing" => if let Ok(n) = val.parse::<u32>() { set_hand_fishing(n); loaded += 1; },
             "knife_grip" => if let Ok(n) = val.parse::<u32>() { set_knife_grip(n); loaded += 1; },
             "hand_climb" => if let Ok(n) = val.parse::<u32>() { set_hand_climb(n); loaded += 1; },
             "hand_swim" => if let Ok(n) = val.parse::<u32>() { set_hand_swim(n); loaded += 1; },
@@ -2014,6 +2025,7 @@ pub fn take_settings(text: &str) {
             "gun_threat" => if let Ok(n) = val.parse::<u32>() { set_gun_threat(n); loaded += 1; },
             "people_stagger" => if let Ok(n) = val.parse::<u32>() { set_people_stagger(n); loaded += 1; },
             "holsters" => if let Ok(n) = val.parse::<u32>() { set_holsters(n); loaded += 1; },
+            "draw_anywhere" => if let Ok(n) = val.parse::<u32>() { set_draw_anywhere(n); loaded += 1; },
             "holster_places" => { holster::read_kept(val); loaded += 1; },
             "laser_menu" => if let Ok(n) = val.parse::<u32>() { set_laser_menu(n); loaded += 1; },
             "controls_learned" => if let Ok(n) = val.parse::<u32>() { set_controls_learned(n); loaded += 1; },
@@ -4632,7 +4644,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 l_amp = l_amp.max(sl);
                 r_amp = r_amp.max(sr);
             }
-            let hand = (holsters() != 0 && base_armed && cs.right_pos_valid && frame.position_valid)
+            // At the wheel of a car a pistol is drawn at the hip as well.
+            let wears = base_armed || (in_vehicle() && vehicle_hands() != 0 && cs.active && motion_controls() && !menu_open && camera_hook_recently_live() && !flying::in_craft());
+            let hand = (holsters() != 0 && wears && cs.right_pos_valid && frame.position_valid)
                 .then(|| [cs.right_pos.x - raw_head_pos[0], cs.right_pos.y - raw_head_pos[1], cs.right_pos.z - raw_head_pos[2]]);
             r_amp = r_amp.max(reach.step(hand, head_q, now_ms));
             let buzz = wheel.step([cs.left_grip, cs.right_grip].map(|grip| cs.active && grip && !menu_open), hands, seat_q, now_ms);
@@ -5979,7 +5993,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let vivr_hud = vivr::selected() && head_on && !overlay_open && !radial_wheel_open();
             let marker = if vivr_hud { F_HIDE_UI_CENTER } else { marker_flags(show, sampled, attached) };
             flags |= marker;
-            if aim_dot() == 0 || marks::arrow_shown() {
+            if aim_dot() == 0 || marks::arrow_shown() || NO_CROSSHAIR.load(Ordering::Relaxed) {
                 // The title's own flat crosshair stays hidden too.
                 flags &= !F_RETICLE;
             }

@@ -80,6 +80,8 @@ pub enum Band {
     /// Both controllers with the parts in `lit` ([`pad`]) marked, and the spans as lines between
     /// them, the first larger.
     Pads { lit: u32 },
+    /// A gun and what a hand does to it. Its spans are not drawn.
+    Gun { gun: Gun, touch: Touch },
 }
 
 /// The small pictures on the large buttons.
@@ -127,9 +129,43 @@ pub mod pad {
     pub const LEFT: u32 = LEFT_STICK | LEFT_CLICK | LEFT_TRIGGER | LEFT_GRIP | X | Y | MENU;
 }
 
-/// Plain rows' heights that a row of large buttons and one of controllers take.
+/// Plain rows' heights that a row of large buttons, one of controllers and one with a gun take.
 pub const TILES_ROWS: u32 = 3;
 pub const PADS_ROWS: u32 = 5;
+pub const GUN_ROWS: u32 = 5;
+
+/// What a [`Band::Gun`] shows from its right side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gun {
+    Pistol,
+    Revolver,
+    Shotgun,
+    Rifle,
+    Sniper,
+    Launcher,
+}
+
+/// What a hand does to it there, marked on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Touch {
+    /// The right hand closes round its grip.
+    Takes,
+    /// The trigger.
+    Shoots,
+    /// What is empty falls out.
+    Drops,
+    /// A magazine, shells or a round go in.
+    Loads,
+    /// The slide or the bolt is pulled back.
+    Racks,
+    /// The fore-end goes back and forth.
+    Pumps,
+    /// The left hand holds it there.
+    Holds,
+    /// A flick of the wrist shuts it.
+    Shuts,
+    Looks,
+}
 
 /// Text at a column of the panel's grid.
 #[derive(Debug, Clone, PartialEq)]
@@ -477,6 +513,7 @@ fn row_height(band: &Band, look: &Look) -> u32 {
         Band::Meter { thick, .. } => u32::from(*thick) + 3,
         Band::Tiles { .. } => TILES_ROWS * look.row,
         Band::Pads { .. } => PADS_ROWS * look.row,
+        Band::Gun { .. } => GUN_ROWS * look.row,
         Band::Tabs => look.row + 4,
         Band::Plain | Band::Selected | Band::Slider { .. } | Band::Section => look.row,
     }
@@ -717,7 +754,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                     fill(left, y0, left + each, y1, SELECTED_BAND);
                 }
             }
-            Band::Plain | Band::Head | Band::Tabs | Band::Section | Band::Pads { .. } | Band::Slider { selected: false, .. } => {}
+            Band::Plain | Band::Head | Band::Tabs | Band::Section | Band::Pads { .. } | Band::Gun { .. } | Band::Slider { selected: false, .. } => {}
         }
         if let Band::Slider { start, end, mark, .. } = row.band {
             let edge = |col| px(look.margin + u32::from(col) * CELL_W);

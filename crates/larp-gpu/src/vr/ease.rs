@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 /// How much of the way to black at each strength. The shader draws it (`tunnel`, vrstereo.hlsl).
-const HOW: [f32; 3] = [0.0, 0.75, 1.0];
+const HOW: [f32; 3] = [0.0, 0.6, 0.85];
 /// How long it takes to close and to open (s).
 const CLOSES: f32 = 0.18;
 const OPENS: f32 = 0.45;

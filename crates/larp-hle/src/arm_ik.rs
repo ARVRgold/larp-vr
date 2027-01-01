@@ -52,6 +52,8 @@ pub mod gesture;
 pub mod poke;
 #[path = "food.rs"]
 pub mod food;
+#[path = "fish.rs"]
+pub mod fish;
 #[path = "take.rs"]
 mod take;
 #[path = "fingers.rs"]
@@ -235,6 +237,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     let seen = targets.iter().any(Option::is_some);
     let held_there = targets;
     atwheel::hands(&mut targets, player, body_size(player), body);
+    fish::hands(&mut targets, body);
     let stance = basis(body).map(|axes| Stance { axes });
     let carried = (*HOLD.lock().unwrap_or_else(|e| e.into_inner())).filter(|c| c.still(player));
     let axes = basis(body);
@@ -3404,14 +3407,16 @@ type Sit = (Q, V);
 /// The pistol's, and of it the middle of its grip.
 const PISTOL_SEAT: Sit = ([-0.5706, 0.1223, 0.1012, 0.8058], [0.104, 0.031, -0.029]);
 const PISTOL_GRIP: V = [-0.021, 0.0, -0.008];
-/// The binoculars', the knife's and the pistol's, measured in the title's animation: right from
+/// The binoculars', the knife's, the pistol's and the fishing rod's, measured in the title's animation: right from
 /// the first frame.
 const KNIFE: u32 = 0x88c7_3a0d;
 const BINOCULARS: u32 = 0xfd95_dbd2;
-const KNOWN_SEATS: [(u32, Sit); 3] = [
+const KNOWN_SEATS: [(u32, Sit); 4] = [
     (BINOCULARS, ([-0.2594, 0.3651, -0.6663, 0.5962], [0.112, 0.001, -0.087])),
     (KNIFE, ([0.7694, -0.0420, -0.1886, 0.6089], [0.074, 0.025, -0.040])),
     (0xf37f_61d7, PISTOL_SEAT),
+    // The title takes it into the left hand to cast, perhaps before it was ever held still.
+    (0x325f_ea42, ([-0.6040, 0.2355, -0.0210, 0.7611], [0.086, 0.036, -0.027])),
 ];
 /// Other seats, seen while the thing was held still.
 struct Seen {
@@ -3759,7 +3764,25 @@ fn right_hand_free(held: Option<(u32, Instant)>, handle: u32, now: Instant) -> b
 /// through the left one.
 fn known_long_weapon(entity: usize) -> bool {
     let (model, size, stable) = weapon_model(entity);
-    stable && size >= LONG_WEAPON && (vr::weapon_grip(model).is_some() || vr::weapon_is_calibrated(model))
+    stable && size >= LONG_WEAPON && (vr::weapon_grip(model).is_some() || vr::weapon_is_calibrated(model) || KNOWN_SEATS.iter().any(|s| s.0 == model))
+}
+
+/// Where a second long weapon hangs on the back: beside the title's own place for one, seen from the
+/// body (to the right, ahead, up).
+const BESIDE_THE_OTHER: V = [-0.14, -0.20, 0.24];
+
+/// What is drawn at `rows`, on this body's back.
+fn on_the_back(body: Matrix, mut rows: Matrix) -> Option<Matrix> {
+    let axes = basis(body)?;
+    let to = add(world(body[3]), (0..3).fold([0.0; 3], |v, i| add(v, scale(axes[i], BESIDE_THE_OTHER[i]))));
+    static SAID: AtomicUsize = AtomicUsize::new(0);
+    let n = SAID.fetch_add(1, Relaxed);
+    if n < 3 || n.is_multiple_of(20_000) {
+        vr::log_msg(&format!("vr: a weapon put away into the left hand goes to the back ({n})"));
+    }
+    let sector = sub(world(rows[3]), xyz(rows[3]));
+    rows[3][..3].copy_from_slice(&sub(to, sector));
+    Some(rows)
 }
 
 /// When the phone was last drawn in the player's hand, in milliseconds.
@@ -3824,6 +3847,11 @@ fn note_in_hand(entity: usize, lookup: extern "system" fn(u32) -> usize) {
     }
 }
 
+/// Where the title puts what is to be held and is no weapon.
+fn holds_things(bone: usize) -> bool {
+    BONES.lock().unwrap_or_else(|e| e.into_inner()).0.get(bone).is_some_and(|n| n == "ph_l_hand" || n == "ph_r_hand")
+}
+
 /// Not in a holster or on the back.
 fn in_a_hand(path: &str) -> bool {
     path.contains("_hand") && !path.starts_with("hh_")
@@ -3841,9 +3869,12 @@ static PHONE_LEFT: AtomicU64 = AtomicU64::new(0);
 /// When a weapon the title has in the left hand was last drawn in the right one, in a vehicle.
 static WEAPON_RIGHT: AtomicU64 = AtomicU64::new(0);
 
+/// When food or a drink was last drawn in the hand the title does not have it in.
+static THING_OVER: AtomicU64 = AtomicU64::new(0);
+
 /// Whether both hands have changed over, fingers and all.
 fn hands_changed_over() -> bool {
-    [&PHONE_LEFT, &WEAPON_RIGHT].iter().map(|at| at.load(Relaxed)).any(|seen| seen != 0 && now_ms().saturating_sub(seen) < 300)
+    [&PHONE_LEFT, &WEAPON_RIGHT, &THING_OVER].iter().map(|at| at.load(Relaxed)).any(|seen| seen != 0 && now_ms().saturating_sub(seen) < 300)
 }
 
 /// A place in one hand, as the other has it: the hands' axes are ahead, up and right.
@@ -3852,8 +3883,8 @@ fn mirrored(v: V) -> V {
 }
 
 /// The phone, held in `from`, as the other hand `to` would hold it. A flat thing looks the same
-/// from both sides of its width, which is turned back: its screen is no mirror image.
-fn in_the_other_hand(mut phone: Matrix, (origin, axes): (V, [V; 3]), from: &Wrist, to: &Wrist) -> Matrix {
+/// from both sides of its width, the axis `wide`, which is turned back: its screen is no mirror image.
+fn in_the_other_hand(mut phone: Matrix, (origin, axes): (V, [V; 3]), from: &Wrist, to: &Wrist, wide: usize) -> Matrix {
     let to_body = |v: V| axes.map(|a| dot(a, v));
     let to_world = |v: V| -> V { std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * v[k]).sum()) };
     let over = |v: V| qrot(to.rotation, mirrored(qrot(conj(from.rotation), v)));
@@ -3861,7 +3892,7 @@ fn in_the_other_hand(mut phone: Matrix, (origin, axes): (V, [V; 3]), from: &Wris
     let at = add(origin, to_world(add(to.to, over(sub(to_body(sub(was, origin)), from.to)))));
     for (i, row) in phone.iter_mut().enumerate().take(3) {
         let axis = to_world(over(to_body(xyz(*row))));
-        row[..3].copy_from_slice(&if i == WIDTH { scale(axis, -1.0) } else { axis });
+        row[..3].copy_from_slice(&if i == wide { scale(axis, -1.0) } else { axis });
     }
     let moved = add(xyz(phone[3]), sub(at, was));
     phone[3][..3].copy_from_slice(&moved);
@@ -3883,7 +3914,7 @@ fn the_phone_in_the_other_hand_is_no_mirror_image() {
     let at = place(&right, [0.12, 0.03, -0.04]);
     let row = |v: V| { let d = sub(place(&right, v), place(&right, [0.0; 3])); [d[0], d[1], d[2], 0.0] };
     let phone: Matrix = [row([0.0, 0.0, 1.0]), row([1.0, 0.0, 0.0]), row([0.0, 1.0, 0.0]), [at[0], at[1], at[2], 0.0]];
-    let new = in_the_other_hand(phone, (origin, axes), &right, &left);
+    let new = in_the_other_hand(phone, (origin, axes), &right, &left, WIDTH);
     assert!(length(sub(world(new[3]), place(&left, [0.12, 0.03, 0.04]))) < 1e-4);
     let seen = |v: V| sub(place(&left, v), place(&left, [0.0; 3]));
     for (row, v) in [(0, [0.0, 0.0, 1.0]), (1, [1.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0])] {
@@ -4190,7 +4221,21 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
         }
         let (mut side, mut w, mut moved) = (side, w, false);
         let in_vehicle = vr::in_vehicle() && gunplay::is_weapon(player, entity, handle);
-        if side == 0 && ours && (in_vehicle || known_long_weapon(entity)) {
+        // The second of two long weapons, put away: the title leaves it in the left hand. And the
+        // only one, for as long as food is in the right one.
+        if side == 0 && ours && !vr::in_vehicle() && known_long_weapon(entity)
+            && (food::in_the_titles_right() && !arsenal::rod() || arsenal::holds().zip(gunplay::hash_in_slots(player, entity, handle)).is_some_and(|(held, hash)| hash != held))
+        {
+            if let Some(new) = on_the_back(frame.body, rows) {
+                // SAFETY: the title's own output matrix, checked for null above.
+                unsafe {
+                    out.write_unaligned(new);
+                }
+            }
+            return;
+        }
+        // A fishing rod is cast with the right hand, and held in the left one while that turns the crank.
+        if side == 0 && ours && (in_vehicle || known_long_weapon(entity)) && !(arsenal::rod() && fish::reels()) {
             let held = *RIGHT_HELD.lock().unwrap_or_else(|e| e.into_inner());
             let right = wrists[1].as_ref().filter(|r| {
                 r.player == player && frame.targets[1].is_some() && r.when.elapsed() < Duration::from_millis(300)
@@ -4387,7 +4432,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                     let other = wrists[0].as_ref().filter(|l| side == 1 && vr::phone_in_left_hand() && live(l) && frame.targets[0].is_some());
                     let (mut wrist, mut socket) = (wrist, palm_socket());
                     if let Some(left) = other.map(|l| &l.motion) {
-                        new = in_the_other_hand(new, (world(body[3]), axes), wrist, left);
+                        new = in_the_other_hand(new, (world(body[3]), axes), wrist, left, WIDTH);
                         (wrist, socket) = (left, mirrored(socket));
                         in_hand = 0;
                         PHONE_LEFT.store(now_ms(), Relaxed);
@@ -4408,6 +4453,16 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                         }
                     }
                 }
+            }
+            // Food is in the hand that took it.
+            let thing = own < 0 && !phone && holds_things(bone) && attached_to(record, player);
+            if thing && let Some((k, wide)) = food::carried(side, entity, handle).filter(|c| c.0 != side)
+                && let Some(to) = wrists[k].as_ref().filter(|w| live(w) && frame.targets[k].is_some())
+                && let Some(axes) = basis(body)
+            {
+                new = in_the_other_hand(new, (world(body[3]), axes), wrist, &to.motion, wide);
+                in_hand = k;
+                THING_OVER.store(now_ms(), Relaxed);
             }
             if larger != 1.0 {
                 for row in &mut new[..3] {
@@ -4432,8 +4487,11 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
             if own < 0 && attached_to(record, player) {
                 late::prop(in_hand, entity, &shown, &wrists, body);
                 if !phone {
-                    food::drawn(in_hand, entity, handle, &shown);
+                    food::drawn(in_hand, entity, handle, &shown, thing);
                 }
+            }
+            if own >= 0 && !part {
+                fish::drawn(side, entity, handle, &shown, (w.motion.to, w.motion.rotation), body);
             }
             if side == 1 && own >= 0 && !part {
                 hurl::drawn(entity, &shown);

@@ -24,6 +24,12 @@ pub(super) fn far() -> Option<f32> {
     SEEN.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, when)| when.elapsed() < FRESH).map(|(far, _)| far)
 }
 
+/// What is aimed at, or `most` ahead if that is nearer (m).
+pub(super) fn point(most: f32) -> Option<V> {
+    let (from, way, _) = (*RAY.lock().unwrap_or_else(|e| e.into_inner())).filter(|(_, _, when)| when.elapsed() < FRESH)?;
+    Some(add(from, scale(unit(way)?, far().unwrap_or(most).min(most))))
+}
+
 /// Once per camera: from the barrel, or from the title's own camera where the shots go by that.
 pub(super) fn set(ray: Option<(V, V)>) {
     *RAY.lock().unwrap_or_else(|e| e.into_inner()) = ray.map(|(from, way)| (from, way, Instant::now()));

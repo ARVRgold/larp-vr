@@ -1,6 +1,6 @@
 //! What the menu is dressed in: an evening sky with palms, the mod's own sign, the small pictures
 //! on its buttons and the controllers. All of it is drawn here; nothing is taken from the title.
-use super::super::{Icon, Picture, painted::canvas::Face, pad};
+use super::super::{Gun, Icon, Picture, Touch, painted::canvas::Face, pad};
 use super::paint::{Color, Font, P, Surface, along, arc, circle, ellipse, line, long, mix, rounded, slanted};
 
 pub(super) const INK: Color = [36, 16, 50];
@@ -377,7 +377,7 @@ pub(super) fn body(s: &mut Surface, (x, y): P, lit: u32) -> Option<()> {
     centred(s, "R", at(58.0, 66.0), 20.0, small, WHITE)?;
     for (place, u, v) in [
         (pad::LEFT_SHOULDER, -19.0, 40.0), (pad::RIGHT_SHOULDER, 19.0, 40.0), (pad::CHEST, 0.0, 60.0), (pad::FACE, 0.0, 16.0),
-        (pad::LEFT_HIP, -25.0, 95.0), (pad::RIGHT_HIP, 25.0, 95.0), (pad::BELT, 0.0, 91.0),
+        (pad::LEFT_HIP, -25.0, 95.0), (pad::RIGHT_HIP, 25.0, 95.0), (pad::BELT, -12.0, 103.0),
     ] {
         if lit & place != 0 {
             let spot = circle(at(u, v), 8.0);
@@ -389,4 +389,240 @@ pub(super) fn body(s: &mut Surface, (x, y): P, lit: u32) -> Option<()> {
         }
     }
     Some(())
+}
+
+const METAL: Color = [226, 214, 240];
+const SHADOW: Color = [158, 138, 182];
+const WOOD: Color = [196, 152, 148];
+const DARKER: Color = [96, 74, 120];
+
+/// A part of a gun: where its corners are and its colour.
+type Part = (Vec<P>, Color);
+/// Where hands are on a gun: its trigger, its magazine or where rounds go in, its slide or bolt, its
+/// fore-end, its scope. And which way a round goes in.
+struct Places {
+    trigger: P,
+    grip: P,
+    well: P,
+    slide: P,
+    fore: P,
+    scope: P,
+    into: P,
+}
+
+/// The trigger in its guard, from `x`, hanging from `y`.
+fn guarded(x: f32, y: f32) -> [Part; 2] {
+    [
+        (line(&[(x, y), (x + 1.0, y + 14.0), (x + 7.0, y + 19.0), (x + 17.0, y + 19.0), (x + 23.0, y + 13.0), (x + 24.0, y)], 3.4, 3.4), SHADOW),
+        (line(&[(x + 13.0, y), (x + 11.0, y + 6.0), (x + 12.0, y + 12.0)], 4.0, 3.0), SHADOW),
+    ]
+}
+
+/// The parts of one from the back to the front, its size, and where hands are on it. Seen from its
+/// right side, the muzzle to the right.
+fn parts(gun: Gun) -> (Vec<Part>, P, Places) {
+    let poly = |points: &[P], color: Color| (points.to_vec(), color);
+    let cut = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32, color: Color| (rounded(x0, y0, x1, y1, r), color);
+    match gun {
+        Gun::Pistol => {
+            let mut all: Vec<Part> = guarded(50.0, 32.0).into();
+            all.extend([
+                poly(&[(8.0, 30.0), (46.0, 30.0), (43.0, 50.0), (34.0, 86.0), (0.0, 86.0), (-2.0, 80.0), (10.0, 46.0)], SHADOW),
+                poly(&[(2.0, 20.0), (136.0, 20.0), (136.0, 32.0), (72.0, 35.0), (6.0, 35.0)], SHADOW),
+                cut(0.0, 2.0, 142.0, 24.0, 3.0, METAL),
+                poly(&[(130.0, -2.0), (136.0, -2.0), (137.0, 2.0), (128.0, 2.0)], METAL),
+                cut(62.0, 6.0, 88.0, 13.0, 2.0, DARKER),
+            ]);
+            all.extend((0..5).map(|i| cut(8.0 + 5.0 * i as f32, 6.0, 10.4 + 5.0 * i as f32, 21.0, 0.5, DARKER)));
+            (all, (142.0, 88.0), Places { trigger: (62.0, 42.0), grip: (22.0, 58.0), well: (17.0, 88.0), slide: (18.0, 0.0), fore: (100.0, 30.0), scope: (70.0, 0.0), into: (0.28, -1.0) })
+        }
+        Gun::Revolver => {
+            let mut all: Vec<Part> = guarded(48.0, 40.0).into();
+            all.extend([
+                poly(&[(8.0, 22.0), (30.0, 28.0), (36.0, 44.0), (26.0, 60.0), (20.0, 88.0), (-8.0, 86.0), (-4.0, 60.0), (6.0, 40.0)], WOOD),
+                poly(&[(4.0, 6.0), (86.0, 4.0), (90.0, 30.0), (80.0, 42.0), (34.0, 42.0), (8.0, 28.0)], METAL),
+                poly(&[(6.0, 12.0), (-4.0, 0.0), (2.0, -3.0), (14.0, 8.0)], SHADOW),
+                cut(84.0, 4.0, 166.0, 15.0, 2.0, METAL),
+                cut(86.0, 17.0, 152.0, 25.0, 3.0, SHADOW),
+                poly(&[(154.0, -2.0), (162.0, 4.0), (148.0, 4.0)], SHADOW),
+                cut(40.0, 7.0, 80.0, 35.0, 5.0, DARKER),
+            ]);
+            all.extend([13.0, 21.0, 29.0].map(|y| cut(45.0, y - 1.6, 68.0, y + 1.6, 1.6, SHADOW)));
+            (all, (166.0, 88.0), Places { trigger: (60.0, 50.0), grip: (12.0, 58.0), well: (60.0, 21.0), slide: (0.0, 0.0), fore: (120.0, 20.0), scope: (70.0, 0.0), into: (1.0, 0.0) })
+        }
+        Gun::Shotgun => {
+            let mut all: Vec<Part> = guarded(92.0, 32.0).into();
+            all.extend([
+                poly(&[(0.0, 24.0), (66.0, 12.0), (98.0, 14.0), (98.0, 32.0), (78.0, 38.0), (8.0, 60.0), (0.0, 58.0)], WOOD),
+                poly(&[(-4.0, 23.0), (1.0, 23.0), (1.0, 60.0), (-4.0, 60.0)], DARKER),
+                cut(154.0, 10.0, 318.0, 17.0, 1.0, METAL),
+                cut(154.0, 20.0, 296.0, 28.0, 3.0, SHADOW),
+                cut(92.0, 9.0, 160.0, 34.0, 3.0, METAL),
+                cut(112.0, 13.0, 138.0, 20.0, 2.0, DARKER),
+                cut(178.0, 16.0, 242.0, 33.0, 4.0, WOOD),
+                poly(&[(308.0, 7.0), (313.0, 7.0), (313.0, 10.0), (308.0, 10.0)], METAL),
+            ]);
+            all.extend((0..7).map(|i| cut(184.0 + 8.0 * i as f32, 18.0, 186.6 + 8.0 * i as f32, 31.0, 0.5, DARKER)));
+            (all, (318.0, 60.0), Places { trigger: (104.0, 42.0), grip: (76.0, 28.0), well: (134.0, 35.0), slide: (125.0, 16.0), fore: (210.0, 25.0), scope: (120.0, 8.0), into: (0.35, -1.0) })
+        }
+        Gun::Rifle => {
+            let mut all: Vec<Part> = guarded(112.0, 38.0).into();
+            all.extend([
+                poly(&[(0.0, 14.0), (60.0, 14.0), (80.0, 18.0), (80.0, 30.0), (54.0, 32.0), (18.0, 50.0), (0.0, 50.0)], DARKER),
+                poly(&[(92.0, 36.0), (110.0, 36.0), (102.0, 66.0), (84.0, 64.0)], DARKER),
+                poly(&[(144.0, 34.0), (168.0, 34.0), (172.0, 54.0), (182.0, 72.0), (158.0, 78.0), (148.0, 58.0)], SHADOW),
+                poly(&[(76.0, 10.0), (176.0, 10.0), (176.0, 38.0), (84.0, 38.0), (76.0, 30.0)], METAL),
+                cut(174.0, 12.0, 256.0, 32.0, 3.0, DARKER),
+                cut(254.0, 19.0, 312.0, 25.0, 1.0, METAL),
+                cut(296.0, 16.0, 314.0, 28.0, 2.0, SHADOW),
+                poly(&[(262.0, 2.0), (267.0, 2.0), (272.0, 19.0), (257.0, 19.0)], SHADOW),
+                cut(96.0, 4.0, 158.0, 10.0, 1.0, SHADOW),
+                cut(128.0, 16.0, 156.0, 23.0, 2.0, DARKER),
+            ]);
+            all.extend((0..5).map(|i| cut(184.0 + 14.0 * i as f32, 18.0, 192.0 + 14.0 * i as f32, 21.0, 1.0, SHADOW)));
+            (all, (314.0, 78.0), Places { trigger: (124.0, 48.0), grip: (97.0, 50.0), well: (166.0, 78.0), slide: (110.0, 8.0), fore: (214.0, 24.0), scope: (126.0, 2.0), into: (-0.3, -1.0) })
+        }
+        Gun::Sniper => {
+            let mut all: Vec<Part> = guarded(104.0, 44.0).into();
+            all.extend([
+                poly(&[(0.0, 28.0), (74.0, 26.0), (84.0, 32.0), (212.0, 32.0), (214.0, 40.0), (150.0, 46.0), (104.0, 46.0), (94.0, 70.0), (76.0, 68.0), (78.0, 46.0), (12.0, 62.0), (0.0, 62.0)], WOOD),
+                cut(132.0, 42.0, 158.0, 56.0, 2.0, SHADOW),
+                cut(92.0, 24.0, 176.0, 34.0, 2.0, METAL),
+                cut(174.0, 25.0, 320.0, 31.0, 1.0, METAL),
+                cut(112.0, 14.0, 118.0, 25.0, 0.5, SHADOW),
+                cut(152.0, 14.0, 158.0, 25.0, 0.5, SHADOW),
+                cut(88.0, 6.0, 184.0, 14.0, 2.0, DARKER),
+                poly(&[(84.0, 3.0), (98.0, 3.0), (104.0, 6.0), (104.0, 14.0), (98.0, 17.0), (84.0, 17.0)], DARKER),
+                poly(&[(168.0, 6.0), (176.0, 1.0), (194.0, 1.0), (194.0, 19.0), (176.0, 19.0), (168.0, 14.0)], DARKER),
+                cut(128.0, 1.0, 138.0, 6.0, 1.0, SHADOW),
+                (line(&[(102.0, 30.0), (100.0, 42.0)], 4.5, 4.5), SHADOW),
+                (circle((100.0, 44.0), 5.0), SHADOW),
+            ]);
+            (all, (320.0, 70.0), Places { trigger: (116.0, 54.0), grip: (88.0, 54.0), well: (145.0, 58.0), slide: (100.0, 44.0), fore: (200.0, 37.0), scope: (91.0, 10.0), into: (0.0, -1.0) })
+        }
+        Gun::Launcher => {
+            let mut all: Vec<Part> = guarded(104.0, 36.0).into();
+            all.extend([
+                poly(&[(0.0, 18.0), (76.0, 12.0), (112.0, 14.0), (108.0, 34.0), (84.0, 40.0), (12.0, 60.0), (0.0, 60.0)], WOOD),
+                poly(&[(-4.0, 17.0), (1.0, 17.0), (1.0, 61.0), (-4.0, 61.0)], DARKER),
+                poly(&[(100.0, 8.0), (134.0, 8.0), (134.0, 36.0), (104.0, 36.0)], METAL),
+                cut(132.0, 4.0, 262.0, 30.0, 4.0, METAL),
+                cut(252.0, 2.0, 264.0, 32.0, 3.0, SHADOW),
+                cut(140.0, 28.0, 204.0, 42.0, 5.0, WOOD),
+                poly(&[(176.0, -8.0), (182.0, -8.0), (186.0, 4.0), (172.0, 4.0)], SHADOW),
+            ]);
+            (all, (264.0, 62.0), Places { trigger: (116.0, 46.0), grip: (84.0, 28.0), well: (128.0, 17.0), slide: (112.0, 10.0), fore: (172.0, 35.0), scope: (179.0, -6.0), into: (1.0, 0.0) })
+        }
+    }
+}
+
+/// An arrow that points at `to`.
+fn points(s: &mut Surface, from: P, to: P) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let n = dx.hypot(dy).max(1e-3);
+    let (dx, dy) = (dx / n, dy / n);
+    let neck = (to.0 - dx * 11.0, to.1 - dy * 11.0);
+    for (more, color) in [(2.2, INK), (0.0, PINK)] {
+        s.fill(&line(&[(from.0 - dx * more, from.1 - dy * more), (neck.0 + dx, neck.1 + dy)], 6.0 + 2.0 * more, 6.0 + 2.0 * more), color);
+        let wide = 9.0 + 1.7 * more;
+        s.fill(&[(to.0 + dx * 2.0 * more, to.1 + dy * 2.0 * more), (neck.0 - dx * more - dy * wide, neck.1 - dy * more + dx * wide), (neck.0 - dx * more + dy * wide, neck.1 - dy * more - dx * wide)], color);
+    }
+}
+
+/// A gun from its right side in the middle of `(x, y)`, `tall` high, and what a hand does to it.
+pub(super) fn gun(s: &mut Surface, (x, y, tall): (f32, f32, f32), gun: Gun, touch: Touch) {
+    let (parts, (w, h), places) = parts(gun);
+    // Room for what goes in from below, and for the arrows above.
+    let k = ((tall - 34.0) / h).min(1.0);
+    let corner = (x - w * k / 2.0, y + 15.0 + (tall - 34.0 - h * k) / 2.0);
+    let at = |p: P| (corner.0 + p.0 * k, corner.1 + p.1 * k);
+    let shape = |points: &[P]| points.iter().map(|p| at(*p)).collect::<Vec<P>>();
+    let all: Vec<Part> = parts.iter().map(|(points, color)| (shape(points), *color)).collect();
+    for (points, _) in &all {
+        s.edge(points, 4.0, INK, 1.0);
+    }
+    for (points, color) in &all {
+        s.fill(points, *color);
+    }
+    let spot = |s: &mut Surface, p: P, r: f32| {
+        let around = circle(p, r);
+        for (more, solid) in [(11.0, 0.16), (7.0, 0.28), (3.5, 0.45)] {
+            s.edge(&around, more, PINK, solid);
+        }
+        s.fill(&around, PINK);
+        s.fill(&circle(p, r * 0.38), WHITE);
+    };
+    // Past its outline, along that way.
+    let off = |p: P, way: P, by: f32| (p.0 + way.0 * by, p.1 + way.1 * by);
+    let well = at(places.well);
+    // Half out of its well.
+    let mag = |s: &mut Surface, well: P, down: P| {
+        let wide = 23.0 * k.max(0.8);
+        let shape = line(&[off(well, down, -3.0), off(well, down, 15.0)], wide, wide);
+        s.edge(&shape, 3.0, INK, 1.0);
+        s.fill(&shape, PINK);
+    };
+    match touch {
+        Touch::Takes => {
+            let p = at(places.grip);
+            spot(s, p, 8.0);
+            points(s, off(p, (-0.9, -0.5), 56.0), off(p, (-0.9, -0.5), 15.0));
+        }
+        Touch::Shoots => {
+            spot(s, at(places.trigger), 6.5);
+            points(s, off(at(places.trigger), (1.0, 0.25), 46.0), off(at(places.trigger), (1.0, 0.25), 13.0));
+        }
+        Touch::Drops if matches!(gun, Gun::Pistol | Gun::Rifle | Gun::Sniper) => {
+            let down = (-places.into.0, 1.0);
+            mag(s, well, down);
+            points(s, (well.0 + 40.0, well.1 - 14.0), (well.0 + 40.0, well.1 + 18.0));
+        }
+        Touch::Loads if matches!(gun, Gun::Pistol | Gun::Rifle | Gun::Sniper) => {
+            let down = (-places.into.0, 1.0);
+            mag(s, well, down);
+            points(s, (well.0 + 40.0, well.1 + 18.0), (well.0 + 40.0, well.1 - 14.0));
+        }
+        Touch::Drops | Touch::Loads | Touch::Shuts => {
+            let opens = touch == Touch::Drops;
+            if gun == Gun::Shotgun {
+                let from = off(well, (0.0, 1.0), 20.0);
+                let shell = line(&[off(from, (-1.0, 0.0), 13.0), off(from, (1.0, 0.0), 13.0)], 11.0, 11.0);
+                s.edge(&shell, 3.0, INK, 1.0);
+                s.fill(&shell, PINK);
+                points(s, (from.0 + 32.0, from.1 + 10.0), (from.0 + 32.0, from.1 - 18.0));
+            } else if touch == Touch::Shuts {
+                spot(s, well, 7.0);
+                points(s, (well.0 + 8.0, y + tall - 6.0), (well.0 + 8.0, well.1 + 16.0));
+            } else {
+                spot(s, well, 7.0);
+                let way: P = if opens { (0.0, 1.0) } else { (1.0, 0.0) };
+                if opens {
+                    points(s, off(well, way, 12.0), off(well, way, 46.0));
+                } else {
+                    points(s, (well.0 - 50.0, y + 8.0), off(well, (-0.6, -0.8), 11.0));
+                }
+            }
+        }
+        Touch::Racks => {
+            let p = at(places.slide);
+            spot(s, p, 6.5);
+            points(s, (p.0 - 12.0, p.1), (p.0 - 48.0, p.1));
+        }
+        Touch::Pumps => {
+            let p = at(places.fore);
+            spot(s, p, 7.0);
+            points(s, (p.0 - 6.0, p.1 + 22.0), (p.0 - 44.0, p.1 + 22.0));
+            points(s, (p.0 + 6.0, p.1 + 22.0), (p.0 + 44.0, p.1 + 22.0));
+        }
+        Touch::Holds => {
+            let p = at(places.fore);
+            spot(s, p, 7.0);
+            points(s, off(p, (0.0, 1.0), 46.0), off(p, (0.0, 1.0), 13.0));
+        }
+        Touch::Looks => {
+            let p = at(places.scope);
+            spot(s, p, 6.0);
+            points(s, off(p, (-1.0, 0.0), 52.0), off(p, (-1.0, 0.0), 12.0));
+        }
+    }
 }

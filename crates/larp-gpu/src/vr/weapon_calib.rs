@@ -285,10 +285,15 @@ pub fn note_weapon_in_hand(id: u32, size: f32, stable: bool, weapon: bool) -> u3
     id
 }
 
+/// The title took it away.
+pub fn forget_weapon_in_hand() {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).seen_ms = 0;
+}
+
 /// The weapon model in the right hand, or 0 when none was seen in the last second.
 pub fn current_weapon() -> u32 {
     let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-    if now_ms().saturating_sub(held.seen_ms) > 1000 { 0 } else { held.id }
+    if held.seen_ms == 0 || now_ms().saturating_sub(held.seen_ms) > 1000 { 0 } else { held.id }
 }
 
 /// The calibration of one weapon model (the default when it has none of its own).

@@ -132,6 +132,7 @@ impl Take {
             vr::press(Presses::Blocks, CHOOSES_MS);
         }
         if let Some(k) = given.felt {
+            food::takes(k);
             vr::log_msg(&format!("vr: take: hand {k} takes what the prompt says, near={near:.2?} list={}", given.a));
             vr::pulse(k, 0.7, 60);
         }

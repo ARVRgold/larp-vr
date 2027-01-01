@@ -52,15 +52,20 @@ fn line(base: usize, player: usize, line: &str) -> Option<String> {
         }
         return Some("asked".to_owned());
     }
-    // The practice's places: 1 to 4, 0 back, 5 saves first.
+    // The practice's places: 1 to 8, 0 back, 9 saves first.
     if kind == "scene" {
         let n = number(words.next()?)?;
         match outing::Scene::from(u32::try_from(n).ok()?) {
             Some(scene) => outing::go(scene),
-            None if n == 5 => outing::begin(),
+            None if n == 9 => outing::begin(),
             None => outing::end(),
         }
         return Some(format!("{:?}", outing::status()));
+    }
+    // A lesson of the practice, and its step.
+    if kind == "lesson" {
+        let (course, step) = (usize::try_from(number(words.next()?)?).ok()?, usize::try_from(number(words.next()?)?).ok()?);
+        return crate::settings::practise_at(course, step);
     }
     if kind == "give" {
         let (hash, ammo) = (u32::try_from(number(words.next()?)?).ok()?, i32::try_from(number(words.next()?)?).ok()?);

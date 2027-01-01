@@ -1,7 +1,7 @@
 //! F10 only. The panel grid remains the authority for slider input and text bounds. It looks like
 //! the title's own pages: an evening's purple and pink, slanted capitals, a white bar on what is
 //! chosen.
-use super::{pad, Band, CELL_W, Look, Panel, Picture, Row, Span, Tone, painted::canvas::Face, row_height, size, top};
+use super::{pad, Band, CELL_W, GUN_ROWS, Look, Panel, Picture, Row, Span, Tone, painted::canvas::Face, row_height, size, top};
 
 mod art;
 mod paint;
@@ -261,6 +261,11 @@ pub(super) fn draw(panel: &Panel, look: &Look) -> Option<Picture> {
             }
             Band::Pads { lit } => {
                 pads(&mut s, row, (y, w), *lit)?;
+                y += rh;
+                continue;
+            }
+            Band::Gun { gun, touch } => {
+                art::gun(&mut s, (wide / 2.0, y0, (GUN_ROWS * look.row) as f32), *gun, *touch);
                 y += rh;
                 continue;
             }

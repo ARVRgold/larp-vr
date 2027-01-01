@@ -33,6 +33,10 @@ pub fn holster_kept() -> Vec<(u32, usize)> {
     KEPT.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+pub fn set_holster_kept(kept: Vec<(u32, usize)>) {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = kept;
+}
+
 /// From now on that weapon belongs there, and no other.
 pub fn keep_in_holster(weapon: u32, place: usize) {
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());

@@ -1,7 +1,7 @@
 //! To try things out (F10, "Test tools"): a weapon or a vehicle at once, ammunition that does not run
 //! out, a player nobody hurts and police that does not come. The switches last until the game ends.
-//! What was given is the title's from then on: it saves the weapons, and it notes in the profile that
-//! a vehicle came by a cheat.
+//! What was given is the title's from then on: it saves the weapons, and it notes in the
+//! save that a vehicle came by a cheat.
 //!
 //! The title's functions are from viper-community/viper (GPL-3.0-or-later), as are the hashes of the
 //! vehicles. The places are from GTADB.ORG's landmarks (CC BY 4.0, https://map.gtadb.org), their
@@ -37,11 +37,15 @@ pub enum Tool {
     Unhurt,
     Police,
     Fireworks,
+    Thrown,
+    Blade,
+    Rod,
+    Glasses,
 }
 use Tool::*;
 
 impl Tool {
-    pub const ALL: [Self; 18] = [Pistol, Revolver, Smg, Rifle, Shotgun, Sniper, MachineGun, Launcher, Car, Motorcycle, Boat, Plane, Helicopter, Travel, Ammo, Unhurt, Police, Fireworks];
+    pub const ALL: [Self; 22] = [Pistol, Revolver, Smg, Rifle, Shotgun, Sniper, MachineGun, Launcher, Car, Motorcycle, Boat, Plane, Helicopter, Travel, Ammo, Unhurt, Police, Fireworks, Thrown, Blade, Rod, Glasses];
 
     fn bit(self) -> u32 {
         1 << self as u32
@@ -65,6 +69,10 @@ impl Tool {
             Sniper => ("Sniper Rifles", KEEPS, "Choose One"),
             MachineGun => ("Machine Guns", KEEPS, "Choose One"),
             Launcher => ("Launchers", KEEPS, "Choose One"),
+            Thrown => ("Grenades and Fire Bottles", "Go through the list, then confirm the one you want. Hold the right trigger, swing and let go of it: it flies the way your hand did. Without a swing it goes to the crosshair. They stay in your save game.", "Choose One"),
+            Blade => ("Knife", "It goes to your left hip and stays in your save game.", "Choose One"),
+            Rod => ("Fishing Rod", "Stand right at the water with nothing in the way. It stays in your save game.", "Choose One"),
+            Glasses => ("Binoculars and Flashlight", "Go through the list, then confirm the one you want. Hold the binoculars up to your eyes to look through them. They go to the weapon wheel and stay in your save game.", "Choose One"),
             Car => ("Cars", "Go through the list, then confirm the one you want. It appears about ten metres ahead of you, so face open ground. In the tank hold the right grip and pull the right trigger to shoot. The game notes that a cheat was used.", "Choose One"),
             Motorcycle => ("Motorcycles", COMES, "Choose One"),
             Boat => ("Boats", "Go through the list, then confirm the one you want. It appears about ten metres ahead of you, so face the water. The game notes that a cheat was used.", "Choose One"),
@@ -102,7 +110,13 @@ impl Tool {
             }
             all
         });
-        all.get(self as usize).map_or(&[], Vec::as_slice)
+        match self {
+            Thrown => &[(0xC24E_18BF, "Frag Grenade"), (0x82AC_E2D4, "Stick Grenade"), (0x517A_B3F0, "Fire Bottle")],
+            Blade => &[(0x6B99_2EEE, "Knife")],
+            Rod => &[(arsenal::FISHING_ROD, "Fishing Rod")],
+            Glasses => &[(scope::BINOCULARS, "Binoculars"), (0xEBA4_BBDE, "Flashlight")],
+            _ => all.get(self as usize).map_or(&[], Vec::as_slice),
+        }
     }
 
     /// How much ammunition comes with one.
@@ -111,6 +125,8 @@ impl Tool {
             Pistol | Smg | Rifle => 240,
             MachineGun => 400,
             Launcher => 12,
+            Thrown => 10,
+            Blade | Rod | Glasses => 1,
             _ => 60,
         }
     }
@@ -226,12 +242,14 @@ fn let_it_down(base: usize, player: usize) {
 }
 
 /// Not a place but a height (m): the aircraft the player sits in goes there.
-const UP: V = [0.0, 0.0, 1000.0];
+pub(super) const UP: V = [0.0, 0.0, 1000.0];
+pub(super) const RUNWAY: V = [-2811.4, -258.9, 4.9];
+pub(super) const AIRFIELD: V = [-2776.1, -4420.5, 2.1];
 /// How fast a plane flies there (m/s).
 const CRUISES: f32 = 65.0;
 const SPOTS: [Spot; 14] = [
-    ([-2811.4, -258.9, 4.9], "Vice City Airport, Runway"),
-    ([-2776.1, -4420.5, 2.1], "Southpoint Airfield"),
+    (RUNWAY, "Vice City Airport, Runway"),
+    (AIRFIELD, "Southpoint Airfield"),
     ([-7338.6, 3253.2, 5.7], "Wild Hog Airfield"),
     ([-6947.0, -6396.0, 3.2], "Mile Zero Air Station, Military"),
     ([1958.1, 314.5, 3.9], "Ocean Beach"),
@@ -323,6 +341,31 @@ fn say(tool: Tool, what: &'static str) {
 
 fn known(base: usize, f: ([u8; 8], usize)) -> bool {
     read::<[u8; 8]>(base + f.1) == Some(f.0)
+}
+
+/// Dollars, and the title's reason for what is found.
+const CASH: u32 = 0x7C40_7083;
+const FOUND: u32 = 0xBC94_03C8;
+const ADD_ITEMS: ([u8; 8], usize) = ([0x4d, 0x85, 0xc9, 0x0f, 0x8f, 0xa7, 0x7e, 0xcc], 0x011F_C930);
+const COUNTS: usize = 0x00D1_5860;
+const NOTHING: usize = 0x0AB3_CD80;
+
+/// Fills the player's purse up to so many dollars (viper-community/viper, `give_items`).
+pub(super) fn cash(base: usize, id: u32, dollars: i32) {
+    if !known(base, ADD_ITEMS) || !known(base, ADD_WEAPON) {
+        return;
+    }
+    let Some(inventory) = arsenal::inventory(base, id) else { return };
+    // SAFETY: on the title's own thread with a live inventory; the version was checked by the other two.
+    let count: extern "system" fn(usize, u32) -> i32 = unsafe { std::mem::transmute(base + COUNTS) };
+    let had = count(inventory + QUERY, CASH);
+    let Some(query) = read::<usize>(inventory + QUERY + 8).filter(|&p| p >= 65536 && (0..dollars).contains(&had)) else { return };
+    let mut number = read::<u32>(base + NOTHING).unwrap_or(0);
+    let flag = 0u8;
+    // SAFETY: as above, and the function was checked.
+    let add: extern "system" fn(usize, *mut u32, u32, i64, u32, *const u8) = unsafe { std::mem::transmute(base + ADD_ITEMS.1) };
+    add(query, &mut number, CASH, i64::from(dollars - had), FOUND, &flag);
+    vr::log_msg(&format!("vr: test tools: ${had} in the purse, now ${}", count(inventory + QUERY, CASH)));
 }
 
 const NO_ROOM: &str = "No Room for It";
@@ -569,7 +612,7 @@ mod tests {
 
     #[test]
     fn every_gun_the_reload_knows_can_be_chosen_once() {
-        let all: Vec<Gun> = Tool::ALL.iter().flat_map(|t| t.guns()).copied().collect();
+        let all: Vec<Gun> = Tool::ALL.iter().filter(|t| !matches!(t, Thrown | Blade | Rod | Glasses)).flat_map(|t| t.guns()).copied().collect();
         let known = include_str!("weapon_poses.txt").lines().filter(|l| !l.starts_with('#')).count();
         assert_eq!(all.len(), known);
         let mut hashes: Vec<u32> = all.iter().map(|g| g.0).collect();

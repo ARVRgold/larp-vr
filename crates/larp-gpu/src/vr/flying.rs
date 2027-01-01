@@ -40,6 +40,11 @@ pub fn set_hand_flies(craft: Option<Option<Craft>>, hands: [bool; 2]) {
     asked.hands = hands;
 }
 
+/// Whether the player flies an aircraft.
+pub(super) fn in_craft() -> bool {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).craft.is_some()
+}
+
 pub fn hand_flight() -> HandFlight {
     ASKED.lock().unwrap_or_else(|e| e.into_inner()).flight
 }
