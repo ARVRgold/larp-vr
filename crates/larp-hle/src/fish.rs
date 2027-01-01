@@ -217,8 +217,11 @@ impl Fishing {
         // With a line in the water the title offers to take it back (B); before that it does not.
         let offers = larp_game::prompts::shown;
         if offers(5) {
-            let since = self.out.map_or(now, |o| o.0);
-            self.out = Some((since, now));
+            if self.out.is_none() {
+                // Not the swing: now and then the title lets no line out.
+                outing::did(outing::Did::Casts);
+            }
+            self.out = Some((self.out.map_or(now, |o| o.0), now));
         } else if self.out.is_some_and(|o| now.saturating_duration_since(o.1) > Duration::from_millis(400) && (offers(12) || self.crank.is_none())) {
             self.out = None;
         }
@@ -253,7 +256,6 @@ impl Fishing {
                 (Some(at), None) => {
                     if ready {
                         vr::pulse(rod.side, 0.6, 60);
-                        outing::did(outing::Did::Casts);
                     }
                     vr::log_msg(&format!("vr: fishing: cast={ready} at {speed:.1} m/s after {} ms", now.saturating_duration_since(at).as_millis()));
                 }
