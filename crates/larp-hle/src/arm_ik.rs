@@ -30,6 +30,8 @@ mod door;
 pub mod people;
 #[path = "limp.rs"]
 mod limp;
+#[path = "canopy.rs"]
+mod canopy;
 #[path = "inhand.rs"]
 mod inhand;
 #[path = "hurl.rs"]
@@ -1945,7 +1947,7 @@ pub unsafe fn before_fill(s: usize) -> Option<Restore> {
         return None;
     }
     // SAFETY: the same callback.
-    unsafe { mirrors::before(s).or_else(|| inhand::before(s)) }
+    unsafe { mirrors::before(s).or_else(|| inhand::before(s)).or_else(|| canopy::before(s)) }
 }
 
 /// # Safety
@@ -1956,7 +1958,7 @@ pub unsafe fn before(s: usize, out: usize) -> Option<Restore> {
         return None;
     }
     // SAFETY: the same callback.
-    if let Some(turned) = unsafe { mirrors::before(s).or_else(|| inhand::before(s)) } {
+    if let Some(turned) = unsafe { mirrors::before(s).or_else(|| inhand::before(s)).or_else(|| canopy::before(s)) } {
         return Some(turned);
     }
     if !vr::larp_arms() {
@@ -4223,6 +4225,24 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
             // A weapon in its holster or on the back, with the hand passing by.
             continue;
         }
+        // A fishing rod is in the left hand here, whichever one the title has it in.
+        if ours && fish::is_rod(player, entity, handle)
+            && let Some(left) = wrists[0].as_ref().filter(|l| l.player == player && l.when.elapsed() < Duration::from_millis(300) && frame.targets[0].is_some())
+        {
+            let hand = (left.motion.to, left.motion.rotation);
+            #[cfg(feature = "lab")]
+            if side == 0 && let Some(own) = w.motion.transform(frame.body, rows) {
+                fish::sits(&own, hand, frame.body);
+            }
+            if let Some(new) = fish::in_the_left(&rows, hand, frame.body) {
+                // SAFETY: the title's own output matrix, checked for null above.
+                unsafe {
+                    out.write_unaligned(new);
+                }
+                fish::drawn(0, side, entity, handle, &new, hand, frame.body);
+            }
+            return;
+        }
         let (mut side, mut w, mut moved) = (side, w, false);
         let in_vehicle = vr::in_vehicle() && gunplay::is_weapon(player, entity, handle);
         // The second of two long weapons, put away: the title leaves it in the left hand. And the
@@ -4238,8 +4258,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
             }
             return;
         }
-        // A fishing rod is cast with the right hand, and held in the left one while that turns the crank.
-        if side == 0 && ours && (in_vehicle || known_long_weapon(entity)) && !(arsenal::rod() && fish::reels()) {
+        if side == 0 && ours && (in_vehicle || known_long_weapon(entity)) && !arsenal::rod() {
             let held = *RIGHT_HELD.lock().unwrap_or_else(|e| e.into_inner());
             let right = wrists[1].as_ref().filter(|r| {
                 r.player == player && frame.targets[1].is_some() && r.when.elapsed() < Duration::from_millis(300)
@@ -4495,7 +4514,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
                 }
             }
             if own >= 0 && !part {
-                fish::drawn(side, entity, handle, &shown, (w.motion.to, w.motion.rotation), body);
+                fish::drawn(side, side, entity, handle, &shown, (w.motion.to, w.motion.rotation), body);
             }
             if side == 1 && own >= 0 && !part {
                 hurl::drawn(entity, &shown);

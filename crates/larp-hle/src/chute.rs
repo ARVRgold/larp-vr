@@ -44,6 +44,13 @@ pub fn air() -> Air {
     }
 }
 
+/// Which way the player hangs from it, for the view to go along.
+pub fn heading() -> Option<f32> {
+    let player = (vr::hand_chute() == 1 && air() == Air::Hangs).then(|| PLAYER.load(Acquire)).filter(|&p| p >= 65536)?;
+    let [x, y, ..] = read::<Matrix>(player + 0x40)?[1];
+    (x.hypot(y) > 0.2).then(|| y.atan2(x))
+}
+
 /// On the title's own thread.
 pub(super) fn tick(asked: &mut Option<Instant>, base: usize, player: usize, now: Instant) {
     let may = vr::hand_chute() != 0 && vr::one_job_per_hand() && !vr::in_vehicle() && !vr::in_cutscene();
@@ -61,6 +68,7 @@ pub(super) fn tick(asked: &mut Option<Instant>, base: usize, player: usize, now:
     if AIR.swap(air as u32, AcqRel) != air as u32 {
         vr::log_msg(&format!("vr: parachute: {air:?}"));
     }
+    canopy::tick(base, player, air == Air::Hangs);
 }
 
 /// What the hands do with it.
@@ -140,12 +148,14 @@ pub fn hands(closed: [bool; 2], now: Instant) -> Option<Lines> {
     if air == Air::No {
         *hands = Hands::NONE;
         *PULLED.lock().unwrap_or_else(|e| e.into_inner()) = Lines::default();
+        canopy::holds([false; 2], now);
         return None;
     }
     let cs = vr::playing_state();
     let at = [(cs.left_pos_valid, cs.left_pos), (cs.right_pos_valid, cs.right_pos)]
         .map(|(seen, p)| Some([p.x, p.y, p.z]).filter(|p| cs.active && seen && p.iter().all(|x| x.is_finite())));
     let (lines, felt) = hands.step(air, closed, at, now);
+    canopy::holds(std::array::from_fn(|k| air == Air::Hangs && hands.from[k].is_some()), now);
     for (k, (strength, ms)) in felt.into_iter().enumerate().filter_map(|(k, f)| Some((k, f?))) {
         vr::pulse(k, strength, ms);
     }

@@ -843,6 +843,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
         vr::pulse(1, 0.4, 40);
     }
     let own = read::<[f32; 4]>(player + 0x70).map_or([0.0; 3], world);
+    people::watch_scenes(base, player, own, now);
     if !s.fish.catch(base, player, own, |within| s.people.animals(base, own, within), now) {
         s.fish.tick(closed[1], frame.map(|f| f.view), now);
     }

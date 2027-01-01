@@ -96,37 +96,17 @@ pub(super) unsafe fn before(s: usize) -> Option<Restore> {
     if body == 0 || !theirs.contains(&body) || vr::body_in_hand() == 0 {
         return None;
     }
-    let buffer = read::<usize>(s)?;
-    let count = |at: usize| read::<i32>(s.checked_add(at)?).and_then(|n| usize::try_from(n).ok()).filter(|n| (2..4096).contains(n));
-    let (n, m) = (count(0x1d0)?, count(0x1d8)?);
-    let first = buffer.checked_add(0x30 + m * 48)?;
-    let table = first.checked_add(m * 48)?;
-    if buffer % 4 != 0 || !region(first, 48 * m, true) || !region(table, 2 * n, false) {
-        return None;
-    }
     let rows = read::<Matrix>(body)?;
     let axes = basis(rows)?;
     let frame = (*ACTOR.lock().unwrap_or_else(|e| e.into_inner())).filter(|f| f.when.elapsed() < Duration::from_millis(300));
-    // Without it this one picture would show them where they were: another palette is done in no time.
-    let slot = &BUSY[(buffer >> 6) % BUSY.len()];
-    let began = Instant::now();
-    let guard = loop {
-        match slot.try_lock() {
-            Ok(guard) => break guard,
-            Err(_) if began.elapsed() > Duration::from_millis(1) => return None,
-            Err(_) => std::hint::spin_loop(),
-        }
-    };
-    // SAFETY: the title owns these arrays throughout the callback; counts and ranges are checked.
-    let (poses, table) = unsafe {
-        (std::slice::from_raw_parts(first as *const Bone, m), std::slice::from_raw_parts(table as *const i16, n))
-    };
+    // SAFETY: the same callback.
+    let lease = unsafe { lease(s) }?;
     let now = Instant::now();
     let mut pulls = Vec::with_capacity(2);
     for (k, slot) in PINS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().enumerate() {
         let Some(pin) = slot.as_mut().filter(|p| p.rows == body) else { continue };
-        let Some(bone) = table.get(pin.bone).and_then(|i| poses.get(usize::try_from(*i).ok()?)).filter(|b| valid(**b)) else { continue };
-        let at = add(position(*bone), qrot(qnorm(orientation(*bone)), pin.on));
+        let Some(bone) = lease.bone(pin.bone) else { continue };
+        let at = add(position(bone), qrot(qnorm(orientation(bone)), pin.on));
         let palm = frame.as_ref().and_then(|f| grab::palm_of(f, k)).map(|p| axes.map(|a| dot(a, sub(p, world(rows[3])))));
         let to_palm = palm.map(|p| sub(p, at));
         #[cfg(feature = "lab")]
@@ -144,20 +124,74 @@ pub(super) unsafe fn before(s: usize) -> Option<Restore> {
     if pulls.is_empty() {
         return None;
     }
-    let changes: Vec<(usize, V)> = poses.iter().enumerate().filter(|(_, b)| valid(**b)).map(|(i, b)| (i, moved(position(*b), &pulls))).collect();
-    let mut saved = Restore { entries: Vec::with_capacity(changes.len()), shines: Vec::new(), _guard: guard };
-    for (i, to) in changes {
-        let ptr = (first + i * 48) as *mut Bone;
-        // SAFETY: inside the range checked above, and the only borrow of it is over.
-        unsafe {
-            let was = ptr.read_unaligned();
-            let mut next = was;
-            next[4..7].copy_from_slice(&to);
-            saved.entries.push((ptr, was));
-            ptr.write_unaligned(next);
-        }
+    let to = |mut b: Bone| {
+        let at = moved(position(b), &pulls);
+        b[4..7].copy_from_slice(&at);
+        b
+    };
+    let changes = (0..lease.all).filter_map(|i| Some((i, to(lease.pose(i)?)))).collect();
+    Some(lease.write(changes))
+}
+
+/// The poses a palette is built from, which nobody else changes meanwhile.
+pub(super) struct Lease {
+    first: usize,
+    all: usize,
+    table: usize,
+    bones: usize,
+    guard: std::sync::MutexGuard<'static, ()>,
+}
+
+/// Those of skeleton `s`.
+///
+/// # Safety
+/// As [`super::before`]. Gone before that callback is over.
+pub(super) unsafe fn lease(s: usize) -> Option<Lease> {
+    let buffer = read::<usize>(s)?;
+    let count = |at: usize| read::<i32>(s.checked_add(at)?).and_then(|n| usize::try_from(n).ok()).filter(|n| (2..4096).contains(n));
+    let (bones, all) = (count(0x1d0)?, count(0x1d8)?);
+    let first = buffer.checked_add(0x30 + all * 48)?;
+    let table = first.checked_add(all * 48)?;
+    if buffer % 4 != 0 || !region(first, 48 * all, true) || !region(table, 2 * bones, false) {
+        return None;
     }
-    Some(saved)
+    // Without it this one picture would show the title's own: another palette is done in no time.
+    let slot = &BUSY[(buffer >> 6) % BUSY.len()];
+    let began = Instant::now();
+    let guard = loop {
+        match slot.try_lock() {
+            Ok(guard) => break guard,
+            Err(_) if began.elapsed() > Duration::from_millis(1) => return None,
+            Err(_) => std::hint::spin_loop(),
+        }
+    };
+    Some(Lease { first, all, table, bones, guard })
+}
+
+impl Lease {
+    pub(super) fn pose(&self, i: usize) -> Option<Bone> {
+        // SAFETY: the title owns this array throughout the callback; its range was checked.
+        (i < self.all).then(|| unsafe { ((self.first + i * 48) as *const Bone).read_unaligned() }).filter(|b| valid(*b))
+    }
+    /// The pose of that bone.
+    fn bone(&self, bone: usize) -> Option<Bone> {
+        // SAFETY: as above.
+        let i = (bone < self.bones).then(|| unsafe { ((self.table + 2 * bone) as *const i16).read_unaligned() })?;
+        self.pose(usize::try_from(i).ok()?)
+    }
+    /// Other ones until the palette is built.
+    pub(super) fn write(self, changes: Vec<(usize, Bone)>) -> Restore {
+        let mut saved = Restore { entries: Vec::with_capacity(changes.len()), shines: Vec::new(), _guard: self.guard };
+        for (i, next) in changes.into_iter().filter(|c| c.0 < self.all) {
+            let ptr = (self.first + i * 48) as *mut Bone;
+            // SAFETY: inside the range that was checked, and written by nobody else while it is leased.
+            unsafe {
+                saved.entries.push((ptr, ptr.read_unaligned()));
+                ptr.write_unaligned(next);
+            }
+        }
+        saved
+    }
 }
 
 #[cfg(test)]

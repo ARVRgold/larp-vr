@@ -3149,6 +3149,12 @@ mod host {
             _ => Some(None),
         };
         larp_gpu::vr::set_hand_flies(craft, flies);
+        if place == Place::Air && flies == [false; 2] {
+            larp_gpu::vr::set_stick_hand(match larp_gpu::vr::flight_hands() {
+                0 => usize::from(crate::vehicle::in_helicopter() || !crate::arm_ik::atwheel::pilot_on_the_left()),
+                n => usize::from(n == 1),
+            });
+        }
         let fly_both = flies == [true, true];
         let wheel_in_both = at_wheel == [true, true];
         // With both hands on an aircraft's controls A and Y are this mod's: nobody jumps out by mistake.
@@ -3181,7 +3187,7 @@ mod host {
         let holds = crate::arm_ik::grab::holds(1) || crate::arm_ik::people::holds(1);
         let climbs = crate::arm_ik::climb::pushes().filter(|_| place == Place::Foot);
         let held = held.map(|held| held && climbs.is_none());
-        let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !(phone && phone_side == 1) && !holds && climbs.is_none() && !crate::arm_ik::people::carries());
+        let at_holster = larp_gpu::vr::holster_reached().filter(|_| larp_gpu::vr::holsters() != 0 && place == Place::Foot && !(phone && phone_side == 1) && !holds && climbs.is_none() && !crate::arm_ik::people::carries() && !crate::arm_ik::food::reached());
         // A hand with nothing else to do takes what lies in its reach.
         let empty = |side: usize| place == Place::Foot && climbs.is_none() && !(phone && phone_side == side) && !larp_gpu::vr::radial_wheel_open();
         let held = crate::arm_ik::grab::claim(held, [empty(0) && !crate::arm_ik::gunplay::left_hand_busy(), empty(1) && (!armed || crate::arm_ik::grab::gun_near()) && at_holster.is_none()]);
@@ -3190,7 +3196,7 @@ mod host {
         let pickup = place == Place::Foot && !phone && crate::arm_ik::grab::pickup_near();
         let seated = matches!(place, Place::Wheel | Place::Seat);
         let bare = match larp_gpu::vr::holster_reached() {
-            _ if armed || own_gun || pickup || larp_gpu::vr::holsters() == 0 || larp_gpu::vr::draw_anywhere() != 0 || !crate::firstperson::on() => Bare::No,
+            _ if armed || own_gun || pickup || crate::arm_ik::fish::held_by(0) || larp_gpu::vr::holsters() == 0 || larp_gpu::vr::draw_anywhere() != 0 || !crate::firstperson::on() => Bare::No,
             // Only where the hands are known to be off the wheel the trigger shoots without the grip.
             _ if place == Place::Wheel && !loose => Bare::No,
             // Then there are no places on the body in a vehicle.
@@ -3198,6 +3204,9 @@ mod host {
             Some(_) if seated => Bare::There,
             _ => Bare::Away,
         };
+        // A fishing rod is in the left hand, and the right one puts it away as it does a gun.
+        let fishes = place == Place::Foot && !phone && crate::arm_ik::fish::held_by(0);
+        let armed = armed || fishes;
         // The title turns an aircraft with both sticks and both grips.
         let air_pad = place == Place::Air && larp_gpu::vr::other_dpad_mod(vr);
         let input = Held {

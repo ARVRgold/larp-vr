@@ -128,6 +128,21 @@ fn around(middle: V, least: V, rows: &Matrix, wrist: (V, Q), body: Matrix) -> Op
     })
 }
 
+/// How much higher than a closed magazine an open one is, whose pages bend (m).
+const PAGES: f32 = 0.10;
+/// A magazine opens beyond the box of its model: to one side by all of its width. Otherwise the page
+/// over there stays behind and it tears along its middle. Gives the least corner again.
+fn opened(middle: V, mut least: V) -> V {
+    let size: V = std::array::from_fn(|i| 2.0 * (middle[i] - least[i]));
+    if food::is_paper(size) {
+        let mut by = [0, 1, 2];
+        by.sort_by(|&a, &b| size[b].total_cmp(&size[a]));
+        least[by[1]] -= size[by[1]];
+        least[by[2]] -= PAGES;
+    }
+    least
+}
+
 /// Called for each thing the title draws on the player's hand.
 pub(super) fn prop(hand: usize, entity: usize, rows: &Matrix, wrists: &[Option<Motion>; 2], body: Matrix) {
     if vr::late_hands() == 0 {
@@ -136,7 +151,7 @@ pub(super) fn prop(hand: usize, entity: usize, rows: &Matrix, wrists: &[Option<M
     let found = || {
         let w = &wrists[hand].as_ref()?.motion;
         let [x, y, z, _, a, b, c] = read::<usize>(entity.checked_add(0x20)?).and_then(model_bounds)?;
-        around([x, y, z], [a, b, c], rows, (w.to, w.rotation), body)
+        around([x, y, z], opened([x, y, z], [a, b, c]), rows, (w.to, w.rotation), body)
     };
     // One further away than a hand reaches hangs on the arm.
     if let Some(b) = found().filter(|b| length(b.at) - length(b.half) < 0.25 && b.half.iter().all(|h| *h < 0.6)) {
@@ -262,6 +277,18 @@ mod tests {
         let of = |half: V| bottle(&Crate { half: half.map(|h| h + ROUND), ..from_to([0.0; 3], [0.1; 3]) });
         assert!(of([0.031, 0.031, 0.12]) && of([0.038, 0.037, 0.15]));
         assert!(!of([0.033, 0.033, 0.06]) && !of([0.07, 0.015, 0.1]) && !of([0.1, 0.1, 0.12]));
+    }
+
+    #[test]
+    fn an_open_magazine_is_all_in_its_box() {
+        // As the title has it: 30 cm tall, 23 cm wide.
+        let (middle, least) = ([0.0, 0.1, 0.0], [-0.15, -0.015, -0.01]);
+        let open = opened(middle, least);
+        assert!((open[0] - least[0]).abs() < 1e-6 && (open[1] - (least[1] - 0.23)).abs() < 1e-4 && (open[2] + 0.11).abs() < 1e-6, "{open:?}");
+        // A can, a bar and a board are as they are.
+        for half in [[0.033, 0.033, 0.06], [0.065, 0.02, 0.01], [0.4, 0.2, 0.01]] {
+            assert_eq!(opened([0.0; 3], half.map(|h: f32| -h)), half.map(|h| -h));
+        }
     }
 
     #[test]

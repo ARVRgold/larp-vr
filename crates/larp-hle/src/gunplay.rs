@@ -1302,6 +1302,10 @@ impl Bones {
         let parent = parent.and_then(|p| read::<i16>(table + 2 * p)).and_then(|v| usize::try_from(v).ok()).filter(|&v| v < active);
         Some(Self { skeleton, active, entries: entries?, parent })
     }
+    /// Which of its poses they are.
+    pub(super) fn entries(&self) -> Vec<usize> {
+        self.entries.clone()
+    }
     /// Of all bones of the thing, the one that is farthest along that axis.
     #[cfg(feature = "lab")]
     pub(super) fn farthest(&self, axis: usize) -> Option<V> {

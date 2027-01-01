@@ -173,7 +173,8 @@ option!(HAND_CLIMB, hand_climb, set_hand_climb, 1, 1);
 // In the water the hands' strokes swim, in either button layout.
 option!(HAND_SWIM, hand_swim, set_hand_swim, 1, 1);
 // A hand that pulls opens the parachute, and both hands steer it by its lines.
-option!(HAND_CHUTE, hand_chute, set_hand_chute, 1, 1);
+// With 1 the view goes along as the parachute turns, with 2 it stays as on foot.
+option!(HAND_CHUTE, hand_chute, set_hand_chute, 2, 1);
 // A wave greets people and a raised middle finger taunts them, in either button layout.
 option!(HAND_GESTURES, hand_gestures, set_hand_gestures, 1, 1);
 option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);
@@ -226,6 +227,9 @@ pub fn hand_flying() -> u32 {
 pub fn set_hand_flying(n: u32) {
     HAND_FLYING.store(if n == 0 { 0 } else { n.clamp(40, 200) }, Relaxed)
 }
+// Which hand has the stick of an aircraft: 0 as in its cockpit, where a pilot who sits on the left has
+// the throttle between the seats, to the right; 1 always the right one, 2 always the left one.
+option!(FLIGHT_HANDS, flight_hands, set_flight_hands, 2);
 // With [`one_job_per_hand`], the hand that has the phone: 0 the left one, with its grip and stick
 // and its X and Y; 1 the right one, as the title has it, with B to take it out, the right stick to
 // move on it and the title's own keys.

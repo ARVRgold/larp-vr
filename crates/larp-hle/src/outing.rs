@@ -72,14 +72,15 @@ impl Scene {
 /// Between the pumps before that store, where cars stand on both sides.
 const STREET: V = [-2012.9, -5346.5, 5.6];
 
-/// What lies in the sand: one of each that is loaded in another way.
-pub const GUNS: [(Tool, u32); 6] = [
+/// What lies in the sand: one of each that is loaded in another way, and a knife.
+pub const GUNS: [(Tool, u32); 7] = [
     (Tool::Pistol, 0x362C_337E),
     (Tool::Revolver, 0x6390_0E61),
     (Tool::Shotgun, 0xF238_661C),
     (Tool::Rifle, 0x298D_4E30),
     (Tool::Sniper, 0x3DB0_3763),
     (Tool::Launcher, 0x9A60_5B86),
+    (Tool::Blade, 0x6B99_2EEE),
 ];
 
 /// How far it is.
@@ -256,7 +257,7 @@ fn spots(feet: V, ahead: V) -> Vec<V> {
     let right = [ahead[1], -ahead[0], 0.0];
     (0..GUNS.len())
         .map(|i| {
-            let a = (i as f32 - (GUNS.len() - 1) as f32 / 2.0) * 0.38;
+            let a = (i as f32 - (GUNS.len() - 1) as f32 / 2.0) * 0.36;
             add(feet, add(add(scale(ahead, 1.5 * a.cos()), scale(right, 1.5 * a.sin())), [0.0, 0.0, 0.5]))
         })
         .collect()
@@ -359,7 +360,8 @@ pub fn tick() {
                 arsenal::empty_the_hand();
             }
             match s.stage {
-                Status::Travels if testing::arrived() && passed > Duration::from_millis(1500) => {
+                // What is brought needs ground over there as well: one fell through what had not loaded.
+                Status::Travels if testing::arrived() && passed > Duration::from_millis(if Scene::from(AT.load(Acquire)).and_then(Scene::craft).is_some() { 6000 } else { 1500 }) => {
                     s.stage = Status::There;
                     let at = Scene::from(AT.load(Acquire));
                     if at == Some(Scene::Store)
@@ -429,7 +431,7 @@ fn lay(base: usize, player: usize, s: &mut State, now: Instant) {
     let late = |since: Instant| now.saturating_duration_since(since) > ONE_GUN;
     s.lays = match s.lays {
         Lays::Next => {
-            testing::give(base, id, hash, 120);
+            testing::give(base, id, hash, GUNS.iter().find(|g| g.1 == hash).map_or(1, |g| g.0.rounds().min(120)));
             Lays::Drawn(now)
         }
         Lays::Drawn(since) if late(since) => {

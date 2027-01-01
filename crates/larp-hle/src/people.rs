@@ -86,6 +86,21 @@ pub(super) fn does(base: usize, player: usize, what: u64) -> bool {
     known && unsafe { grab::run(base, (0, DOES.1), grab::Args::default().entity(grab::handle(base, player)).slot(what), 1) } & 0xff != 0
 }
 
+/// Notes where a scene of the title's with the player is over as soon as it began. In first person that
+/// happens to one it wants its own view for, as [`super::fish`] has it at the landing.
+pub(super) fn watch_scenes(base: usize, player: usize, at: V, now: Instant) {
+    const SCENE: u64 = 330;
+    const SHORT: Duration = Duration::from_millis(400);
+    static BEGAN: Mutex<Option<Instant>> = Mutex::new(None);
+    static NOTED: AtomicUsize = AtomicUsize::new(0);
+    let mut began = BEGAN.lock().unwrap_or_else(|e| e.into_inner());
+    if does(base, player, SCENE) {
+        began.get_or_insert(now);
+    } else if began.take().is_some_and(|b| now.saturating_duration_since(b) < SHORT) && NOTED.fetch_add(1, Relaxed) < 40 {
+        vr::log_msg(&format!("vr: a scene broke off at {at:.1?} first_person={} in the hand={:08x}", crate::firstperson::on(), vr::current_weapon()));
+    }
+}
+
 /// Whether the player has hold of somebody.
 pub(super) fn held(base: usize, player: usize) -> bool {
     holds(0) || holds(1) || does(base, player, GRAPPLING)

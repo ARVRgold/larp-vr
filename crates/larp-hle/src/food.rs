@@ -88,12 +88,30 @@ fn fills(s: V, held: bool) -> bool {
     s[0] >= long && s[1] >= wide && s[0] < 1.5
 }
 
+/// The box of a thing in the hand. Some snacks have none that makes sense, a protein bar for one:
+/// what a grip just took, or the character eats, is a thing of that size then.
+const SNACK: [V; 2] = [[-0.065, -0.02, -0.01], [0.065, 0.02, 0.01]];
+fn box_of(entity: usize, held: bool) -> Option<(V, V)> {
+    let own = grab::model_of(entity).map(|(_, lo, hi)| (lo, hi)).filter(|&(lo, hi)| fills(sides(lo, hi), held));
+    own.or_else(|| {
+        let took = TOOK.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.1.elapsed() < COMES);
+        (held && (took || eats())).then(|| {
+            static SAID: AtomicU64 = AtomicU64::new(0);
+            if SAID.swap(entity as u64, Relaxed) != entity as u64 {
+                let info = read::<usize>(entity + 0x20).filter(|&p| p >= 65536);
+                vr::log_msg(&format!("vr: food: a thing without a box of its own, name={:x?} {:.3?}", info.and_then(|i| read::<u64>(i + 0x60)), info.and_then(|i| read::<[f32; 8]>(i + 0x20))));
+            }
+            (SNACK[0], SNACK[1])
+        })
+    })
+}
+
 /// Which hand the player has that thing in, that the title has in `hand`, and the axis along which
 /// it is turned back for the other one: that of its middle, and never the longest.
 pub(super) fn carried(hand: usize, entity: usize, handle: u32) -> Option<(usize, usize)> {
-    let (_, lo, hi) = grab::model_of(entity)?;
+    let (lo, hi) = box_of(entity, true)?;
     let size = sub(hi, lo);
-    if !fills(sides(lo, hi), true) || is_paper(size) {
+    if is_paper(size) {
         return None;
     }
     if hand == 1 {
@@ -124,11 +142,8 @@ pub(super) fn in_the_titles_right() -> bool {
 
 /// The title drew this on that hand, `held`: where it puts what is to be held.
 pub(super) fn drawn(hand: usize, entity: usize, handle: u32, rows: &Matrix, held: bool) {
-    let Some((_, lo, hi)) = grab::model_of(entity) else { return };
+    let Some((lo, hi)) = box_of(entity, held) else { return };
     let sides = sides(lo, hi);
-    if !fills(sides, held) {
-        return;
-    }
     let size = sides[0] * sides[1];
     let mut things = THINGS.lock().unwrap_or_else(|e| e.into_inner());
     // The largest, if there are several.
@@ -150,13 +165,19 @@ pub fn holds_triggers() -> bool {
     FULL.load(Acquire) & TRIGGER_BIT != 0
 }
 
+/// The right hand is at what the left one has: it takes that, and nothing from a place on the body.
+static REACHED: AtomicBool = AtomicBool::new(false);
+pub fn reached() -> bool {
+    FULL.load(Acquire) & 1 != 0 && REACHED.load(Acquire)
+}
+
 /// Whether a magazine is in the hand.
 pub fn reads() -> bool {
     FULL.load(Acquire) & PAPER_BIT != 0
 }
 
 /// Whether a thing with these sides is a magazine.
-fn is_paper(size: V) -> bool {
+pub(super) fn is_paper(size: V) -> bool {
     let s = sides([0.0; 3], size);
     s[0] < 0.5 && s[1] >= PAPER[0] && s[2] <= PAPER[1]
 }
@@ -250,6 +271,7 @@ impl Food {
             let other = things[1 - k].filter(|_| paper.is_none() && things[k].is_none() && (k == 0 || empty));
             other.zip(palms[k]).and_then(|(t, palm)| apart(&t, palm)).is_some_and(|far| far < if self.reaches[k] { REACH * 1.4 } else { REACH })
         });
+        REACHED.store(self.reaches[1], Release);
         self.turn(paper.and_then(|k| Some((1 - k, things[k]?))).filter(|p| things[p.0].is_none()), palms, closed, view.map(|v| v.1));
         if let Some((thing, speed, at)) = self.gone.filter(|g| now.saturating_duration_since(g.2) >= FREE) {
             self.gone = None;
@@ -428,7 +450,7 @@ fn from_the_hand(base: usize, thing: &Thing, speed: V, passed: f32) {
 
 /// How far that point is from the thing's box.
 fn apart(t: &Thing, p: V) -> Option<f32> {
-    let (_, lo, hi) = grab::model_of(t.entity)?;
+    let (lo, hi) = box_of(t.entity, true).unwrap_or((SNACK[0], SNACK[1]));
     let p = basis(t.rows)?.map(|a| dot(a, sub(p, world(t.rows[3]))));
     Some(length(sub(p, std::array::from_fn(|i| p[i].clamp(lo[i], hi[i].max(lo[i]))))))
 }

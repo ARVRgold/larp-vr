@@ -57,6 +57,30 @@ fn foot_yaw(gta_yaw: f32, hd: &larp_gpu::vr::HeadDriveState, turns: impl Fn(f32,
     *guard = Some(now);
     wrap_pi(now.anchor_yaw + hd.yaw)
 }
+/// Under a parachute the view goes along as that turns, and begins the way it flies: otherwise one
+/// hangs there backwards. `was`: where that was at the camera before.
+fn carried_round(anchor: &mut Option<FpAnchor>, was: &mut Option<f32>, heading: Option<f32>, head: f32) {
+    let last = std::mem::replace(was, heading);
+    match (last, heading, anchor.as_mut()) {
+        (None, Some(now), Some(a)) => a.anchor_yaw = wrap_pi(now - head),
+        (Some(last), Some(now), Some(a)) => a.anchor_yaw = wrap_pi(a.anchor_yaw + wrap_pi(now - last).clamp(-0.2, 0.2)),
+        // The next camera has one.
+        (None, Some(_), None) => *was = None,
+        _ => {}
+    }
+}
+#[test]
+fn the_view_goes_round_with_the_parachute() {
+    let (mut a, mut was) = (Some(FpAnchor { anchor_yaw: 2.0, prev_gta_yaw: 0.0, recenter_gen: 0 }), None);
+    let mut at = |heading| {
+        carried_round(&mut a, &mut was, heading, 0.3);
+        a.unwrap().anchor_yaw + 0.3
+    };
+    assert!((at(None) - 2.3).abs() < 1e-5);
+    assert!((at(Some(-1.0)) + 1.0).abs() < 1e-5, "it begins ahead");
+    assert!((at(Some(-1.1)) + 1.1).abs() < 1e-5 && (at(Some(-1.0)) + 1.0).abs() < 1e-5);
+    assert!((at(None) + 1.0).abs() < 1e-5, "on the ground it stays");
+}
 /// Yaw and pitch of the view last drawn in first person, and when.
 static LAST_VIEW: std::sync::Mutex<Option<(f32, f32, std::time::Instant)>> = std::sync::Mutex::new(None);
 
@@ -775,6 +799,11 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                     // actively rotating `gta_yaw` away from our view past ~75 deg. Natural 1:1 head
                     // look (`hd.yaw`) is never clamped.
                     let turns = |turned: f32, off: f32| hd.right_stick_active || look_locked || (off.abs() > 1.30 && turned * off < -1e-4);
+                    {
+                        static HUNG: Mutex<Option<f32>> = Mutex::new(None);
+                        let mut hung = HUNG.lock().unwrap_or_else(|e| e.into_inner());
+                        carried_round(&mut FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()), &mut hung, crate::arm_ik::chute::heading(), hd.yaw);
+                    }
                     let yaw = foot_yaw(gta_yaw, &hd, turns, None);
                     // The view a weapon left behind has been taken over.
                     *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;

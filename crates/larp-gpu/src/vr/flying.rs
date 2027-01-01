@@ -1,6 +1,6 @@
 //! Flying with the hands. The right grip takes the stick and the left one the throttle of a plane or
 //! the collective of a helicopter, each where the hand is: a hand is not seen on its controls, and
-//! nobody has to look for them. The stick springs back when it is let go; so does the collective, for
+//! nobody has to look for them. Where the throttle is to the right of the pilot they change over. The stick springs back when it is let go; so does the collective, for
 //! a helicopter hovers by itself. A plane keeps the throttle it was left with.
 
 use std::sync::Mutex;
@@ -17,18 +17,20 @@ pub enum Craft {
 /// What the hands ask of an aircraft.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HandFlight {
-    /// The right hand has the stick: to the right and forward, -1 to 1 each, as the title's left stick.
+    /// A hand has the stick: to the right and forward, -1 to 1 each, as the title's left stick.
     pub stick: Option<[f32; 2]>,
-    /// The left hand has the power, or left it there: -1 to 1.
+    /// The other one has the power, or left it there: -1 to 1.
     pub power: Option<f32>,
 }
 
 struct Asked {
     craft: Option<Craft>,
+    /// The hand that has the stick.
+    stick: usize,
     hands: [bool; 2],
     flight: HandFlight,
 }
-static ASKED: Mutex<Asked> = Mutex::new(Asked { craft: None, hands: [false; 2], flight: HandFlight { stick: None, power: None } });
+static ASKED: Mutex<Asked> = Mutex::new(Asked { craft: None, stick: 1, hands: [false; 2], flight: HandFlight { stick: None, power: None } });
 
 /// The aircraft the player flies, and which hands have its controls. `None` keeps the aircraft: the
 /// pause menu does not reset the throttle.
@@ -38,6 +40,17 @@ pub fn set_hand_flies(craft: Option<Option<Craft>>, hands: [bool; 2]) {
         asked.craft = craft;
     }
     asked.hands = hands;
+}
+
+/// Which hand has the stick, 0 the left one. Not while a hand has anything.
+pub fn set_stick_hand(hand: usize) {
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if asked.hands == [false; 2] {
+        asked.stick = hand.min(1);
+    }
+}
+pub fn stick_hand() -> usize {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).stick
 }
 
 /// Whether the player flies an aircraft.
@@ -117,9 +130,10 @@ impl Controls {
         let front = [front[0] / long, 0.0, front[2] / long];
 
         // The stick.
-        if !grips[1] || !asked.hands[1] {
+        let (s, p) = (asked.stick, 1 - asked.stick);
+        if !grips[s] || !asked.hands[s] {
             self.stick = None;
-        } else if let Some(hand) = hands[1] {
+        } else if let Some(hand) = hands[s] {
             let stick = self.stick.get_or_insert(Stick { from: hand, since: now_ms, seen: now_ms, at: [0.0; 2] });
             let calmer = if craft == Craft::Helicopter { CALMER } else { 1.0 };
             stick.seen = now_ms;
@@ -134,11 +148,11 @@ impl Controls {
             let p = hand.position;
             if craft == Craft::Helicopter { p.y } else { p.x * front[0] + p.z * front[2] }
         };
-        if !grips[0] || !asked.hands[0] {
+        if !grips[p] || !asked.hands[p] {
             self.let_go(craft);
             let pulled = triggers[0] > PULLED || (triggers[1] > PULLED && self.stick.is_none());
             self.power = self.power.filter(|_| !pulled);
-        } else if let Some(at) = hands[0].map(along) {
+        } else if let Some(at) = hands[p].map(along) {
             let was = self.power.unwrap_or(0.0);
             let lever = self.lever.get_or_insert(Lever { none: at - was * full, since: now_ms, seen: now_ms });
             let power = ((at - lever.none) / full).clamp(-1.0, 1.0);
@@ -157,10 +171,11 @@ impl Controls {
 
         let took = |since: Option<u64>| since.is_some_and(|since| now_ms.saturating_sub(since) < BUZZ_MS);
         let notch = if self.lever.is_none() || now_ms >= self.notch.1 { 0.0 } else if self.notch.0 == 0 { 0.4 } else { 0.2 };
-        [
-            if took(self.lever.map(|l| l.since)) { 0.3 } else { notch },
-            if took(self.stick.map(|s| s.since)) { 0.3 } else { 0.0 },
-        ]
+        let mut buzz = [if took(self.lever.map(|l| l.since)) { 0.3 } else { notch }, if took(self.stick.map(|s| s.since)) { 0.3 } else { 0.0 }];
+        if s == 0 {
+            buzz.reverse();
+        }
+        buzz
     }
 
     fn let_go(&mut self, craft: Craft) {
@@ -294,5 +309,17 @@ mod tests {
         assert_eq!(hand_flight().power, Some(1.0));
         assert_eq!(step(plane, [false; 2], None, None, none, 1600).0.power, Some(1.0));
         assert_eq!(step(None, [false; 2], None, None, none, 1610).0, HandFlight::default());
+        // The throttle on the right: the hands change over, but not while one has anything.
+        step(plane, [true, false], at(1.0, 0.0), None, none, 1700);
+        set_stick_hand(0);
+        assert_eq!(stick_hand(), 1);
+        step(plane, [false; 2], None, None, none, 1710);
+        set_stick_hand(0);
+        assert_eq!(step(plane, [false, true], at(1.0, 0.0), at(1.0, 0.0), none, 1720), (HandFlight { stick: None, power: Some(0.0) }, [0.0, 0.3]));
+        assert_eq!(step(plane, [false, true], at(1.0, 0.0), at(1.0, 0.2), none, 1800).0.power, Some(1.0));
+        assert!(step(plane, [true; 2], at(1.0, 0.0), at(1.0, 0.2), none, 1810).0.stick.is_some());
+        assert!(step(plane, [true; 2], at(1.0, 0.2), at(1.0, 0.2), none, 1900).0.stick.unwrap()[1] > 0.5);
+        step(None, [false; 2], None, None, none, 1910);
+        set_stick_hand(1);
     }
 }

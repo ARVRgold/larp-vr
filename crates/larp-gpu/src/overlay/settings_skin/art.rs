@@ -356,15 +356,46 @@ pub(super) fn controller(s: &mut Surface, (x, y): P, turn: f32, lit: u32) -> Opt
     Some(())
 }
 
-/// The player's body from behind, so that right is right, with the `lit` places on it.
+/// The places on the player's body.
+const SPOTS: [(u32, P); 7] = [
+    (pad::LEFT_SHOULDER, (-19.0, 40.0)),
+    (pad::RIGHT_SHOULDER, (19.0, 40.0)),
+    (pad::CHEST, (0.0, 60.0)),
+    (pad::FACE, (0.0, 16.0)),
+    (pad::LEFT_HIP, (-25.0, 95.0)),
+    (pad::RIGHT_HIP, (25.0, 95.0)),
+    (pad::BELT, (-12.0, 103.0)),
+];
+
+/// The elbow and the hand of the arm on that side, if its grip is for a single place.
+fn reaches(side: f32, lit: u32) -> Option<[P; 2]> {
+    let grip = if side < 0.0 { pad::LEFT_GRIP } else { pad::RIGHT_GRIP };
+    let mut lit = SPOTS.iter().filter(|s| lit & grip != 0 && lit & s.0 != 0);
+    let (Some(&(place, hand)), None) = (lit.next(), lit.next()) else { return None };
+    // Seen from the right arm; the left one is its mirror image.
+    let across = hand.0 * side < 5.0;
+    let elbow = match place {
+        pad::LEFT_SHOULDER | pad::RIGHT_SHOULDER if !across => (50.0, 24.0),
+        pad::LEFT_SHOULDER | pad::RIGHT_SHOULDER => (24.0, 66.0),
+        pad::FACE => (46.0, 60.0),
+        _ if across => (34.0, 84.0),
+        _ => (50.0, 72.0),
+    };
+    Some([(elbow.0 * side, elbow.1), hand])
+}
+
+/// The player's body from behind, so that right is right, with the `lit` places on it. An arm reaches
+/// for the place its grip is for.
 pub(super) fn body(s: &mut Surface, (x, y): P, lit: u32) -> Option<()> {
     let at = |u: f32, v: f32| (x + u, y + v);
     for (more, color) in [(2.4, INK), (0.0, [214, 198, 232])] {
         for side in [-1.0f32, 1.0] {
             s.fill(&line(&[at(side * 12.0, 98.0), at(side * 14.0, 130.0)], 21.0 + 2.0 * more, 17.0 + 2.0 * more), color);
-            let arm = [at(side * 32.0, 45.0), at(side * 40.0, 70.0), at(side * 38.0, 98.0)];
-            s.fill(&line(&arm, 13.0 + 2.0 * more, 9.0 + 2.0 * more), color);
-            s.fill(&circle(at(side * 38.0, 100.0), 6.0 + more), color);
+            if reaches(side, lit).is_none() {
+                let arm = [at(side * 32.0, 45.0), at(side * 40.0, 70.0), at(side * 38.0, 98.0)];
+                s.fill(&line(&arm, 13.0 + 2.0 * more, 9.0 + 2.0 * more), color);
+                s.fill(&circle(at(side * 38.0, 100.0), 6.0 + more), color);
+            }
             s.fill(&circle(at(side * 29.0, 42.0), 8.5 + more), color);
         }
         s.fill(&[at(-30.0 - more, 34.0 - more), at(30.0 + more, 34.0 - more), at(21.0 + more, 78.0), at(24.0 + more, 104.0 + more), at(-24.0 - more, 104.0 + more), at(-21.0 - more, 78.0)], color);
@@ -372,13 +403,18 @@ pub(super) fn body(s: &mut Surface, (x, y): P, lit: u32) -> Option<()> {
         s.fill(&ellipse(at(0.0, 15.0), 11.5 + more, 13.5 + more), color);
     }
     s.fill(&line(&[at(-21.0, 91.0), at(21.0, 91.0)], 5.0, 5.0), [92, 70, 114]);
+    for (side, [elbow, hand]) in [-1.0f32, 1.0].into_iter().filter_map(|side| Some((side, reaches(side, lit)?))) {
+        for (more, color) in [(2.4, INK), (0.0, [236, 224, 248])] {
+            let elbow = at(elbow.0, elbow.1);
+            s.fill(&line(&[at(side * 31.0, 45.0), elbow], 13.0 + 2.0 * more, 11.0 + 2.0 * more), color);
+            s.fill(&circle(elbow, 5.5 + more), color);
+            s.fill(&line(&[elbow, at(hand.0, hand.1)], 11.0 + 2.0 * more, 9.0 + 2.0 * more), color);
+        }
+    }
     let small: Font = (Face::Names, 16.0, 600);
     centred(s, "L", at(-58.0, 66.0), 20.0, small, WHITE)?;
     centred(s, "R", at(58.0, 66.0), 20.0, small, WHITE)?;
-    for (place, u, v) in [
-        (pad::LEFT_SHOULDER, -19.0, 40.0), (pad::RIGHT_SHOULDER, 19.0, 40.0), (pad::CHEST, 0.0, 60.0), (pad::FACE, 0.0, 16.0),
-        (pad::LEFT_HIP, -25.0, 95.0), (pad::RIGHT_HIP, 25.0, 95.0), (pad::BELT, -12.0, 103.0),
-    ] {
+    for (place, (u, v)) in SPOTS {
         if lit & place != 0 {
             let spot = circle(at(u, v), 8.0);
             for (more, solid) in [(12.0, 0.16), (7.5, 0.28), (3.5, 0.45)] {

@@ -289,6 +289,7 @@ enum VrRow {
     ButtonLayout,
     HandSteering,
     HandFlying,
+    FlightHands,
     PhoneHand,
     DpadMod,
     WeaponCalibration,
@@ -404,6 +405,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::ButtonLayout,
     VrRow::HandSteering,
     VrRow::HandFlying,
+    VrRow::FlightHands,
     VrRow::PhoneHand,
     VrRow::HandMarkers,
     VrRow::DpadMod,
@@ -526,6 +528,7 @@ const VR_ADV_ROWS: &[VrRow] = &[
     VrRow::Test(Tool::Glasses),
     VrRow::Test(Tool::Rod),
     VrRow::Test(Tool::Ammo),
+    VrRow::Test(Tool::Money),
     VrRow::Test(Tool::Car),
     VrRow::Test(Tool::Motorcycle),
     VrRow::Test(Tool::Boat),
@@ -912,7 +915,9 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::PlaneLean => vec!["Off".into(), "Half".into(), "Full".into()],
         VrRow::VehicleLean => vec!["Off".into(), "Half".into(), "Full".into(), "As in the Launcher".into()],
         VrRow::HandPeople => vec!["Off".into(), "Hold in the Hand".into(), "Carry on the Shoulder".into()],
-        VrRow::HandChute | VrRow::HandFists | VrRow::HandBlades | VrRow::HandThrows | VrRow::HandFishing | VrRow::GunThreat | VrRow::PeopleStagger => vec!["Off".into(), "On".into()],
+        VrRow::HandChute => vec!["Off".into(), "On".into(), "On, View Stays".into()],
+        VrRow::FlightHands => vec!["As in the Cockpit".into(), "Stick on the Right".into(), "Stick on the Left".into()],
+        VrRow::HandFists | VrRow::HandBlades | VrRow::HandThrows | VrRow::HandFishing | VrRow::GunThreat | VrRow::PeopleStagger => vec!["Off".into(), "On".into()],
         VrRow::KnifeGrip => vec!["Point Down, as the Game".into(), "Point Forward".into()],
         VrRow::ButtonLayout => vec!["Classic".into(), "One Job Per Hand".into()],
         VrRow::ScopeDamping | VrRow::WeaponDamping => DAMPING_STEPS.iter().map(|n| if *n == 0 { "Off".into() } else { format!("{n}%") }).collect(),
@@ -1088,6 +1093,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::ButtonLayout => vr::button_layout() as usize,
         VrRow::HandSteering => nearest_u32(HAND_STEERING_STEPS, vr::hand_steering()),
         VrRow::HandFlying => nearest_u32(HAND_STEERING_STEPS, vr::hand_flying()),
+        VrRow::FlightHands => vr::flight_hands() as usize,
         VrRow::DpadMod => (vr::dpad_mod_mode() as usize).min(5),
         VrRow::Recenter => 0,
         VrRow::VirtualStock => vr::virtual_stock() as usize,
@@ -1511,6 +1517,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::HandMarkers => vr::set_hand_markers(idx != 0),
         VrRow::ButtonLayout => vr::set_button_layout(idx as u32),
         VrRow::HandSteering => vr::set_hand_steering(HAND_STEERING_STEPS[idx.min(HAND_STEERING_STEPS.len() - 1)]),
+        VrRow::FlightHands => vr::set_flight_hands(idx as u32),
         VrRow::HandFlying => vr::set_hand_flying(HAND_STEERING_STEPS[idx.min(HAND_STEERING_STEPS.len() - 1)]),
         VrRow::DpadMod => vr::set_dpad_mod_mode(idx as u32),
         VrRow::Recenter => vr::recenter(),
@@ -1702,7 +1709,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::PeopleStagger => ("People Stagger", "Run into someone, or they into you, and they stumble: the faster, the harder. At a walk you only stop. Off: people stand like posts."),
         VrRow::HandClimb => ("Ladders by Hand", "With One Job Per Hand. Walk up to a ladder to get on it. Then close a grip and pull your hand down to climb, hand over hand. Push it up to go down. The left stick works as well."),
         VrRow::HandGestures => ("Gestures", "With empty hands, look at someone and wave with an open hand: you greet them, or calm them down. Raise a hand with its back to them and pull its trigger: you give them the finger."),
-        VrRow::HandChute => ("Parachute By Hand", "You have one when you leave an aircraft high up. Close a grip and pull down: it opens. Both grips then hold the steering lines: pull the left one to turn left, the right one to turn right, both to brake."),
+        VrRow::HandChute => ("Parachute By Hand", "You have one when you leave an aircraft high up. Close a grip and pull down: it opens. Both grips then hold the steering lines: pull the left one to turn left, the right one to turn right, both to brake. The view turns with it, unless you choose that it stays."),
         VrRow::HandSwim => ("Swim With Your Arms", "In the water, pull your hands back towards you to swim where you look. Keep pulling to go faster. The left stick works as well."),
         VrRow::HandGoods => ("Goods on Shelves", "On: small things the game keeps fixed in place, like the goods in a shop, can be picked up too. What stands on them comes loose with them. Off: only things that already lie loose. Needs Pick Up Things."),
         VrRow::HandMarks => ("Mark What You Can Take", "With empty hands, a small white hand shows on things next to you that you can pick up. It turns pink when you can reach it: close the grip there. Needs Pick Up Things."),
@@ -1788,6 +1795,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::CutsceneView => ("Cutscenes", "True Size: people are as large as in life and you look around as you like. Flat Screen: the film as its makers framed it, on a screen that stands still. Wide Screen: as before, a wide 3D picture in which everything is smaller."),
         VrRow::PhoneHand => ("Phone", "With One Job Per Hand. Left Hand: left grip + left stick up takes it out, the same grip and stick move on it, a click of that stick or A selects, Y or B goes back. Right Hand, B Opens: tap B with empty hands, the right stick moves on it, A selects, B goes back. Twice B is the map in both."),
         VrRow::HandSteering => ("Steering By Hand", "Take hold of the wheel with a grip and move your hand. Left hand: forward or up steers right, back or down steers left. The right hand does the opposite, and both together turn the wheel. Let go to drive straight. More percent: a smaller move steers more. The left stick steers too."),
+        VrRow::FlightHands => ("Flying, Hands", "Which hand has the stick, and which one the power. As in the Cockpit: the right hand has the stick, but in planes where you sit on the left the throttle is between the seats. There the left hand has the stick and the right one the power."),
         VrRow::HandFlying => ("Flying By Hand", "Hold the right grip and tilt your hand: that is the stick. Hold the left one and move your hand for the power: up and down in a helicopter, forward and back in a plane. With both, the right trigger shoots. X and B turn the nose. More percent: a smaller move is enough. Off: only buttons."),
         VrRow::DpadMod if by_hand => ("D-Pad Modifier", "Only for the Classic buttons, and in aircraft. With One Job Per Hand you hold the left grip and use the left stick as the D-pad. In an aircraft you hold what is chosen here instead."),
         VrRow::DpadMod => ("D-Pad Modifier", "Turns the left stick into the game's D-pad while you hold it. Idle Right Stick: never while turning. Right Stick Click: a short click still reaches the game. Off: only a gamepad's own D-pad."),
@@ -2910,14 +2918,14 @@ fn vr_value_at(item: VrRow) -> u16 {
 fn left_out(item: VrRow) -> bool {
     match item {
         VrRow::DpadMod | VrRow::PhoneControls => larp_gpu::vr::one_job_per_hand(),
-        VrRow::HandSteering | VrRow::HandFlying | VrRow::VehicleHands | VrRow::StickDrives | VrRow::BikeLean | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeUpright | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
+        VrRow::HandSteering | VrRow::HandFlying | VrRow::FlightHands | VrRow::VehicleHands | VrRow::StickDrives | VrRow::BikeLean | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeUpright | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
         _ => false,
     }
 }
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::HandSteering | VrRow::HandFlying | VrRow::VehicleHands | VrRow::StickDrives | VrRow::BikeLean | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeUpright | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
+        VrRow::HandSteering | VrRow::HandFlying | VrRow::FlightHands | VrRow::VehicleHands | VrRow::StickDrives | VrRow::BikeLean | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeUpright | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
         _ if left_out(item) => ("Classic only", Tone::Fixed),
         VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists
         | VrRow::ViewTilt | VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => ("restart", Tone::Later),

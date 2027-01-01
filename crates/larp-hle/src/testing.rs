@@ -41,11 +41,12 @@ pub enum Tool {
     Blade,
     Rod,
     Glasses,
+    Money,
 }
 use Tool::*;
 
 impl Tool {
-    pub const ALL: [Self; 22] = [Pistol, Revolver, Smg, Rifle, Shotgun, Sniper, MachineGun, Launcher, Car, Motorcycle, Boat, Plane, Helicopter, Travel, Ammo, Unhurt, Police, Fireworks, Thrown, Blade, Rod, Glasses];
+    pub const ALL: [Self; 23] = [Pistol, Revolver, Smg, Rifle, Shotgun, Sniper, MachineGun, Launcher, Car, Motorcycle, Boat, Plane, Helicopter, Travel, Ammo, Unhurt, Police, Fireworks, Thrown, Blade, Rod, Glasses, Money];
 
     fn bit(self) -> u32 {
         1 << self as u32
@@ -53,7 +54,7 @@ impl Tool {
 
     /// Whether it stays on, and is not done once.
     pub fn stays(self) -> bool {
-        matches!(self, Ammo | Unhurt | Police | Fireworks)
+        matches!(self, Ammo | Unhurt | Police | Fireworks | Money)
     }
 
     /// Its name, what it does, and what its button says.
@@ -80,6 +81,7 @@ impl Tool {
             Helicopter => ("Helicopters", "Go through the list, then confirm the one you want. It appears about ten metres ahead of you, so face open ground, away from trees, poles and wires. The game notes that a cheat was used.", "Choose One"),
             Travel => ("Places", "Go through the list, then confirm the one you want. You are there at once, on foot. Runways and airfields have room for planes. The shooting range is the game's own: its shop sells the pass. Not during a mission.", "Choose One"),
             Ammo => ("Endless Ammunition", "What you carry for your weapons does not run out. You still reload. Until you end the game.", ""),
+            Money => ("Endless Money", "Your purse is filled up to $5,000 again and again, for the stores. What is in it stays in your save game. Until you end the game.", ""),
             Unhurt => ("Never Hurt", "Nothing hurts you. Until you end the game.", ""),
             Police => ("No Police", "The police does not look for you, whatever you do. Until you end the game.", ""),
             Fireworks => ("Fireworks", "Over the place you look at, for a minute and a half. Best in the dark. They hurt nobody, but people may run.", ""),
@@ -120,7 +122,7 @@ impl Tool {
     }
 
     /// How much ammunition comes with one.
-    fn rounds(self) -> i32 {
+    pub(super) fn rounds(self) -> i32 {
         match self {
             Pistol | Smg | Rifle => 240,
             MachineGun => 400,
@@ -182,6 +184,7 @@ static SAID: Mutex<Option<(Tool, &'static str)>> = Mutex::new(None);
 
 /// One of its guns or vehicles, after the title's next tick.
 pub fn ask(tool: Tool, which: usize) {
+    LOST.store(0, Release);
     if let Some(&(hash, _)) = tool.guns().get(which) {
         say(tool, "Coming");
         *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((tool, hash, Instant::now(), Room::Asked));
@@ -215,6 +218,10 @@ static CAME: Mutex<Option<(Tool, u64, Instant, Option<f32>)>> = Mutex::new(None)
 const COMES_WITHIN: f32 = 20.0;
 const SETTLES: f32 = 6.0;
 const COMES_NEAR: f32 = 40.0;
+/// Farther below the player it is no vehicle any more: it fell through ground that was not there yet (m).
+const SUNK: f32 = 8.0;
+/// How often the last one got lost that way, and was brought again.
+static LOST: AtomicU32 = AtomicU32::new(0);
 const VEHICLES: usize = 0x0ABB_E8C8;
 
 /// The title puts it in the air and leaves it there until something touches it.
@@ -233,7 +240,19 @@ fn let_it_down(base: usize, player: usize) {
     let (Some(pool), Some(here)) = (grab::Pool::at(base + VEHICLES), read::<[f32; 4]>(player + 0x70).map(world)) else { return };
     let mut near = Vec::new();
     pool.near(0..pool.slots, &[here], COMES_NEAR, &mut near);
+    near.retain(|t| read::<[f32; 4]>(t.at + 0x70).is_some_and(|p| world(p)[2] > here[2] - SUNK));
     let here = near.into_iter().fold(false, |here, t| grab::wake(base, t, model) || here);
+    if !here && there.is_some() {
+        // The player may have gone elsewhere since.
+        let stays = GOING.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|g| g.1 < at);
+        let again = stays && crate::vehicle::vehicle().is_none() && LOST.fetch_add(1, std::sync::atomic::Ordering::AcqRel) < 2;
+        vr::log_msg(&format!("vr: test tools: {tool:?} is gone after {since:.1} s, again={again}"));
+        if again {
+            *CALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some((tool, model));
+        }
+        *came = None;
+        return;
+    }
     if here && there.is_none() {
         vr::log_msg(&format!("vr: test tools: {tool:?} came after {since:.1} s"));
         say(tool, "It Is Here");
@@ -243,11 +262,14 @@ fn let_it_down(base: usize, player: usize) {
 
 /// Not a place but a height (m): the aircraft the player sits in goes there.
 pub(super) const UP: V = [0.0, 0.0, 1000.0];
+/// Before the door of the house the story begins with.
+const HOME: V = [-2351.0, -5526.0, 6.2];
 pub(super) const RUNWAY: V = [-2811.4, -258.9, 4.9];
 pub(super) const AIRFIELD: V = [-2776.1, -4420.5, 2.1];
 /// How fast a plane flies there (m/s).
 const CRUISES: f32 = 65.0;
-const SPOTS: [Spot; 14] = [
+const SPOTS: [Spot; 15] = [
+    (HOME, "Home"),
     (RUNWAY, "Vice City Airport, Runway"),
     (AIRFIELD, "Southpoint Airfield"),
     ([-7338.6, 3253.2, 5.7], "Wild Hog Airfield"),
@@ -343,6 +365,8 @@ fn known(base: usize, f: ([u8; 8], usize)) -> bool {
     read::<[u8; 8]>(base + f.1) == Some(f.0)
 }
 
+/// So many dollars endless money is.
+const PURSE: i32 = 5000;
 /// Dollars, and the title's reason for what is found.
 const CASH: u32 = 0x7C40_7083;
 const FOUND: u32 = 0xBC94_03C8;
@@ -584,6 +608,9 @@ pub fn tick() {
     }
     if on & Ammo.bit() != 0 && arsenal::known(base) {
         refill(base, id);
+    }
+    if on & Money.bit() != 0 {
+        cash(base, id, PURSE);
     }
     if changed(Police) && known(base, MOST_WANTED) && known(base, FORGIVE) {
         let off = on & Police.bit() != 0;

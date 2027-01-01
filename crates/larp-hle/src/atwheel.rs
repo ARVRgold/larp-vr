@@ -99,6 +99,22 @@ pub fn flies(grips: [bool; 2], on: bool, now: Instant) -> ([bool; 2], [bool; 2])
     (both.map(|b| b.0), both.map(|b| b.1))
 }
 
+/// Whether the pilot sits on the left side of the aircraft: then the throttle is to the right, between
+/// the seats.
+pub fn pilot_on_the_left() -> bool {
+    /// So far from its middle (m).
+    const ASIDE: f32 = 0.15;
+    let Some(vehicle) = crate::vehicle::vehicle() else { return false };
+    let player = read::<usize>(BASE.load(Acquire) + PLAYER_SLOT).filter(|&p| p >= 65536);
+    let (Some(rows), Some(at)) = (read::<Matrix>(vehicle + 0x40), player.and_then(|p| read::<[f32; 4]>(p + 0x70))) else { return false };
+    let aside = basis(rows).map_or(0.0, |axes| dot(axes[0], sub(world(at), world(rows[3]))));
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if SAID.swap(vehicle as u64, Relaxed) != vehicle as u64 {
+        vr::log_msg(&format!("vr: flying: the pilot sits {aside:.2} m to the right of the middle"));
+    }
+    aside < -ASIDE
+}
+
 /// Whether a hand has the wheel.
 pub fn holds() -> bool {
     HOLDS.iter().any(|on| on.load(Acquire))
