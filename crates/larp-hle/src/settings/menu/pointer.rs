@@ -2,7 +2,7 @@
 //! presses it, the right stick scrolls. So does the trigger held while the pointer moves up or down.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use larp_gpu::overlay::MenuHit;
 
@@ -14,6 +14,18 @@ use super::{
 const PULL: f32 = 0.6;
 const LET_GO: f32 = 0.35;
 const PUSH: f32 = 0.5;
+/// The stick scrolls from here on, and goes on until it is back here.
+const SCROLLS: f32 = 0.4;
+const SCROLLED: f32 = 0.25;
+/// A thumb pulls at a slant: only a push this much more to the side than up or down is none of those.
+/// While a value is chosen, which goes sideways, it has to be this much more up or down.
+const SLANT: f32 = 0.4;
+const UPRIGHT: f32 = 1.2;
+/// After this long the stick takes several lines at a time.
+const LONG: Duration = Duration::from_millis(1200);
+const FAST: usize = 3;
+/// A pull of the trigger that moves the pointer so many rows is a drag: a finger that pulls trembles.
+const DRAGS: f32 = 1.3;
 
 /// The trigger was pulled in the menu and is not let go of yet.
 static SPENT: AtomicBool = AtomicBool::new(false);
@@ -38,20 +50,20 @@ pub(super) struct Pointer {
     drag: bool,
     /// It was pulled on the list and is still held.
     pull: Option<Pull>,
-    /// What the trigger or stick holds, and when it does it again.
-    again: Option<(u32, Instant)>,
+    /// What the trigger or stick holds, when it does it again, and since when it does.
+    again: Option<(u32, Instant, Instant)>,
+    /// For the log: how far the stick was pushed, how often the list moved by it, and how often by a drag.
+    pub(super) seen: ([f32; 2], u32, u32),
 }
 
 /// A pull of the trigger on the list: a press once it is let go of, unless the list was dragged.
 #[derive(Clone, Copy)]
 struct Pull {
-    /// The row the pointer has the list at.
-    row: usize,
+    /// Where the pointer has the list, in rows from its top.
+    at: f32,
     /// On something to press.
     press: bool,
     dragged: bool,
-    /// Rows it moved that the list has not yet: a large button goes by as a whole.
-    rest: isize,
 }
 
 impl Pointer {
@@ -64,23 +76,30 @@ impl Pointer {
         self.close
     }
 
-    /// Whether what is held does something now.
-    pub(super) fn repeats(&mut self, act: Option<u32>, now: Instant) -> bool {
-        let due = match (act, self.again) {
+    /// How often what is held does something now.
+    pub(super) fn repeats(&mut self, act: Option<u32>, now: Instant) -> usize {
+        let (due, since) = match (act, self.again) {
             (None, _) => {
                 self.again = None;
-                return false;
+                return 0;
             }
-            (Some(act), Some((was, at))) if was == act => {
+            (Some(act), Some((was, at, since))) if was == act => {
                 if now < at {
-                    return false;
+                    return 0;
                 }
-                REPEAT_EVERY
+                (REPEAT_EVERY, since)
             }
-            _ => REPEAT_AFTER,
+            _ => (REPEAT_AFTER, now),
         };
-        self.again = act.map(|act| (act, now + due));
-        true
+        self.again = act.map(|act| (act, now + due, since));
+        if now.saturating_duration_since(since) >= LONG { FAST } else { 1 }
+    }
+
+    /// Which way the stick scrolls.
+    fn scrolls(&self, [x, y]: [f32; 2], chooses: bool) -> Option<u32> {
+        let far = if self.again.is_some_and(|a| matches!(a.0, super::UP | DOWN)) { SCROLLED } else { SCROLLS };
+        let way = if y > 0.0 { super::UP } else { DOWN };
+        (y.abs() > far && y.abs() > if chooses { UPRIGHT } else { SLANT } * x.abs()).then_some(way)
     }
 }
 
@@ -141,6 +160,8 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
         SPENT.store(true, Ordering::Relaxed);
     }
     let page = s.menu.page;
+    let most = &mut s.menu.pointer.seen.0;
+    *most = std::array::from_fn(|i| if stick[i].abs() > most[i].abs() { stick[i] } else { most[i] });
 
     if s.menu.pointer.drag {
         s.menu.pointer.drag = down;
@@ -161,15 +182,13 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
             s.menu.pointer.pull = None;
             return !pull.dragged && press(s, pull.press);
         }
-        // The pointer trembles while a finger pulls: one row is no dragging yet.
-        let row = hit.filter(|hit| hit.part == 1).map_or(pull.row, |hit| hit.row);
-        let by = pull.row as isize - row as isize;
-        if by == 0 || (!pull.dragged && by.abs() < 2) {
+        let at = hit.filter(|hit| hit.part == 1).map_or(pull.at, |hit| hit.deep);
+        if !pull.dragged && (pull.at - at).abs() < DRAGS {
             return false;
         }
-        (pull.row, pull.dragged) = (row, true);
-        let moved = dragged(s, pull.rest + by);
-        pull.rest = moved.1;
+        let moved = dragged(s, pull.at - at);
+        s.menu.pointer.seen.2 += u32::from(moved.0);
+        (pull.at, pull.dragged) = (at + moved.1, true);
         s.menu.pointer.pull = Some(pull);
         return moved.0;
     }
@@ -193,12 +212,17 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
 
     // Choosing a value.
     let mut ended = None;
+    if s.menu.edit.is_some() && !down && s.menu.pointer.scrolls(stick, true).is_some() {
+        // The value stands, and the list moves on.
+        choice::finish(s);
+        ended = Some(s.menu.cursor[page]);
+    }
     if s.menu.edit.is_some() {
         let arrow = hit.filter(|_| down).and_then(|h| h.next).map(|next| if next { RIGHT } else { LEFT });
         let push = (stick[0].abs() > PUSH && stick[0].abs() > stick[1].abs()).then_some(if stick[0] > 0.0 { RIGHT } else { LEFT });
         if let Some(act) = arrow.or(push) {
             // Slid onto an arrow with the trigger held is no press.
-            if (arrow.is_none() || pulled || s.menu.pointer.again.is_some()) && s.menu.pointer.repeats(Some(act), now) {
+            if (arrow.is_none() || pulled || s.menu.pointer.again.is_some()) && s.menu.pointer.repeats(Some(act), now) > 0 {
                 act_on(s, act);
                 return true;
             }
@@ -220,19 +244,23 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
     let lit = lit || ended.is_some();
 
     let front = matches!(page, START_PAGE | LEARN_PAGE);
-    let push = (stick[1].abs() > PUSH && stick[1].abs() >= stick[0].abs()).then_some(if stick[1] > 0.0 { super::UP } else { DOWN });
-    if s.menu.pointer.repeats(push, now) {
+    let push = s.menu.pointer.scrolls(stick, false);
+    let by = s.menu.pointer.repeats(push, now);
+    if by > 0 {
+        s.menu.pointer.seen.1 += 1;
         if front {
-            start::scroll(s, push == Some(DOWN));
+            for _ in 0..by {
+                start::scroll(s, push == Some(DOWN));
+            }
             return true;
         }
         let count = rows(s);
         // The list moves under the pointer; at its end the choice moves on.
         let (top, at) = (&mut s.menu.top[page], &mut s.menu.cursor[page]);
         if push == Some(super::UP) {
-            (*top, *at) = (top.saturating_sub(1), at.saturating_sub(1));
+            (*top, *at) = (top.saturating_sub(by), at.saturating_sub(by));
         } else {
-            (*top, *at) = ((*top + 1).min(count.saturating_sub(VISIBLE)), (*at + 1).min(count.saturating_sub(1)));
+            (*top, *at) = ((*top + by).min(count.saturating_sub(VISIBLE)), (*at + by).min(count.saturating_sub(1)));
         }
         return true;
     }
@@ -245,9 +273,11 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
         s.menu.pointer.on = None;
         let tab = tabs().iter().copied().find(|&i| hit.row == 1 && tab_columns(i).contains(&hit.column));
         return match tab {
-            Some(tab) if pulled && tab != page => {
+            // It begins at its top, also the one that is open already.
+            Some(tab) if pulled => {
                 leave_weapon_menu(s);
                 (s.menu.page, s.menu.note) = (tab, None);
+                (s.menu.top[tab], s.menu.cursor[tab]) = (0, 0);
                 true
             }
             _ => lit,
@@ -276,29 +306,35 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
 /// The trigger was pulled: on the list it is a press when it is let go of.
 fn pull(s: &mut State, hit: MenuHit, on: bool, pulled: bool) -> bool {
     if pulled && hit.part == 1 {
-        s.menu.pointer.pull = Some(Pull { row: hit.row, press: on, dragged: false, rest: 0 });
+        s.menu.pointer.pull = Some(Pull { at: hit.deep, press: on, dragged: false });
     }
     false
 }
 
 /// The list goes along with the pointer, by so many rows down (negative: up). Whether it moved, and
-/// what is left over.
-fn dragged(s: &mut State, mut by: isize) -> (bool, isize) {
+/// what it has not yet.
+fn dragged(s: &mut State, mut by: f32) -> (bool, f32) {
     let page = s.menu.page;
     let was = s.menu.top[page];
     if matches!(page, START_PAGE | LEARN_PAGE) {
-        let down = by > 0;
-        while let Some(rows) = start::next_rows(s, down).filter(|&rows| by.unsigned_abs() >= rows) {
-            by -= rows as isize * by.signum();
+        let down = by > 0.0;
+        // A large button goes by as a whole.
+        while let Some(rows) = start::next_rows(s, down) {
+            if by.abs() < rows as f32 {
+                return (s.menu.top[page] != was, by);
+            }
+            by -= rows as f32 * by.signum();
             start::scroll(s, down);
         }
-        return (s.menu.top[page] != was, by);
+        return (s.menu.top[page] != was, 0.0);
     }
     let last = rows(s).saturating_sub(VISIBLE);
-    s.menu.top[page] = (was as isize + by).clamp(0, last as isize) as usize;
-    let top = s.menu.top[page];
+    let to = was as isize + by as isize;
+    let top = to.clamp(0, last as isize) as usize;
+    s.menu.top[page] = top;
     s.menu.cursor[page] = s.menu.cursor[page].clamp(top, top + VISIBLE - 1);
-    (top != was, 0)
+    // At its end it waits for the way back.
+    (top != was, if to == top as isize { by.fract() } else { 0.0 })
 }
 
 /// The trigger on the row the cursor is on.
@@ -319,10 +355,8 @@ fn press(s: &mut State, on: bool) -> bool {
 mod tests {
     use super::*;
     use crate::settings::menu::{Menu, VrRow, tests::menu_with_options, vr_current_idx};
-    use std::time::Duration;
-
     fn on(part: usize, row: usize, column: f32) -> Option<MenuHit> {
-        Some(MenuHit { part, row, column, slider: false, next: None })
+        Some(MenuHit { part, row, column, deep: row as f32 + 0.5, slider: false, next: None })
     }
 
     #[test]
@@ -370,6 +404,49 @@ mod tests {
         assert!(!s.menu.open && s.menu.edit.is_none());
         // Until the trigger is let go of it does not shoot.
         assert!(trigger_spent(1.0) && trigger_spent(0.4) && !trigger_spent(0.0) && !trigger_spent(1.0));
+    }
+
+    #[test]
+    fn a_held_stick_goes_on_and_a_drag_takes_the_list_along() {
+        if !start::tests::in_headset() {
+            return;
+        }
+        let mut s = start::tests::opened(START_PAGE);
+        let t0 = Instant::now();
+        // Held for a second with the laser on a large button. A real thumb pulls at a slant and wavers.
+        for i in 0..20u32 {
+            let y = [-0.6, -0.5, -0.45, -0.38][i as usize % 4];
+            step(&mut s, on(1, 3, 20.0 + (i % 3) as f32), 0.0, [0.7, y], t0 + Duration::from_millis(50 * u64::from(i)));
+        }
+        let held = s.menu.top[START_PAGE];
+        assert!((5..=8).contains(&held), "{held}");
+        // For longer it goes faster.
+        for i in 20..40u32 {
+            step(&mut s, on(1, 3, 20.0), 0.0, [0.0, -1.0], t0 + Duration::from_millis(50 * u64::from(i)));
+        }
+        assert!(s.menu.top[START_PAGE] >= held + 15);
+        // Sideways it is nothing.
+        let top = s.menu.top[START_PAGE];
+        step(&mut s, None, 0.0, [1.0, 0.3], t0 + Duration::from_secs(3));
+        assert_eq!(s.menu.top[START_PAGE], top);
+        // The trigger takes the large buttons along with the pointer, one for each it goes by.
+        (s.menu.top[START_PAGE], s.menu.cursor[START_PAGE]) = (0, 0);
+        let deep = |deep: f32| Some(MenuHit { deep, ..on(1, (deep / 3.0) as usize, 10.0).unwrap() });
+        step(&mut s, deep(10.0), 0.0, [0.0; 2], t0 + Duration::from_secs(4));
+        for (i, (at, top)) in [(10.0, 0), (9.0, 0), (7.5, 0), (6.9, 1), (4.1, 1), (3.9, 2), (6.5, 2), (7.1, 1)].into_iter().enumerate() {
+            step(&mut s, deep(at), 1.0, [0.0; 2], t0 + Duration::from_millis(4100 + 30 * i as u64));
+            assert_eq!(s.menu.top[START_PAGE], top, "at {at}");
+        }
+        assert!(!step(&mut s, deep(7.1), 0.0, [0.0; 2], t0 + Duration::from_secs(5)) && s.menu.edit.is_none());
+        // While a value is chosen the stick up or down ends that and goes on.
+        s.menu.edit = Some(0);
+        let top = s.menu.top[START_PAGE];
+        assert!(step(&mut s, None, 0.0, [0.2, -0.9], t0 + Duration::from_secs(6)));
+        assert!(s.menu.edit.is_none() && s.menu.top[START_PAGE] == top + 1);
+        // The tab that is open goes back to its top.
+        let tab = tab_columns(START_PAGE);
+        step(&mut s, on(0, 1, tab.start + 1.0), 1.0, [0.0; 2], t0 + Duration::from_secs(7));
+        assert_eq!((s.menu.page, s.menu.top[START_PAGE]), (START_PAGE, 0));
     }
 
     #[test]

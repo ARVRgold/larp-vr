@@ -590,6 +590,8 @@ pub struct MenuHit {
     pub part: usize,
     pub row: usize,
     pub column: f32,
+    /// How far below that line, in the height of a row: a large button is several.
+    pub deep: f32,
     pub slider: bool,
     /// On a value being chosen (`< value >`): whether on its right half.
     pub next: Option<bool>,
@@ -619,6 +621,7 @@ fn hit(panel: &Panel, (width, height): (u32, u32), [x, y]: [f32; 2]) -> Option<M
     let (x, y) = (local(x, width, w), local(y, height, h));
     let column = (x - look.margin as f32) / CELL_W as f32;
     let (mut bottom, mut part, mut row) = (top(panel, &look) as f32, 0, 0);
+    let mut line = bottom;
     if y < bottom || !(0.0..w as f32).contains(&x) {
         return None;
     }
@@ -635,9 +638,9 @@ fn hit(panel: &Panel, (width, height): (u32, u32), [x, y]: [f32; 2]) -> Option<M
                 let (from, long) = (f32::from(s.column), s.text.chars().count() as f32);
                 (from - 1.0..from + long + 1.0).contains(&column).then_some(column > from + 0.5 * long)
             });
-            return (r.band != Band::Rule).then_some(MenuHit { part, row, column, slider: matches!(r.band, Band::Slider { .. }), next });
+            return (r.band != Band::Rule).then_some(MenuHit { part, row, column, deep: (y - line) / look.row as f32, slider: matches!(r.band, Band::Slider { .. }), next });
         }
-        (part, row) = if r.band == Band::Rule { (part + 1, 0) } else { (part, row + 1) };
+        (part, row, line) = if r.band == Band::Rule { (part + 1, 0, bottom) } else { (part, row + 1, line) };
     }
     None
 }

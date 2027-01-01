@@ -739,7 +739,7 @@ pub(super) mod tests {
     }
 
     fn at(row: usize, column: f32) -> MenuHit {
-        MenuHit { part: 1, row, column, next: None, slider: false }
+        MenuHit { part: 1, row, column, deep: row as f32 + 0.5, next: None, slider: false }
     }
 
     #[test]

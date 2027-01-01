@@ -2245,6 +2245,10 @@ fn close(s: &mut State) {
 
 fn close_with(s: &mut State, sources: u32) {
     choice::finish(s);
+    let (push, steps, drags) = std::mem::take(&mut s.menu.pointer.seen);
+    if steps + drags > 0 || push.iter().any(|p| p.abs() > 0.2) {
+        larp_gpu::vr::log_msg(&format!("vr: menu: stick at most {push:.2?}, {steps} steps by it, {drags} by dragging"));
+    }
     s.menu.lesson.first = false;
     s.menu.slider = None;
     leave_weapon_menu(s);
