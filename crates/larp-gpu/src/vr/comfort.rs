@@ -258,6 +258,8 @@ option!(MIRROR_FRAMES, mirror_frames, set_mirror_frames, 2, 1);
 option!(EXACT_FRAMES, exact_frames, set_exact_frames, 4, 1);
 // Late Head Warp goes by the depth of such a picture itself (1), not by that of the pair after it.
 option!(EXACT_DEPTH, exact_depth, set_exact_depth, 1, 1);
+// The driver's low latency mode (`crate::reflex`) in a headset: 0 paused, 1 as set for the monitor.
+option!(VR_REFLEX, vr_reflex, set_vr_reflex, 1);
 // Somebody limp in a hand is drawn at the palm, wherever the title's physics have them by then.
 option!(BODY_IN_HAND, body_in_hand, set_body_in_hand, 1, 1);
 // Hand Prediction (`pose_lead::hand`).

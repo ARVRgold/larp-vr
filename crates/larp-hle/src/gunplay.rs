@@ -1567,8 +1567,20 @@ pub(super) fn recoil(targets: &mut [Option<Target>; 2], turn: Q, both: bool) {
     }
 }
 
-/// How often the player has fired, each pellet for one.
+/// How often the player has fired, each pellet for one, and when the last time (ms).
 static FIRED: AtomicUsize = AtomicUsize::new(0);
+static FIRED_AT: AtomicU64 = AtomicU64::new(0);
+
+/// When the title works the pump or the bolt by itself after a shot, it shakes the controller once more.
+/// Where the hand does that, this is the time (ms after the shot) to keep it still: the shot's own
+/// shaking is over after 0.4 s, the bolt's begins after 0.55 s and is as strong.
+const SHAKES: std::ops::Range<u64> = 450..1500;
+pub fn since_shot() -> u64 {
+    super::now_ms().saturating_sub(FIRED_AT.load(Relaxed))
+}
+pub fn shakes_twice() -> bool {
+    WORKED.0.load(Relaxed) != 0 && super::now_ms() < WORKED.1.load(Relaxed) && SHAKES.contains(&since_shot())
+}
 
 pub fn shots() -> u32 {
     FIRED.load(Relaxed) as u32
@@ -1579,6 +1591,7 @@ pub fn fired(weapon: usize, shot: usize) {
     let player = BASE.load(Acquire).checked_add(PLAYER_SLOT).filter(|&at| at > PLAYER_SLOT).and_then(read::<usize>);
     if player.is_some_and(|p| p >= 65536 && read::<usize>(shot + 0x50) == Some(p)) {
         FIRED.fetch_add(1, Relaxed);
+        FIRED_AT.store(super::now_ms(), Relaxed);
     }
     if vr::weapon_recoil() == 0 || !vr::larp_arms() || weapon < 65536 {
         return;

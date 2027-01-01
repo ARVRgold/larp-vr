@@ -152,10 +152,12 @@ pub fn set(mode: Mode) {
 pub fn status() -> String {
     let (wanted, paused) = effective_now();
     if paused {
-        return if WANTED.load(Relaxed) != Mode::Off as u8 {
-            "Paused while XeSS frame generation uses Intel XeLL.".to_owned()
-        } else {
+        return if WANTED.load(Relaxed) == Mode::Off as u8 {
             String::new()
+        } else if in_headset() {
+            "Paused in the headset: it times the game for the monitor.".to_owned()
+        } else {
+            "Paused while XeSS frame generation uses Intel XeLL.".to_owned()
         };
     }
     if GIVEN.load(Relaxed) != wanted {
@@ -185,7 +187,16 @@ enum Backend {
     Streamline,
 }
 
+/// Whether a headset shows the title's pictures. The driver times the sleep by the presents to the
+/// monitor: with one for every picture (the settings menu open, or a smooth picture there) it held
+/// each tick until the card had run dry and took a third of the frame rate. The headset's own pacing
+/// (`crate::vr::late_tick`) reads the input late instead.
+fn in_headset() -> bool {
+    crate::vr::active() && crate::vr::vr_reflex() == 0
+}
+
 /// Effective Reflex mode:
+/// - In a headset, pause it ([`in_headset`]).
 /// - While Intel XeSS FG is active (running its own XeLL pacer on a proxy swap
 ///   chain), pause raw NVAPI Reflex so the two sleepers do not fight over
 ///   mismatched DXGI present counts (#224).
@@ -203,6 +214,9 @@ fn effective(wanted: u8, reserved: bool, force: bool, dlss: bool) -> (u8, bool) 
 
 fn effective_now() -> (u8, bool) {
     let wanted = WANTED.load(Relaxed);
+    if in_headset() {
+        return (Mode::Off as u8, true);
+    }
     effective(wanted, crate::xefg::reserves_latency(), reflex_with_xefg(),
         wanted == Mode::Off as u8 && crate::streamline::active() && crate::dlssfg::dlss_wanted())
 }

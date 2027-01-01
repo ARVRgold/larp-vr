@@ -1797,7 +1797,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HudScale => ("VR HUD Scale", "Moves the map, messages and the F9 overlay from the edges towards the middle of the view, where you can read them. Lower is closer to the middle."),
         VrRow::Sharpening => ("VR Sharpening", "Makes edges in the picture crisper. Too much gives them bright rims."),
         VrRow::EdgeFade => ("VR Edge Vignette", "Softens the outer edge of the view, by this many degrees. While you play, Late Head Warp takes its place."),
-        VrRow::ThrottleMirror => ("Monitor Picture", "What the right eye sees, on the monitor. Smooth is for someone who watches or records; twice a second leaves all the speed to the headset."),
+        VrRow::ThrottleMirror => ("Monitor Picture", "What the right eye sees, on the monitor. Smooth is for someone who watches or records; twice a second leaves the headset a little more speed."),
         VrRow::NoNudity => ("No Nudity (CERO)", "Turns on the game's own filter for nudity and keeps the English language."),
     }
 }

@@ -2812,6 +2812,17 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
         playstation::set_levels(feedback, left_trigger, right_trigger);
     }
     if larp_gpu::vr::active() {
+        use crate::arm_ik::gunplay;
+        let twice = gunplay::shakes_twice();
+        #[cfg(feature = "lab")]
+        {
+            static LAST: AtomicU32 = AtomicU32::new(0);
+            let levels = [low, high, left_trigger, right_trigger].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
+            if LAST.swap(u32::from_le_bytes(levels), Ordering::Relaxed) != u32::from_le_bytes(levels) {
+                larp_gpu::vr::log_msg(&format!("vr: lab: shakes {levels:?} {} ms after the shot, silent={twice}", gunplay::since_shot()));
+            }
+        }
+        let [low, high, left_trigger, right_trigger] = if twice { [0.0; 4] } else { [low, high, left_trigger, right_trigger] };
         larp_gpu::vr::set_vr_rumble(low, high, left_trigger, right_trigger);
     }
     let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;

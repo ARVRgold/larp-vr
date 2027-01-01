@@ -38,8 +38,9 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Knives** point forward out of the fist and cut whatever the blade passes, without the trigger (*Knife Grip*, *Real Blades*).
 - **Grenades, bottles and knives** fly where your hand points when you pull the trigger and let go. Swing your arm as you let go and they fly that way, faster (*Real Throws*). Without a swing they fly to the crosshair.
 - **Fishing by hand:** hold the left trigger and swing the rod back and forward to cast, turn its crank with your right hand to reel in, and jerk the rod up when a fish bites (*Real Fishing*).
+- **Bolt and pump by hand** feel like yours alone: the controller no longer buzzes a second time for the bolt the game would have worked.
 - **Parachute by hand:** close a grip and pull down to open it. Then each closed hand holds a line: pull the left one to turn left, the right one to turn right, both to brake.
-- **Binoculars and other tools** also sit as the game holds them.
+- **Binoculars and other tools** also sit as the game holds them. The flashlight shines out of your fist at the thumb, and its light goes where your hand points.
 - **The wrist watch stays on the wrist**, with its dial and strap.
 - Hands meet the controllers for tall and short characters, the shirt stays in place when a hand comes near, elbows stay on their own side, clothes follow the body, and the player shows again after a scope or binoculars.
 
@@ -64,7 +65,8 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Marks lie on the ground:** blood, dirt and bullet holes no longer float a little above it (the same setting).
 - **Shadows lie on shop windows** instead of hanging in the air halfway to them (the same setting).
 - **Spray, sparks, smoke and wind** move once for both eyes, not once for each: the same drops in both, at the game's speed.
-- *Monitor Picture* shows the right eye on the desktop smoothly, for about 6 % of the frame rate, or twice a second.
+- *Monitor Picture* shows the right eye on the desktop, smoothly or twice a second. Smooth costs next to nothing now.
+- **NVIDIA Reflex is paused in the headset.** It times the game for the monitor, and held it back by a third while this menu was open or the monitor picture was smooth.
 
 **Try things out**
 - *Test Tools* bring every weapon of the game by its name, a car, a boat or a plane, and more. The vehicles come from the game's own cheats, which mark the save.

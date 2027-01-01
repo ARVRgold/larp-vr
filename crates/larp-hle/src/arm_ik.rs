@@ -3411,12 +3411,15 @@ const PISTOL_GRIP: V = [-0.021, 0.0, -0.008];
 /// the first frame.
 const KNIFE: u32 = 0x88c7_3a0d;
 const BINOCULARS: u32 = 0xfd95_dbd2;
-const KNOWN_SEATS: [(u32, Sit); 4] = [
+const KNOWN_SEATS: [(u32, Sit); 5] = [
     (BINOCULARS, ([-0.2594, 0.3651, -0.6663, 0.5962], [0.112, 0.001, -0.087])),
     (KNIFE, ([0.7694, -0.0420, -0.1886, 0.6089], [0.074, 0.025, -0.040])),
     (0xf37f_61d7, PISTOL_SEAT),
     // The title takes it into the left hand to cast, perhaps before it was ever held still.
     (0x325f_ea42, ([-0.6040, 0.2355, -0.0210, 0.7611], [0.086, 0.036, -0.027])),
+    // The flashlight: the title has its lamp at the little finger, for an arm raised to the shoulder. Here
+    // it comes out at the thumb, 35 degrees above where a gun would point: ahead with the hand lowered.
+    (0x9991_ef16, ([-0.4464, -0.0667, 0.3155, 0.8347], [0.065, -0.003, -0.041])),
 ];
 /// Other seats, seen while the thing was held still.
 struct Seen {
