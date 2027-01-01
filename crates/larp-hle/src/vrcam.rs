@@ -445,6 +445,8 @@ fn a_camera_elsewhere_is_told_from_the_eyes_and_a_scope() {
     };
     // The keypad: a look from behind, then over the shoulder up close, and back.
     assert_eq!(run(&[(0.0, 55.0, false), (1.4, 50.0, false), (0.12, 18.0, false), (0.04, 31.0, false), (0.0, 55.0, false)]), [Eyes, Away, CloseUp, CloseUp, Eyes]);
+    // The player holds up a fish: the view is lent, which counts as looking through something.
+    assert_eq!(run(&[(6000.0, 62.5, true), (2.05, 29.8, true), (2.04, 34.2, true), (0.0, 56.0, true)]), [Away, Away, Away, Eyes]);
     // Binoculars at the eyes, and a scope while lying down.
     assert_eq!(run(&[(0.0, 12.0, true), (0.3, 12.0, true)]), [Eyes, Eyes]);
     assert_eq!(run(&[(0.3, 55.0, false), (0.36, 55.0, false), (0.25, 55.0, false), (0.1, 55.0, false)]), [Eyes, Away, Away, Eyes]);
@@ -591,7 +593,10 @@ unsafe extern "C" fn propagate_cam_frame_hook(
     let cinematic = crate::vehicle::cinematic_for_view(vivr_live);
     let walks = !vivr_live && !cinematic && !photo_mode && !radial && !frame.is_null() && crate::firstperson::on()
         && larp_gpu::vr::display_mode() == 0 && crate::vehicle::seat() == crate::vehicle::Seat::None;
-    let shot = if walks { shot(frame, looks_through()) } else { Shot::Eyes };
+    // A scene the view is lent to is filmed through a narrow lens too, a few steps away. The player
+    // stands there instead and sees it as large as life.
+    let lent = crate::firstperson::lent();
+    let shot = if walks { shot(frame, looks_through() || lent) } else { Shot::Eyes };
     let in_cutscene = cinematic || shot == Shot::CloseUp;
     larp_gpu::vr::set_close_up(shot == Shot::CloseUp);
     larp_gpu::vr::set_in_cutscene(in_cutscene);
@@ -625,7 +630,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             #[cfg(feature = "lab")]
             crate::arm_ik::lab::lens(cur_fov);
             // A close-up's narrow lens is no scope: life-size, the player stands where the camera does.
-            let least = if larp_gpu::vr::life_size_cutscene() { 1.0 } else { 30.0 };
+            let least = if larp_gpu::vr::life_size_cutscene() || lent { 1.0 } else { 30.0 };
             aim_zoom = !cur_fov.is_finite() || cur_fov < least;
             // Override normal gameplay cameras (skip sniper/zoom scopes < 30 deg), allowing both widening and reduction.
             if cur_fov.is_finite() && cur_fov >= least {
