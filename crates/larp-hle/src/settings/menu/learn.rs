@@ -243,7 +243,7 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         foot.insert(9, key("Pull your hands back in water", "Swim", BOTH, "Reach ahead and pull both hands back towards you, or one after the other: you swim where you look. Keep pulling to go faster. The left stick swims as well."));
     }
     if vr::hand_fishing() != 0 {
-        foot.insert(9, key("Fishing rod", "Cast, hook, reel in", pad::LEFT_TRIGGER | pad::RIGHT_GRIP, "At the water: hold the left trigger and swing the rod back, then forward to cast. Then your left hand has it: close the right grip at the crank and turn it, slowly for a fish. Jerk the rod up when one bites."));
+        foot.insert(9, key("Fishing rod", "Cast, hook, reel in", pad::LEFT_TRIGGER | pad::RIGHT_GRIP, "At the water: hold the left trigger and swing the rod back, then forward to cast. Then your left hand has it: close the right grip at the crank and turn it slowly. One short shake is a nibble: wait. When it shakes on, jerk the rod up. Pull the rod back while the fish fights, reel while it rests."));
     }
     if vr::hand_food() != 0 {
         foot.insert(9, key("Hand to your mouth", "Eat, drink", pad::FACE, "With food or a drink in your hand: each time you bring it to your mouth you take a bite or a sip."));
@@ -1126,7 +1126,7 @@ fn gun_steps() -> Vec<Step> {
 fn fishing_steps() -> Vec<Step> {
     vec![
         holding(Tool::Rod, step("Hold left trigger, swing", "Face open water. Hold it, swing the rod in your right hand back, then forward: you cast.", pad::LEFT_TRIGGER, 0, |n| n.has_done(Did::Casts))),
-        holding(Tool::Rod, step("Right grip at the crank", "The rod is in your left hand now. Turn the crank, slowly for a fish. It bites? Jerk the rod up.", pad::RIGHT_GRIP, 0, |n| n.did[Did::Reels as usize] >= 2)),
+        holding(Tool::Rod, step("Right grip at the crank", "The rod is in your left hand now. Turn the crank slowly. A fish shakes it on and on? Jerk the rod up.", pad::RIGHT_GRIP, 0, |n| n.did[Did::Reels as usize] >= 2)),
     ]
 }
 

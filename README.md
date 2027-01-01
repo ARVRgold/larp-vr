@@ -37,7 +37,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Guns lie in the hand** the way the game's own animation holds them. *Gun Grip* brings back the earlier hold.
 - **Knives** point forward out of the fist and cut whatever the blade passes, without the trigger (*Knife Grip*, *Real Blades*).
 - **Grenades, bottles and knives** fly where your hand points when you pull the trigger and let go. Swing your arm as you let go and they fly that way, faster (*Real Throws*). Without a swing they fly to the crosshair.
-- **Fishing by hand:** hold the left trigger and swing the rod back and forward to cast, turn its crank with your right hand to reel in, and jerk the rod up when a fish bites (*Real Fishing*).
+- **Fishing by hand:** hold the left trigger and swing the rod back and forward to cast, turn its crank with your right hand to reel in, and jerk the rod up when a fish bites: one short shake is only a nibble, a bite shakes on and bends the rod. While the fish fights, pull the rod back or to a side; reel while it rests (*Real Fishing*).
 - **Bolt and pump by hand** feel like yours alone: the controller no longer buzzes a second time for the bolt the game would have worked.
 - **Parachute by hand:** close a grip and pull down to open it. Then each closed hand holds a line: pull the left one to turn left, the right one to turn right, both to brake.
 - **Binoculars and other tools** also sit as the game holds them. The flashlight shines out of your fist at the thumb, and its light goes where your hand points.

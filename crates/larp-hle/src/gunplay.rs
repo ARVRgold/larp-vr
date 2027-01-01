@@ -1277,10 +1277,13 @@ fn find_parts(skeleton: usize, parts: usize, mech: &Mech) -> Option<Parts> {
 }
 
 /// Some bones of something the title draws, by their names, where it has them now.
+#[derive(Clone)]
 pub(super) struct Bones {
-    skeleton: usize,
+    pub(super) skeleton: usize,
     active: usize,
     entries: Vec<usize>,
+    /// What the first one hangs on.
+    parent: Option<usize>,
 }
 impl Bones {
     pub(super) fn of(entity: usize, which: &[&str]) -> Option<Self> {
@@ -1294,7 +1297,45 @@ impl Bones {
         };
         let entries = which.iter().map(entry).collect::<Option<Vec<_>>>();
         vr::log_msg(&format!("vr: bones {which:?} of {total}: {entries:?}"));
-        Some(Self { skeleton, active, entries: entries? })
+        let first = which.first().and_then(|name| names.iter().position(|n| n.name == **name)).filter(|&i| i < total)?;
+        let parent = read::<i16>(table + 2 * total + 2 * first).and_then(|v| usize::try_from(v).ok()).filter(|&p| p < total && p != first);
+        let parent = parent.and_then(|p| read::<i16>(table + 2 * p)).and_then(|v| usize::try_from(v).ok()).filter(|&v| v < active);
+        Some(Self { skeleton, active, entries: entries?, parent })
+    }
+    /// Turns them about `middle`, in the thing's own axes. The others hang on the first one.
+    pub(super) fn turn(&self, turn: Q, middle: V) {
+        let Some(buffer) = read::<usize>(self.skeleton).filter(|_| read::<u32>(self.skeleton + 0x1d8) == Some(self.active as u32)) else { return };
+        if !region(buffer, 0x30 + self.active * 96, true) {
+            return;
+        }
+        let first = buffer + 0x30 + self.active * 48;
+        for (i, &entry) in self.entries.iter().enumerate() {
+            let at = (first + entry * 48) as *mut Bone;
+            // SAFETY: a bone of a live skeleton, inside its checked buffer, and the same one's own pose
+            // from which the title makes the former again.
+            unsafe {
+                let mut bone = at.read_unaligned();
+                if !valid(bone) {
+                    return;
+                }
+                let place = add(middle, qrot(turn, sub(position(bone), middle)));
+                let q = qnorm(qmul(turn, orientation(bone)));
+                bone[..4].copy_from_slice(&q);
+                bone[4..7].copy_from_slice(&place);
+                at.write_unaligned(bone);
+                if let Some(parent) = self.parent.filter(|_| i == 0) {
+                    let over = ((first + parent * 48) as *const Bone).read_unaligned();
+                    if valid(over) {
+                        let back = conj(qnorm(orientation(over)));
+                        let to = (buffer + entry * 48) as *mut Bone;
+                        let mut own = to.read_unaligned();
+                        own[..4].copy_from_slice(&qnorm(qmul(back, q)));
+                        own[4..7].copy_from_slice(&qrot(back, sub(place, position(over))));
+                        to.write_unaligned(own);
+                    }
+                }
+            }
+        }
     }
     /// Where that one is in the thing's own axes.
     pub(super) fn place(&self, which: usize) -> Option<V> {
@@ -1799,6 +1840,7 @@ static SHOWN_ON: AtomicUsize = AtomicUsize::new(0);
 /// The callback round the title's weapon drawing. As in dariulone/VI-vr-port, the bones are put
 /// again after the title's own pass.
 pub fn round_weapon_draw(entity: usize, after: bool) {
+    super::fish::show_on(entity);
     let skeleton = SHOWN_ON.load(Acquire);
     if skeleton == 0 {
         return;

@@ -1963,6 +1963,7 @@ pub unsafe fn before(s: usize, out: usize) -> Option<Restore> {
         return None;
     }
     gunplay::show(s, 4);
+    fish::show(s);
     let instance = INSTANCE.load(Acquire);
     if instance == 0 {
         return None;

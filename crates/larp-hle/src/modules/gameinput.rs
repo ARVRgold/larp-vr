@@ -2798,6 +2798,10 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if device.index != PAD {
         return;
     }
+    // SAFETY: four motor levels or nothing.
+    if let Some([low, high, ..]) = unsafe { params.as_ref() } {
+        crate::arm_ik::fish::shaken(low.max(*high));
+    }
     let feedback = Feedback::current();
     if !feedback.enabled() {
         return;
@@ -3397,6 +3401,10 @@ mod host {
             }
             if let Some([x, y]) = rod.stick {
                 (pad.right_x, pad.right_y) = (x, y);
+            }
+            // The stick itself goes before the way the rod leans.
+            if let Some([x, y]) = rod.leans.filter(|_| pad.left_x.hypot(pad.left_y) < 0.3) {
+                (pad.left_x, pad.left_y) = (x, y);
             }
         }
         if crate::arm_ik::phone_out() {

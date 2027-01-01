@@ -2,7 +2,10 @@
 //! left one, its crank on the right, and wants the left trigger held, the right one held and let go of
 //! to cast and to hook, and the right stick turned to reel. Here the left trigger readies the rod, and
 //! swinging it back and then forward with the right hand casts. Then it is in the left hand, a jerk
-//! hooks the fish, and the right hand turns the crank itself.
+//! hooks the fish, and the right hand turns the crank itself. A fish nibbles first, one short shake,
+//! and is gone if it is pulled at then. Only a jerk while it has the hook, with the rod bent and the
+//! shaking going on, gets to the title. While it fights, the title wants the left stick for where the rod
+//! pulls it: that is the way the rod leans.
 //!
 //! The crank turns as far as the stick does, whichever way. It is steered to where the hand is, so
 //! that its knob stays in the palm.
@@ -21,6 +24,10 @@ const CAST: f32 = 2.2;
 const JERK: f32 = 1.9;
 /// A rod that leans back this far begins one as well: the sine of its angle behind upright.
 const LEANS: f32 = 0.12;
+/// A rod that leans so far to a side, or back from upright, begins to pull a fish that way, and so far
+/// it pulls with all it has: sines again.
+const ASIDE: [f32; 2] = [0.17, 0.60];
+const BEHIND: [f32; 2] = [-0.05, 0.35];
 /// The title needs so long to see the trigger, and a line in the water for the fish.
 const HOLDS: Duration = Duration::from_millis(250);
 const SETTLES: Duration = Duration::from_millis(1200);
@@ -61,10 +68,62 @@ pub struct Given {
     pub ready: bool,
     pub pulls: bool,
     pub stick: Option<[f32; 2]>,
+    /// The left stick, as the rod leans, with a fish on the line.
+    pub leans: Option<[f32; 2]>,
 }
 static GIVEN: Mutex<Option<(Given, Instant)>> = Mutex::new(None);
 pub fn given() -> Option<Given> {
     GIVEN.lock().unwrap_or_else(|e| e.into_inner()).filter(|g| g.1.elapsed() < FRESH).map(|g| g.0)
+}
+
+/// The title's shaking of the pad that counts, and the longest gap in it.
+const STRONG: f32 = 0.24;
+const GAP_MS: u64 = 250;
+/// A nibble and the lure's splash are over sooner; a fish with the hook shakes for well over a second.
+const NIBBLES_MS: u64 = 120;
+/// When the strong shaking began that was felt last, and when that was ([`now_ms`], 0 never).
+static SHAKEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// A thumb spins the stick two or three times as fast as a hand turns a crank, and without that no
+/// fish is ever landed: the reel's gear while one is on the line.
+const GEAR: f32 = 2.5;
+/// The title keeps its trigger so long after the fight, for the fish to be taken out.
+const LANDS: Duration = Duration::from_millis(4000);
+/// The crank as the hand has it while the title's own turns faster: its rod, bones and angle.
+static GEARED: Mutex<Option<(usize, gunplay::Bones, f32, Instant)>> = Mutex::new(None);
+static GEARED_ON: AtomicUsize = AtomicUsize::new(0);
+/// The callbacks wherever the title has made a skeleton's pose, and round the drawing of a weapon.
+pub(super) fn show(skeleton: usize) {
+    if skeleton == 0 || skeleton != GEARED_ON.load(Relaxed) {
+        return;
+    }
+    let geared = GEARED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_, bones, angle, _)) = geared.as_ref().filter(|g| g.3.elapsed() < FRESH) else { return };
+    let Some((middle, knob)) = bones.place(0).zip(bones.place(1)) else { return };
+    let by = round(sub(knob, middle)).map_or(0.0, |there| wrapped(angle - there));
+    if by.abs() > 0.002 {
+        bones.turn(turn_about([0.0, 1.0, 0.0], by.to_degrees()), middle);
+    }
+}
+pub(super) fn show_on(entity: usize) {
+    let skeleton = GEARED_ON.load(Relaxed);
+    if skeleton != 0 && GEARED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|g| g.0 == entity) {
+        show(skeleton);
+    }
+}
+
+/// The title shakes its pad so strongly now (0 to 1).
+pub fn shaken(level: f32) {
+    if level > STRONG {
+        let now = now_ms();
+        if now.saturating_sub(SHAKEN[1].swap(now, Relaxed)) > GAP_MS {
+            SHAKEN[0].store(now, Relaxed);
+        }
+    }
+}
+/// Whether a fish has the hook: from when the shaking began until when it was felt, and now.
+fn has_hook(began: u64, felt: u64, now: u64) -> bool {
+    // With the shaking turned off in the title nobody can tell, and every jerk counts.
+    felt == 0 || felt.saturating_sub(began) > NIBBLES_MS && now.saturating_sub(felt) < 2 * GAP_MS
 }
 
 /// A line is in the water.
@@ -117,14 +176,20 @@ struct Crank {
     stick: f32,
     /// How far it went since it was last counted (radians).
     went: f32,
+    /// Where the knob is shown while the title's own goes faster.
+    shown: Option<f32>,
 }
 impl Crank {
     /// The hand is at `hand` now, the knob at `knob` (radians).
-    fn turn(&mut self, hand: Option<f32>, knob: f32) {
+    fn turn(&mut self, hand: Option<f32>, knob: f32, gear: f32) {
         let hand = hand.unwrap_or(self.hand);
-        let by = wrapped(hand - self.hand) + (wrapped(hand - knob) * PULLS).clamp(-MOST, MOST);
+        let went = wrapped(hand - self.hand);
+        let knob = self.shown.filter(|_| gear > 1.0).map_or(knob, |k| k + went);
+        let steer = (wrapped(hand - knob) * PULLS).clamp(-MOST, MOST);
+        self.shown = (gear > 1.0).then(|| wrapped(knob + steer));
+        let by = if gear > 1.0 { went * gear } else { went + steer };
         self.hand = hand;
-        self.went += by;
+        self.went += went;
         // The title's crank goes the other way round than the stick.
         self.stick = wrapped(self.stick - by);
     }
@@ -135,6 +200,12 @@ fn wrapped(a: f32) -> f32 {
 /// Where round the crank's axis something is, `None` right at it. `at` from its middle, in the rod's axes.
 fn round(at: V) -> Option<f32> {
     (at[0].hypot(at[2]) > MIDDLE).then(|| at[0].atan2(at[2]))
+}
+
+/// The left stick of a rod that leans: the sines of its angles to the right and ahead of upright.
+fn pulls_to(right: f32, ahead: f32) -> [f32; 2] {
+    let far = |v: f32, [from, to]: [f32; 2]| ((v - from) / (to - from)).clamp(0.0, 1.0);
+    [far(right.abs(), ASIDE).copysign(right), -far(-ahead, BEHIND)]
 }
 
 /// A cast: the rod goes back, and then forward.
@@ -168,6 +239,8 @@ pub(super) struct Fishing {
     /// Since when a line is in the water, and when that was last seen.
     out: Option<(Instant, Instant)>,
     hooked: Option<Instant>,
+    /// When a fish was on the line last.
+    fought: Option<Instant>,
     crank: Option<Crank>,
     /// The hand has turned the crank to the end and its grip is still closed.
     cranked: bool,
@@ -177,14 +250,14 @@ pub(super) struct Fishing {
 }
 
 impl Fishing {
-    pub(super) const NONE: Self = Self { rig: None, side: 1, path: VecDeque::new(), cast: Cast { back: None, last: None }, out: None, hooked: None, crank: None, cranked: false, reaches: false, knob: None };
+    pub(super) const NONE: Self = Self { rig: None, side: 1, path: VecDeque::new(), cast: Cast { back: None, last: None }, out: None, hooked: None, fought: None, crank: None, cranked: false, reaches: false, knob: None };
 
     /// After the title's tick, on its thread. `closed`: the right grip, which this may have; `view`: the
     /// camera.
     pub(super) fn tick(&mut self, closed: bool, view: Option<Matrix>, now: Instant) {
         let rod = ROD.lock().unwrap_or_else(|e| e.into_inner()).filter(|r| vr::hand_fishing() != 0 && arsenal::rod() && !vr::in_vehicle() && now.saturating_duration_since(r.when) < FRESH);
         let rod = rod.filter(|r| read::<u32>(r.entity + 0x9c) == Some(r.handle));
-        let Some((rod, [_, ahead, _])) = rod.zip(view.and_then(basis)) else {
+        let Some((rod, [right, ahead, _])) = rod.zip(view.and_then(basis)) else {
             if self.knob.is_some() || !self.path.is_empty() {
                 *GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 *KNOB.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -235,18 +308,23 @@ impl Fishing {
                 vr::log_msg(&format!("vr: lab: fishing: ready={ready} prompts={:?} side={}", (3..16u8).filter(|&n| offers(n)).collect::<Vec<_>>(), rod.side));
             }
         }
+        // With a fish on the line the title offers to cut it (B), and nothing else has a button then.
+        let fights = self.out.is_some() && (3..16).all(|n| offers(n) == (n == 5));
         self.cranked &= closed;
         let mut given = Given { ready, ..Given::default() };
         if let Some((since, _)) = self.out {
             self.cast = Cast::default();
             let again = self.hooked.is_none_or(|h| now.saturating_duration_since(h) > AGAIN);
-            if speed < -JERK && again && now.saturating_duration_since(since) > SETTLES {
+            let [began, felt] = [0, 1].map(|i| SHAKEN[i].load(Relaxed));
+            let fish = !fights && has_hook(began, felt, now_ms());
+            if speed < -JERK && again && now.saturating_duration_since(since) > SETTLES && fish {
                 vr::log_msg(&format!("vr: fishing: a jerk at {speed:.1} m/s"));
                 vr::pulse(rod.side, 0.5, 40);
                 self.hooked = Some(now);
             }
             given.pulls = self.hooked.is_some_and(|h| now.saturating_duration_since(h) < HOOKS);
-            given.ready |= given.pulls || rod.side == 1 && now.saturating_duration_since(since) < CHANGES;
+            // The title wants it held before the pull, also when the hand has left the crank for that.
+            given.ready |= given.pulls || fish && felt != 0 || rod.side == 1 && now.saturating_duration_since(since) < CHANGES;
         } else {
             self.hooked = None;
             let was = self.cast.back;
@@ -262,9 +340,19 @@ impl Fishing {
                 _ => {}
             }
         }
-        self.turn(&rod, axes, at, closed, now);
+        if fights {
+            self.fought = Some(now);
+        } else if offers(9) {
+            self.fought = None;
+        }
+        given.ready |= self.fought.is_some_and(|at| now.saturating_duration_since(at) < LANDS);
+        self.turn(&rod, axes, at, closed, if self.fought.is_some() { GEAR } else { 1.0 }, now);
         given.ready |= self.crank.is_some();
         given.stick = self.crank.map(|c| [c.stick.cos(), c.stick.sin()]);
+        if fights {
+            let right = unit([right[0], right[1], 0.0]).unwrap_or([0.0; 3]);
+            given.leans = Some(pulls_to(dot(axes[2], right), lean));
+        }
         *GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((given, now));
     }
 
@@ -274,7 +362,7 @@ impl Fishing {
     }
 
     /// The right hand at the crank.
-    fn turn(&mut self, rod: &Rod, axes: [V; 3], at: V, closed: bool, now: Instant) {
+    fn turn(&mut self, rod: &Rod, axes: [V; 3], at: V, closed: bool, gear: f32, now: Instant) {
         if self.rig.as_ref().is_none_or(|r| (r.0, r.1) != (rod.entity, rod.handle)) {
             self.rig = gunplay::Bones::of(rod.entity, &BONES).map(|bones| (rod.entity, rod.handle, bones));
         }
@@ -282,6 +370,7 @@ impl Fishing {
         let palm = PALM.lock().unwrap_or_else(|e| e.into_inner()).filter(|p| p.1.elapsed() < FRESH).map(|p| p.0);
         let Some(((middle, knob), palm)) = bones.zip(palm).filter(|_| self.out.is_some() && rod.side == 0) else {
             (self.crank, self.reaches, self.knob) = (None, false, None);
+            GEARED_ON.store(0, Relaxed);
             *KNOB.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return;
         };
@@ -297,7 +386,7 @@ impl Fishing {
         let side = (hand[1] - knob[1]).abs().max((hand[0] - middle[0]).hypot(hand[2] - middle[2]) - 0.07);
         self.crank = match self.crank.take() {
             Some(mut c) if closed && side < SLIPS => {
-                c.turn(angle, there);
+                c.turn(angle, there, gear);
                 if c.went.abs() > TAU {
                     c.went = 0.0;
                     outing::did(outing::Did::Reels);
@@ -306,10 +395,18 @@ impl Fishing {
             }
             None if closed && self.reaches => {
                 vr::pulse(1, 0.6, 40);
-                Some(Crank { hand: angle.unwrap_or(there), stick: 0.0, went: 0.0 })
+                Some(Crank { hand: angle.unwrap_or(there), stick: 0.0, went: 0.0, shown: None })
             }
             _ => None,
         };
+        let shown = self.crank.and_then(|c| c.shown);
+        let knob = shown.map_or(knob, |a| {
+            let far = (knob[0] - middle[0]).hypot(knob[2] - middle[2]);
+            [middle[0] + far * a.sin(), knob[1], middle[2] + far * a.cos()]
+        });
+        let geared = shown.zip(self.rig.as_ref()).map(|(a, r)| (r.0, r.2.clone(), a, now));
+        GEARED_ON.store(geared.as_ref().map_or(0, |g| g.1.skeleton), Relaxed);
+        *GEARED.lock().unwrap_or_else(|e| e.into_inner()) = geared;
         self.knob = Some((0..3).fold(at, |p, i| add(p, scale(axes[i], knob[i]))));
         *KNOB.lock().unwrap_or_else(|e| e.into_inner()) = self.crank.map(|_| (knob, now));
     }
@@ -326,6 +423,33 @@ fn latest(path: &VecDeque<(Instant, V)>) -> V {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leaning_rod_pulls_the_fish() {
+        assert_eq!(pulls_to(0.1, 0.5), [0.0, 0.0], "held ahead it pulls nowhere");
+        assert_eq!(pulls_to(0.7, 0.3), [1.0, 0.0]);
+        assert_eq!(pulls_to(-0.7, -0.4), [-1.0, -1.0]);
+        let [x, y] = pulls_to(-0.3, -0.1);
+        assert!((-0.5..-0.1).contains(&x) && (-0.6..-0.1).contains(&y), "{x} {y}");
+    }
+
+    #[test]
+    fn a_nibble_is_no_bite() {
+        // As the title shook the pad: a nibble, and 600 ms later the fish itself.
+        let strong = [1000, 1033, 1600, 1634, 1665, 1700, 1731, 1899, 1934, 2300, 2700];
+        let (mut began, mut felt) = (0, 0);
+        let mut bites = Vec::new();
+        for at in strong {
+            if at - felt > GAP_MS {
+                began = at;
+            }
+            felt = at;
+            bites.push(has_hook(began, felt, at + 10));
+        }
+        assert_eq!(bites, [false, false, false, false, false, false, true, true, true, false, false]);
+        assert!(has_hook(1600, 1899, 2300) && !has_hook(1600, 1899, 2500), "a hand is a little late");
+        assert!(has_hook(0, 0, 5000), "without any shaking every jerk counts");
+    }
 
     #[test]
     fn a_swing_back_and_forward_casts() {
@@ -347,11 +471,11 @@ mod tests {
 
     /// The title's crank goes as far as the stick, the other way round, a little late.
     fn cranked(hand: impl Fn(f32) -> f32, began: f32) -> f32 {
-        let mut c = Crank { hand: hand(0.0), stick: 0.0, went: 0.0 };
+        let mut c = Crank { hand: hand(0.0), stick: 0.0, went: 0.0, shown: None };
         let (mut knob, mut seen, mut off) = (began, VecDeque::from([0.0f32; 3]), 0.0f32);
         for i in 1..240 {
             let angle = hand(i as f32 / 60.0);
-            c.turn(Some(wrapped(angle)), wrapped(knob));
+            c.turn(Some(wrapped(angle)), wrapped(knob), 1.0);
             seen.push_back(c.stick);
             let last = seen.pop_front().unwrap();
             knob -= wrapped(seen[0] - last);
@@ -369,6 +493,26 @@ mod tests {
             assert!(off < 0.45, "{speed} rad/s: {off}");
         }
         assert!(cranked(|t| (3.0 * t).sin() * 2.0, 0.0) < 0.45);
+    }
+
+    #[test]
+    fn a_fish_is_reeled_in_faster_than_the_hand_turns() {
+        let mut c = Crank { hand: 0.0, stick: 0.0, went: 0.0, shown: None };
+        let (mut stick, mut last) = (0.0, 0.0);
+        for i in 1..=90 {
+            // The title's own knob is anywhere.
+            c.turn(Some(wrapped(0.14 * i as f32)), wrapped(i as f32), GEAR);
+            stick += wrapped(c.stick - last);
+            last = c.stick;
+        }
+        assert!((stick + 0.14 * 90.0 * GEAR).abs() < 0.01, "{stick}");
+        assert!(wrapped(c.shown.unwrap() - 0.14 * 90.0).abs() < 0.02, "the knob shown is in the hand");
+        c.turn(Some(wrapped(0.14 * 91.0)), 0.0, 1.0);
+        assert!(c.shown.is_none());
+        // And the bones turn the way the angles count.
+        let at = qrot(turn_about([0.0, 1.0, 0.0], 40.0f32), [0.05, -0.08, -0.06]);
+        let by = wrapped(round(at).unwrap() - round([0.05, -0.08, -0.06]).unwrap());
+        assert!((by.to_degrees() - 40.0).abs() < 0.1, "{by}");
     }
 
     #[test]
