@@ -3126,7 +3126,8 @@ fn show(s: &mut State) {
                 } else {
                     Tone::Later
                 };
-                let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
+                // One that came with another choice waits for the next start with it.
+                let running = if o.wanted != o.running && (o.queued.is_none() || !matches!(when, When::Now | When::Reset)) {
                     format!("This run: {}.", o.text(o.running))
                 } else {
                     super::ours_status(o.def)

@@ -796,6 +796,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     if !settled(base) {
         (s.still, s.back) = (true, None);
         larp_game::prompts::within_reach(None);
+        larp_game::prompts::on_the_crank(false);
         return;
     }
     let is = player_is(base);
@@ -847,6 +848,8 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     people::watch_scenes(base, player, own, now);
     if !s.fish.catch(base, player, own, |within| s.people.animals(base, own, within), now) {
         s.fish.tick(closed[1], frame.map(|f| f.view), own, now);
+    } else {
+        larp_game::prompts::on_the_crank(false);
     }
     s.throw.meets(base, player, |at| s.people.find(base, player, own, at), now);
     let mut presses = [false; 2];
