@@ -96,7 +96,7 @@ fn group(row: VrRow) -> usize {
         FirstPerson | DisplayMode | Resolution | StereoMode | StereoModeAdv | AsymAer | Fov | Sharpening | WorldScale | ViewTilt
         | Recenter | NonlinearOuter | NonlinearGrid | NonlinearGaze => 0,
         ReconstructionFramework | AlternateOutput | NativeOutput | OfxrMode | FgBackend | FgHalfLock | OfaResolution | AerCabinSr
-        | AerMotionRecovery | NativeDeferLists | LateTick | FreePairs | CameraPrediction | HeadLead | LateWarp | LateHands | HandBackground | HandLead | ExactFrames | AfwNear | AfwNearVeh
+        | AerMotionRecovery | NativeDeferLists | LateTick | FreePairs | CameraPrediction | HeadLead | LateWarp | LateHands | HandBackground | HandLead | ExactFrames | CleanEdges | AfwNear | AfwNearVeh
         | HybridFill | HybridReflect | SharedMotion | WaterDepth => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | LeftHandAims | VirtualStock | ManualReload
         | RevolverReload | WeaponRecoil | RifleScope | ScopeUpright | ScopeZoom | ScopeDamping | WeaponDamping | ReloadArrows | ShotgunPump | RifleBolt | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
@@ -136,9 +136,11 @@ fn large(s: &State) -> Vec<Big> {
         big(Item::Vr(VrRow::HudScale), "Map and HUD position", ["Smaller brings the map and messages closer to", "the middle, where they are easier to read."]),
         big(Item::Vr(VrRow::BodyModel), "Arms and body", ["Whether you see arms only, or arms", "and a body when you look down."]),
         big(Item::Vr(VrRow::ButtonLayout), "Button layout", BUTTON_LAYOUT),
-        big(Item::Tools, "Test tools", ["Every gun, a plane, endless ammunition", "and more, to try things out."]),
-        big(Item::Find, "Find a setting", ["By its first letter, or by what it", "is about."]),
     ]);
+    if larp_gpu::vr::test_tools() != 0 {
+        all.push(big(Item::Tools, "Test tools", ["Every gun, a plane, endless ammunition", "and more, to try things out."]));
+    }
+    all.push(big(Item::Find, "Find a setting", ["By its first letter, or by what it", "is about."]));
     all
 }
 
@@ -782,6 +784,7 @@ pub(super) mod tests {
             return;
         }
         let mut s = opened(START_PAGE);
+        larp_gpu::vr::set_test_tools(1);
         let button = stops(&lines(&s, START_PAGE)).iter().position(|stop| stop.2 == Item::Tools).unwrap();
         s.menu.cursor[START_PAGE] = button;
         act(&mut s, CONFIRM);

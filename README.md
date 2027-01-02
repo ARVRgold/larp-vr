@@ -81,9 +81,6 @@ It replaces one file, `larp.exe`, and the first time it sets the picture mode an
 - *Monitor Picture* shows the right eye on the desktop, smoothly or twice a second. Smooth costs next to nothing now.
 - **NVIDIA Reflex is paused in the headset.** It times the game for the monitor, and held it back by a third while this menu was open or the monitor picture was smooth.
 
-**Try things out**
-- *Test Tools* bring every weapon of the game by its name, a car, a boat or a plane, endless ammunition and money, and more. The vehicles come from the game's own cheats, which mark the save.
-
 **Start**
 - The stereo shader is compiled once, not at every start, and the headset shows how far the shaders are.
 
@@ -285,7 +282,7 @@ See [VR-README.md](VR-README.md) for full details, logs, and drop-in update scri
 - **[cyberpunk-vr-port (`dariulone/cyberpunk-vr-port`)](https://github.com/dariulone/cyberpunk-vr-port)** (MIT) — reading the camera's head pose for the refresh that will show the picture, the bounded, slewed horizon behind Head Latency Compensation, and the ideas of the spinning pistol, of free hands at the wheel and of the left stick as gas.
 - **[gta6-vr (`vilaherba-design/gta6-vr`)](https://github.com/vilaherba-design/gta6-vr)** (GPL-3.0-or-later) — picking up things, doors, holsters, ladders and fingers by hand.
 - **[VIPER (`viper-community/viper`)](https://github.com/viper-community/viper)** (GPL-3.0-or-later) — names and addresses of the title's commands.
-- **[GTADB.ORG landmarks data](https://map.gtadb.org)** ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) — where the places in Test Tools are; their height was measured.
+- **[GTADB.ORG landmarks data](https://map.gtadb.org)** ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) — places for testing; their height was measured.
 - **[VIVR (`thenayr/vivr`)](https://github.com/thenayr/vivr)** — Depth-based stereo warp architecture and VR design baseline; the aiming-eye and hand-marker ideas in 0.9.6. Thanks also to its forks: [zcoppola/vivr](https://github.com/zcoppola/vivr), [ytc44/vivr](https://github.com/ytc44/vivr), [shehbajdhillon/vivr](https://github.com/shehbajdhillon/vivr), [alxxqzz/vivr](https://github.com/alxxqzz/vivr), [Gaijin81/vivr](https://github.com/Gaijin81/vivr), [esp1esp1/vivr](https://github.com/esp1esp1/vivr), [mattymattmattmatt/VRVI](https://github.com/mattymattmattmatt/VRVI), [mtp-24/vivr](https://github.com/mtp-24/vivr), and [Joehoehoepi/vivr](https://github.com/Joehoehoepi/vivr).
 - **[Rivas1985 (`Rivas1985/larp-vr`)](https://github.com/Rivas1985/larp-vr)** — Tunable **RT Stereo History Fix** and **RT Reflection History** (`F10 → VR Adv`) controls and startup reflection-history inspection.
 - **[kagian2 (`kagian2/larp-vr`)](https://github.com/kagian2/larp-vr)** — Halo-free epipolar disocclusion search, 2×2 nearest-depth filtering, and adaptive footprint supersampling for Depth 3D stereo warp.
