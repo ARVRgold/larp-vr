@@ -808,7 +808,7 @@ fn weapon_steps() -> Vec<Step> {
     all
 }
 
-const PILOT: (fn(&Now) -> bool, &str) = (|n| n.air, "Get into an aircraft: menu, Test Tools, Helicopters");
+const PILOT: (fn(&Now) -> bool, &str) = (|n| n.air, "Get into a plane or a helicopter first");
 const JUMPED: (fn(&Now) -> bool, &str) = (|n| n.falls != Air::No, "Jump out of an aircraft first, high up: hold Y");
 const HANGS: (fn(&Now) -> bool, &str) = (|n| n.falls == Air::Hangs, "Open the parachute first");
 
@@ -873,7 +873,7 @@ fn flying_steps() -> Vec<Step> {
             after(PILOT, step("X or B", "Turn the nose, as the pedals do.", pad::X | pad::B, 500, |n| n.air && (n.pad.x || n.pad.b))),
         ]
     };
-    all.push(after(PILOT, step(JUMP, "High up, hold it for half a second: you jump. Test Tools, Places takes your aircraft 1,000 m up.", pad::Y, 0, |n| n.falls != Air::No)));
+    all.push(after(PILOT, step(JUMP, "High up, hold it for half a second: you jump.", pad::Y, 0, |n| n.falls != Air::No)));
     let by_hand = vr::hand_chute() != 0 && vr::one_job_per_hand();
     all.extend(if by_hand {
         vec![

@@ -21,6 +21,8 @@ const DEPTH: DXGI_FORMAT = DXGI_FORMAT_R32_FLOAT;
 const LANDED: DXGI_FORMAT = DXGI_FORMAT_R32_UINT;
 const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 const COMPUTE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+/// Readable by both.
+const EITHER: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(READ.0 | COMPUTE.0);
 const TARGET: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_RENDER_TARGET;
 
 /// The camera turned further than this (radians) from one real picture to the next: the player turned
@@ -249,7 +251,7 @@ impl Between {
         let drawn = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         let made = || texture(shape.size, FORMAT, drawn, COMPUTE);
         let deep = || texture(shape.render, DEPTH, drawn, COMPUTE);
-        let layer = || texture(shape.render.map(|v| v.div_ceil(TILE)), LAYER, drawn, READ);
+        let layer = || texture(shape.render.map(|v| v.div_ceil(TILE)), LAYER, drawn, EITHER);
         let heap = |kind, each| screen_pass::heap(device, kind, ROUNDS * 2 * each).map_err(|e| e.to_string());
         Ok(Self {
             shape,
@@ -429,43 +431,44 @@ impl Between {
                 device.CreateUnorderedAccessView(&self.landed, None, None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + (writes * step) as usize });
                 let written = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
                 list.SetDescriptorHeaps(&[Some(self.views.clone())]);
-                if picture.clean {
-                    list.ResourceBarrier(&[transition(&self.landed, READ, written)]);
-                    list.SetComputeRootSignature(&shared.root);
-                    list.SetComputeRoot32BitConstants(0, WORDS, (&raw const constants).cast(), 0);
-                    list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu + u64::from(place * PASSES * VIEWS * step) });
-                    list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu + u64::from(writes * step) });
-                    for program in &shared.lands {
-                        list.SetPipelineState(program);
-                        list.Dispatch(self.shape.render[0].div_ceil(8), self.shape.render[1].div_ceil(8), 1);
-                        list.ResourceBarrier(&[written_to(&self.landed)]);
-                    }
-                    list.ResourceBarrier(&[transition(&self.landed, written, READ)]);
-                }
                 let read = [picture.real[e], motion, depth, depth_before];
                 let turn = |a, b, x, y| {
                     let [real, motion, depth, before] = read.map(|r| transition(r, a, b));
                     [real, motion, depth, before, transition(made, x, y), transition(deep, x, y)]
                 };
-                list.ResourceBarrier(&turn(COMPUTE, READ, COMPUTE, TARGET));
+                list.ResourceBarrier(&turn(COMPUTE, EITHER, COMPUTE, TARGET));
                 list.SetGraphicsRootSignature(&shared.root);
                 list.SetGraphicsRoot32BitConstants(0, WORDS, (&raw const constants).cast(), 0);
                 let tiles = self.shape.render.map(|v| v.div_ceil(TILE));
                 for (pass, pipeline) in (0..PASSES - u32::from(!picture.deep)).zip(&shared.passes) {
                     let table = gpu + u64::from((place * PASSES + pass) * VIEWS * step);
+                    // With the tiles, before the picture is drawn from it.
+                    if pass == 2 && picture.clean {
+                        list.ResourceBarrier(&[transition(&self.landed, READ, written)]);
+                        list.SetComputeRootSignature(&shared.root);
+                        list.SetComputeRoot32BitConstants(0, WORDS, (&raw const constants).cast(), 0);
+                        list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table });
+                        list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu + u64::from(writes * step) });
+                        for program in &shared.lands {
+                            list.SetPipelineState(program);
+                            list.Dispatch(self.shape.render[0].div_ceil(8), self.shape.render[1].div_ceil(8), 1);
+                            list.ResourceBarrier(&[written_to(&self.landed)]);
+                        }
+                        list.ResourceBarrier(&[transition(&self.landed, written, READ)]);
+                    }
                     list.SetGraphicsRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table });
                     list.SetPipelineState(pipeline);
                     let own = (pass * 2) as usize;
                     if let Some([near, far]) = self.layers.get(own..own + 2) {
-                        list.ResourceBarrier(&[transition(near, READ, TARGET), transition(far, READ, TARGET)]);
+                        list.ResourceBarrier(&[transition(near, EITHER, TARGET), transition(far, EITHER, TARGET)]);
                         screen_pass::fill(list, &targets[own..own + 2], tiles, screen_pass::whole(tiles));
-                        list.ResourceBarrier(&[transition(near, TARGET, READ), transition(far, TARGET, READ)]);
+                        list.ResourceBarrier(&[transition(near, TARGET, EITHER), transition(far, TARGET, EITHER)]);
                     } else {
                         let (target, size) = if pass == 2 { (4, self.shape.size) } else { (5, self.shape.render) };
                         screen_pass::fill(list, &targets[target..=target], size, screen_pass::whole(size));
                     }
                 }
-                list.ResourceBarrier(&turn(READ, COMPUTE, TARGET, COMPUTE));
+                list.ResourceBarrier(&turn(EITHER, COMPUTE, TARGET, COMPUTE));
             }
         }
         self.round = round;

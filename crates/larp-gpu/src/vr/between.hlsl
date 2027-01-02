@@ -43,14 +43,26 @@ float2 moves(int2 texel) {
 // it is, in steps of less than a thousandth, and by how many texels it came.
 static const int FURTHEST = 255;
 static const float STEPS = 16382.0;
+// How unlike things move in a tile and around it (PS_Wide): not at all, a tile further on, or near by.
+// Where they do not, nothing has to land.
+static const float NEXT_TO = 1.0, UNLIKE = 2.0;
+float unlike(int2 texel) {
+    return far_tiles.Load(int3(texel / int(TILE), 0)).w;
+}
 [numthreads(8, 8, 1)]
 void CS_Clear(uint3 id : SV_DispatchThreadID) {
-    lands[id.xy] = 0u;
+    [branch] if (unlike(int2(id.xy)) >= NEXT_TO) lands[id.xy] = 0u;
 }
 [numthreads(8, 8, 1)]
 void CS_Land(uint3 id : SV_DispatchThreadID) {
     int2 p = int2(id.xy), last = int2(render) - 1;
     if (any(p > last)) return;
+    float4 own = far_tiles.Load(int3(p / int(TILE), 0));
+    // All of it goes the same way, to where all goes the same way.
+    [branch] if (own.w < NEXT_TO) {
+        float2 there = float2(p) + own.xy * left * render;
+        if (any(there < 0.0) || any(there >= render) || unlike(int2(there)) < NEXT_TO) return;
+    }
     int2 to = int2(floor(float2(p) + 0.5 + jitter + moves(p) * left * render)), by = to - p;
     if (any(abs(by) > FURTHEST) || any(to < 0) || any(to > last)) return;
     float near = nearness(depth.Load(int3(p, 0)).xxxx).x;
@@ -62,6 +74,11 @@ int2 whence(int2 t, uint v) {
     return t - (int2(v >> 9 & 511u, v & 511u) - 256);
 }
 bool came(int2 t, out int2 p) {
+    float4 tile = far_tiles.Load(int3(t / int(TILE), 0));
+    [branch] if (tile.w < NEXT_TO) {
+        p = t - int2(round(tile.xy * left * render));
+        return all(t >= 0) && all(t < int2(render)) && all(p >= 0) && all(p < int2(render));
+    }
     uint v = landed.Load(int3(t, 0));
     p = whence(t, v);
     return v != 0u;
@@ -101,21 +118,33 @@ Layers PS_Tiles(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
     return o;
 }
 
-// The same with the tiles around it: further for what is in front, it moves the most.
+// The same with the tiles around it: further for what is in front, it moves the most. And whether they
+// move so unlike that it is seen.
 Layers PS_Wide(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
     int2 last = int2((uint2(render) + TILE - 1) / TILE) - 1;
     Layers o;
     o.front = float4(0.0, 0.0, -1.0, 0.0);
     o.back = float4(0.0, 0.0, 1e9, 0.0);
-    [unroll] for (int y = -2; y <= 2; ++y) {
-        [unroll] for (int x = -2; x <= 2; ++x) {
+    float2 least = 1e9, most = -1e9;
+    float spread = 0.0;
+    [unroll] for (int y = -3; y <= 3; ++y) {
+        [unroll] for (int x = -3; x <= 3; ++x) {
             int3 p = int3(clamp(int2(pos.xy) + int2(x, y), 0, last), 0);
             float4 front = near_tiles.Load(p), back = far_tiles.Load(p);
+            least = min(least, min(front.xy, back.xy));
+            most = max(most, max(front.xy, back.xy));
+            spread = max(spread, front.w);
+            int away = max(abs(x), abs(y));
+            if (away > 2) continue;
             if (front.z > o.front.z) o.front.xyz = front.xyz;
             o.front.w = max(o.front.w, front.w);
-            if (max(abs(x), abs(y)) < 2 && back.z < o.back.z) o.back = back;
+            if (away < 2 && back.z < o.back.z) o.back = back;
         }
     }
+    // What is near by is a part of what is a tile further on.
+    bool near_by = any(abs((o.front.xy - o.back.xy) * left) * render > 0.5) || o.front.w * abs(left) > 1.0;
+    bool next_to = any((most - least) * abs(left) * render > 0.5) || spread * abs(left) > 1.0;
+    o.back.w = near_by ? UNLIKE : next_to ? NEXT_TO : 0.0;
     return o;
 }
 
@@ -404,15 +433,14 @@ Found search(float2 uv) {
 
 Found find(float2 uv) {
     [branch] if (clean == 0u) return search(uv);
-    int3 tile = int3(uv * render / (float)TILE, 0);
-    float4 front = near_tiles.Load(tile), back = far_tiles.Load(tile);
+    float4 back = far_tiles.Load(int3(uv * render / (float)TILE, 0));
     Found f;
     f.old = f.rest_old = false;
     f.rest = uv;
     f.much = 1.0;
     f.tint = float3(0.0, 1.0, 0.0);
     // Where everything moves alike there is nothing else to find.
-    [branch] if (any(abs((front.xy - back.xy) * left) * render > 0.5) || front.w * abs(left) > 1.0) {
+    [branch] if (back.w >= UNLIKE) {
         Over o = over(uv);
         f.at = o.at;
         f.rest = o.rest;
