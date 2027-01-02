@@ -1164,7 +1164,7 @@ float2 late_texel(float3 p)
 float late_most(int e, float2 a, float2 b, float most)
 {
     int parts = max((int)ceil(length(b - a) / 32.0), 1);
-    if (parts > 4)
+    if (parts > 10)
         return most;
     int2 n = (int2)tiles();
     float near_one = 0.0;
@@ -1175,6 +1175,20 @@ float late_most(int e, float2 a, float2 b, float most)
         near_one = max(near_one, dmap_srv.Load(int3(at.x + e * n.x, at.y + n.y, 0)));
     }
     return min(near_one * 1.03 + 0.01, most);
+}
+
+// The same of everything within 15 texels of the texel `at`.
+float late_around(int e, float2 at)
+{
+    int2 n = (int2)tiles(), tile = clamp((int2)floor(at / (float)TILE), 0, n - 1);
+    return dmap_srv.Load(int3(tile.x + e * n.x, tile.y + n.y, 0)) * 1.03 + 0.01;
+}
+
+// The `w` at which a way meets something of this inverse distance in the depth, where the way is
+// `ahead` + `grows` * `w` before it.
+float late_met(float inverse, float ahead, float grows)
+{
+    return inverse * ahead / max(1.0 - inverse * grows, 0.05);
 }
 
 // Texels of the depth that a near thing's soft edge takes up in a drawn picture. What is hidden
@@ -1272,33 +1286,63 @@ float2 late_sample(int e, float3 wr, inout int eye, inout float veil)
     float3 shift = e == 0 ? float3(asw_lx, asw_ly, asw_lz) : float3(asw_rx, asw_ry, asw_rz);
     // Nothing worth stereo is nearer than this (metres).
     static const float NEAREST = 1.0 / 0.15;
+    // So many texels of the way are looked at one by one. Of a longer one every second, or third.
+    static const float LONGEST = 128.0;
     float2 to_depth = float2((float)rw / (float)src_w, (float)rh / (float)src_h);
     float reach = length((late_pixel(wr + shift * NEAREST) - late_pixel(wr)) * to_depth);
     // Under a quarter of a depth texel even for the nearest surface.
     if (reach < 0.25)
         return late_pixel(wr);
 
-    // Nothing is nearer than this along the way.
-    float start = late_most(e, late_texel(late_seen(wr + shift * NEAREST, NEAREST)), late_texel(late_seen(wr, 1e-4)), NEAREST);
-    float texel_w = NEAREST / reach;
+    // The way from far off (0) to the nearest there can be, in texels of the depth, which lies
+    // differently if it is another picture's. The steps are the same for the pixels beside this one,
+    // or an edge would come out ragged.
+    float2 from = late_texel(late_seen(wr, 1e-4)), to = late_texel(late_seen(wr + shift * NEAREST, NEAREST));
+    float way = max(reach, length(to - from)), texel_w = NEAREST / way, step_w = texel_w * ceil(way / LONGEST);
+    // Where on the way something of that inverse distance is met: the head that looks has turned from
+    // the one that the depth counts from, and to the sides that is a tenth soon.
+    float ahead = -late_seen(wr, 0.0).z, grows = -late_seen(wr + shift, 1.0).z - ahead;
+    float start = min(late_met(late_most(e, to, from, NEAREST), ahead, grows), NEAREST);
     if (start < 0.5 * texel_w)
-        return late_pixel(wr + shift * late_inverse(e, wr + shift * (0.5 * start), 0.5 * start).x);
-    int steps = clamp((int)ceil(reach * (start / NEAREST) / 1.5), 1, 20);
-    float step_w = start / (float)steps;
-    float w = start;
+        return late_pixel(wr + shift * late_met(late_inverse(e, wr + shift * (0.5 * start), 0.5 * start).x, ahead, grows));
+    int i = (int)ceil(start / step_w);
+    float w = (float)i * step_w;
     float2 s = late_inverse(e, wr + shift * w, w);
     if (s.y <= s.x)
-        return late_pixel(wr + shift * min(s.x, 2.0 * NEAREST));
+        return late_pixel(wr + shift * min(late_met(s.x, ahead, grows), 2.0 * NEAREST));
     float gap = s.y - s.x;
     float open_w = w;    // the last point seen in front of the scene,
     float open_s = s.x;  // and the scene behind it
+    int part = i;        // the tiles have been asked down to here
+    int stretch = max((int)(1.7 * (float)TILE * texel_w / step_w), 1);
     [loop]
-    for (int i = 1; i <= steps; ++i)
+    for (int n = 0; n < 160 && i > 0; ++n)
     {
-        float next_w = start - step_w * (float)i;
-        float2 n = late_inverse(e, wr + shift * next_w, next_w);
-        float next_gap = n.y - n.x;
-        if (next_gap <= 0.0 && gap > 0.0)
+        [branch] if (i <= part && gap > 0.0)
+        {
+            // Where nothing is near enough to be met, the way is passed without a look at the depth.
+            int was = i;
+            [loop]
+            for (int m = 0; m < 16 && i > 0 && i <= part; ++m)
+            {
+                part = max(i - stretch, 0);
+                float mid_w = 0.5 * (float)(i + part) * step_w;
+                float most = late_around(e, late_texel(late_seen(wr + shift * mid_w, mid_w)));
+                i = clamp((int)ceil(late_met(most, ahead, grows) / step_w), part, i);
+            }
+            [branch] if (i < was)
+            {
+                open_w = w = (float)i * step_w;
+                s = late_inverse(e, wr + shift * w, w);
+                open_s = s.x;
+                gap = s.y - s.x;
+            }
+        }
+        --i;
+        float next_w = (float)i * step_w;
+        float2 next = late_inverse(e, wr + shift * next_w, next_w);
+        float next_gap = next.y - next.x;
+        [branch] if (gap > 0.0 && next_gap <= 0.0)
         {
             // The scene was reached in between. A slope closes the gap, an edge does not.
             float front = w, back = next_w, front_gap = gap, back_gap = next_gap;
@@ -1315,13 +1359,13 @@ float2 late_sample(int e, float3 wr, inout int eye, inout float veil)
             if (abs(mid_gap) <= 0.75 * texel_w)
                 return late_clear(e, wr + shift * mid, mid, texel_w, shift);
         }
-        if (next_gap > 0.0) { open_w = next_w; open_s = n.x; }
+        if (next_gap > 0.0) { open_w = next_w; open_s = next.x; }
         w = next_w;
         gap = next_gap;
     }
     // Hidden from the drawn eye behind a nearer edge. The other eye may have seen it.
     float across = e == 0 ? -afw_baseline : afw_baseline;
-    float other_w = open_s;
+    float other_w = late_met(open_s, ahead, grows), behind_w = other_w;
     [unroll]
     for (int o = 0; o < 2; ++o)
     {
@@ -1336,13 +1380,13 @@ float2 late_sample(int e, float3 wr, inout int eye, inout float veil)
             return late_clear(eye, dir, other_w, texel_w * length(shift) / max(length(whole), 1e-5), whole);
         }
         // The near thing itself does not belong here.
-        if (seen.x >= open_w)
+        other_w = late_met(seen.x, ahead, grows);
+        if (other_w >= open_w)
             break;
-        other_w = seen.x;
     }
     // Neither did.
     veil = 1.0;
-    return late_behind(e, wr + shift * open_s, open_s, lerp(open_s, open_w, 0.5), (flags & F_LATE_BETWEEN) != 0u ? 6.0 : 2.0 * SOFT);
+    return late_behind(e, wr + shift * behind_w, behind_w, lerp(open_s, open_w / max(ahead + grows * open_w, 0.05), 0.5), (flags & F_LATE_BETWEEN) != 0u ? 6.0 : 2.0 * SOFT);
 }
 
 // A soft patch for what no eye has seen.

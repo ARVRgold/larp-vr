@@ -398,6 +398,88 @@ fn the_warped_picture_matches_the_scene_from_the_new_head_pose() {
     }
 }
 
+/// A fence at half a metre, its posts not quite upright, with a rail that rises; bright sky and a far
+/// wall behind it, and a thick post nearer than all.
+fn fence(o: [f32; 3], dir: [f32; 3]) -> (f32, [f32; 3], u8) {
+    let at = |z: f32| {
+        let t = (z - o[2]) / dir[2];
+        (t, o[0] + t * dir[0], o[1] + t * dir[1])
+    };
+    let (t, x, _) = at(-0.4);
+    if t > 0.0 && (x - 0.31).abs() < 0.035 {
+        return (t, [0.45, 0.4, 0.33], 1);
+    }
+    let (t, x, y) = at(-0.55);
+    let post = (x + 0.06 * y + 10.0).rem_euclid(0.14) < 0.035;
+    if t > 0.0 && ((y - 0.18 - 0.1 * x).abs() < 0.03 || (post && y < 0.18 + 0.1 * x)) {
+        return (t, [0.2, 0.13, 0.08], 2);
+    }
+    let (t, x, y) = at(-12.0);
+    if t > 0.0 && y < -1.0 {
+        return (t, [0.5 + 0.1 * (x * 0.8).sin(), 0.6, 0.45], 3);
+    }
+    let high = dir[1] / -dir[2];
+    (1e3, [0.62 - 0.2 * high, 0.75 - 0.15 * high, 0.9], 4)
+}
+
+/// Pixels that show what is nowhere near there, within `by` pixels, nor a mixture of it: torn, not
+/// just a soft edge.
+fn torn(got: &[u32], want: &[(u32, f32, u8)], by: usize) -> usize {
+    let (w, h) = (EYE[0] as usize, EYE[1] as usize);
+    let part = |p: u32, k: usize| (p >> (8 * k) & 255) as i32;
+    (h / 20..h * 4 / 5)
+        .flat_map(|y| (w / 6..w * 5 / 6).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let (g, t) = (got[y * w + x], want[y * w + x].0);
+            (0..3).any(|k| (part(g, k) - part(t, k)).abs() > 24) && (0..3).any(|k| {
+                let near = (y - by..=y + by).flat_map(|j| (x - by..=x + by).map(move |i| part(want[j * w + i].0, k)));
+                let (low, high) = near.fold((255, 0), |(a, b), v| (a.min(v), b.max(v)));
+                part(g, k) < low - 24 || part(g, k) > high + 24
+            })
+        })
+        .count()
+}
+
+/// The search for what the head sees now has to find thin things close by, however fast it moves.
+#[test]
+#[ignore = "requires D3D12"]
+fn a_fence_close_by_stays_whole_when_the_head_moves() {
+    let gpu = Gpu::new();
+    let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let from = head(0.0, 0.0, [0.0; 3]);
+    let pair = drawn_of(&gpu, &from, fence);
+    let mut wrong = Vec::new();
+    for (name, now) in [
+        ("still", from),
+        ("1 cm", head(0.0, 0.0, [0.01, 0.0, 0.0])),
+        ("3 cm", head(0.0, 0.0, [0.03, 0.0, 0.0])),
+        ("-6 cm", head(0.0, 0.0, [-0.06, 0.0, 0.0])),
+        ("10 cm", head(0.0, 0.0, [0.10, 0.0, 0.0])),
+        ("turned", head(4.0, -2.0, [0.05, -0.02, 0.01])),
+    ] {
+        let mut c = constants();
+        Shift::new((from.q, Some(from.p)), (now.q, now.p), IPD, 1.0).apply(&mut c, &pair.guides, (from.q, Some(from.p)), (from.q, Some(from.p)), false, IPD, 1.0);
+        gpu.run(|list| {
+            warp.record(&gpu.device, list, &pair.color[0], Some(&pair.color[1]), Some(&pair.guides.depth[0]), None,
+                Some(&pair.guides.depth[1]), None, None, [&targets[0], &targets[1]], c, 0, 0).unwrap()
+        });
+        for e in 0..2 {
+            let (got, want) = (gpu.read(&targets[e], EYE), draw_of(&now, e, EYE, eye_view(e), fence));
+            let (mean, share) = compare(&got, &want, e, &from, &now);
+            let holes = torn(&got, &want, 3);
+            println!("fence {name:<7} eye {e}: mean {mean:.2} wrong {share:.2}% torn {holes}");
+            save(&format!("fence-{name}-{}", ["L", "R"][e]), got.into_iter());
+            save(&format!("fence-{name}-truth-{}", ["L", "R"][e]), want.iter().map(|p| p.0));
+            wrong.push((name, e, holes));
+        }
+    }
+    // Steps too far apart took half of each post away at 10 cm: 33,000. What is left, nobody has seen.
+    for (name, e, holes) in wrong {
+        assert!(holes < 2000, "{name} eye {e}: torn {holes}");
+    }
+}
+
 /// Sky and leaves behind the front edge of a car's roof, which runs nearly the way the head goes.
 fn below_a_roof(o: [f32; 3], dir: [f32; 3]) -> (f32, [f32; 3], u8) {
     let t = (-0.55 - o[2]) / dir[2];
@@ -1602,7 +1684,12 @@ fn what_one_eye_never_saw_is_taken_from_the_other() {
         })
     };
     let guides = [0, 1].map(|s| [0, 1].map(|e| guide(s, e)));
-    let real = [0.0, 1.0].map(|s| [0, 1].map(|e| gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &made_of(SRC, &|u, v| color(u, v, s, e)))));
+    // As soft across as the title's own: the post shows a little beside itself, where the depth is the wall's.
+    let soft = |u: f32, v: f32, s: f32, e: usize| -> u32 {
+        let px = [-3.0f32, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0].map(|k| (4.0 - k.abs(), color(u + k / SRC[0] as f32, v, s, e)));
+        (0..3).fold(255 << 24, |c, i| c | ((px.iter().map(|(w, c)| w * (c >> (8 * i) & 255) as f32).sum::<f32>() / 16.0).round() as u32) << (8 * i))
+    };
+    let real = [0.0, 1.0].map(|s| [0, 1].map(|e| gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &made_of(SRC, &|u, v| soft(u, v, s, e)))));
     let (rt, read) = (D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     for t in [0.5f32, 4.0 / 3.0, 5.0 / 3.0] {
         let mut wrong = [[0u32; 2]; 2];
@@ -1619,7 +1706,14 @@ fn what_one_eye_never_saw_is_taken_from_the_other() {
             let Own::Ready { images: made, .. } = show(1, Some(t)) else { panic!("no picture") };
             gpu.run(|list| unsafe { list.ResourceBarrier(&made.each_ref().map(|m| transition(m, read, rt))) });
             for (e, m) in made.iter().enumerate() {
-                let (got, want) = (gpu.read(m, SRC), made_of(SRC, &|u, v| color(u, v, t, e)));
+                let (got, want) = (gpu.read(m, SRC), made_of(SRC, &|u, v| soft(u, v, t, e)));
+                // Blue is the post's alone: none of it a little to the side of where it is now.
+                let blue = (0..got.len()).filter(|i| {
+                    let (u, v) = (((i % SRC[0] as usize) as f32 + 0.5) / SRC[0] as f32, ((i / SRC[0] as usize) as f32 + 0.5) / SRC[1] as f32);
+                    got[*i] >> 16 & 255 > 60 && ![-5.0f32, 0.0, 5.0].iter().any(|k| front(u + k / SRC[0] as f32, v, t, e))
+                }).count();
+                println!("t {t:.2} eye {e} {}: {blue} pixels of a line that stayed behind", ["alone", "both"][both]);
+                assert!(blue < 300, "t {t} eye {e}: {blue}");
                 save_of(&format!("eyes-{t:.2}-{e}-{}", ["alone", "both"][both]), SRC, got.iter().copied());
                 let off = |a: u32, b: u32| (0..3).map(|i| ((a >> (8 * i) & 255) as i32 - (b >> (8 * i) & 255) as i32).abs()).max().unwrap();
                 wrong[e] = (0..got.len()).filter(|i| (40..SRC[0] as usize - 80).contains(&(i % SRC[0] as usize)) && off(got[*i], want[*i]) > 24).count() as u32;
@@ -1630,7 +1724,7 @@ fn what_one_eye_never_saw_is_taken_from_the_other() {
             assert!(wrong[1][e] <= wrong[0][e] + 20, "t {t}: {wrong:?}");
         }
         // The post goes to the right. On its left side the left eye looks past it.
-        assert!(t < 1.0 || wrong[1][1] * 4 < wrong[0][1], "t {t}: {wrong:?}");
+        assert!(t < 1.0 || wrong[1][1] * 2 < wrong[0][1], "t {t}: {wrong:?}");
     }
 }
 
