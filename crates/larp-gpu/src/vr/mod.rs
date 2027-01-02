@@ -6657,7 +6657,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                         pose_ms_l.max(pose_ms_r));
                     let pair = between::Picture {
                         serial: pass.serial, real: [left, r], guides: &native_guides, ahead: exact_frames() & 1 == 0,
-                        marked: exact_frames() > 2, clean: clean_edges() != 0, deep: late_guides.is_some() && exact_depth() != 0,
+                        marked: exact_frames() > 2, clean: clean_edges() != 0,
+                        apart: if clean_edges() > 1 && c.tw > 0.0 { baseline / (2.0 * c.tw) } else { 0.0 }, deep: late_guides.is_some() && exact_depth() != 0,
                     };
                     let own = if exact_frames() != 0 && native_rate() > 1 && !native_dlss() {
                         between::Between::offer(&mut exact, &device, &pair)
