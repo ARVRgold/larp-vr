@@ -18,8 +18,12 @@ Install
   4. Start LarpVRLauncher.exe as always.
 
   The first time it also sets the picture mode and the hands the way this
-  version was made for. Your own settings are kept in gold-backup.
+  version was made for, and a picture size that suits your graphics card if
+  the one you have is larger. Your own settings are kept in gold-backup.
   Windows may warn about the file, because it is not signed.
+
+  If you extracted it somewhere else, it looks for LARP-VR behind your
+  shortcuts, or asks you for the folder.
 
 In the game
   Both grips + X opens the menu, and closes it.

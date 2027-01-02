@@ -3,15 +3,19 @@
 Puts LARP-VR Gold into an installed LARP-VR, or takes it out again with -Restore.
 .DESCRIPTION
 Replaces one file, larp.exe. The official one and your VR settings are copied to gold-backup
-first. The first time, the settings in recommended.ini are written into vr_settings.ini, and the
-game's hints get the names of your controllers' buttons (bindings.ini). An update leaves your
-settings alone. Nothing is downloaded, and no administrator rights are needed.
+first. The first time, the settings in recommended.ini are written into vr_settings.ini, the
+game's hints get the names of your controllers' buttons (bindings.ini), and the picture gets a size
+that suits your graphics card, if it is larger than that now. An update leaves your settings alone.
+Nothing is downloaded, and no administrator rights are needed.
 .PARAMETER Folder
-Where LARP-VR is installed. Left out, it is looked for next to this script, then asked for.
+Where LARP-VR is installed. Left out, it is looked for next to this script and behind the
+shortcuts on your desktop and in the Start menu, then asked for.
 .PARAMETER Settings
 The VR settings file. Left out, the one LARP-VR uses.
 .PARAMETER KeepSettings
-Leaves the VR settings as they are.
+Leaves the VR settings and the picture's size as they are.
+.PARAMETER Card
+The graphics card the picture's size is chosen for. Left out, the one in this computer.
 .PARAMETER Restore
 Puts the official larp.exe and the earlier VR settings back.
 .PARAMETER Yes
@@ -22,6 +26,7 @@ param(
     [string]$Folder,
     [string]$Settings = (Join-Path $env:LOCALAPPDATA 'larp\vr_settings.ini'),
     [switch]$KeepSettings,
+    [string[]]$Card,
     [switch]$Restore,
     [switch]$Yes
 )
@@ -41,17 +46,48 @@ function Test-LarpVR([string]$Path) {
     $true
 }
 
+# The folders that shortcuts to its launcher lead to.
+function Get-Linked {
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($place in 'Desktop', 'CommonDesktopDirectory', 'Programs', 'CommonPrograms') {
+        $path = [Environment]::GetFolderPath($place)
+        if (-not $path) { continue }
+        foreach ($link in Get-ChildItem -LiteralPath $path -Filter '*.lnk' -Recurse -Depth 2 -ErrorAction SilentlyContinue) {
+            $target = try { $shell.CreateShortcut($link.FullName).TargetPath } catch { '' }
+            if ($target -like '*\LarpVRLauncher.exe') { Split-Path -Parent $target }
+        }
+    }
+}
+
+# The window to choose a folder in, or the question for it where there is none.
+function Select-Folder {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        $window = New-Object System.Windows.Forms.FolderBrowserDialog -Property @{
+            Description = 'Where is LARP-VR installed? Choose the folder with LarpVRLauncher.exe in it.'; ShowNewFolderButton = $false }
+        $top = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
+        if ($window.ShowDialog($top) -eq 'OK') { return $window.SelectedPath }
+        return ''
+    } catch { return (Read-Host 'Folder').Trim().Trim('"') }
+}
+
 function Find-LarpVR {
     $here = $PSScriptRoot
     foreach ($path in @((Split-Path -Parent $here), $here)) {
         if (Test-LarpVR $path) { return $path }
     }
-    if ($Yes) { throw 'LARP-VR was not found next to this folder. Name its folder with -Folder.' }
+    $linked = @(Get-Linked | Where-Object { Test-LarpVR $_ } | Sort-Object -Unique)
+    if ($linked.Count -eq 1) {
+        Write-Host "LARP-VR is in $($linked[0])."
+        return $linked[0]
+    }
+    if ($Yes) { throw 'LARP-VR was not found. Name its folder with -Folder.' }
     Write-Host 'Where is LARP-VR installed? It is the folder with LarpVRLauncher.exe in it.'
     for ($i = 0; $i -lt 3; $i++) {
-        $path = (Read-Host 'Folder').Trim().Trim('"')
+        $path = Select-Folder
+        if (-not $path) { break }
         if (Test-LarpVR $path) { return $path }
-        Write-Host 'That folder has no complete LARP-VR in it.'
+        Write-Host "There is no complete LARP-VR in $path."
     }
     throw 'LARP-VR was not found. Install it first, start it once, then run this again.'
 }
@@ -89,6 +125,24 @@ function Write-Lines([string]$Path, [string[]]$Lines) {
     [IO.File]::WriteAllText($Path, (($Lines -join "`r`n") + "`r`n"), (New-Object Text.UTF8Encoding $false))
 }
 
+# How large the picture of one eye may be for a graphics card, with both eyes drawn for real. Tried
+# with an RTX 5070 Ti; the others by how fast they are next to it.
+$Sizes = '1920x1776', '2304x2144', '2688x2496'
+function Get-Size([string[]]$Names) {
+    $best = 0
+    foreach ($name in $Names) {
+        $size = if ($name -match 'RTX\s*(4090|5090)') { 2 }
+                elseif ($name -match 'RTX\s*(4080|5080|5070\s*Ti|4070\s*Ti\s*SUPER)|RX\s*(7900|9070\s*XT)') { 1 }
+                else { 0 }
+        if ($name -match 'Laptop|Mobile') { $size-- }
+        $best = [Math]::Max($best, $size)
+    }
+    $Sizes[$best]
+}
+function Get-Width([string]$Size) {
+    if ($Size -match '^(\d+)x\d+$') { [int]$Matches[1] } elseif ($Size -eq 'default') { 2688 } else { [int]::MaxValue }
+}
+
 # A half-written larp.exe would not start: copy beside it, check, then swap.
 function Copy-Checked([string]$From, [string]$To) {
     $part = "$To.part"
@@ -109,6 +163,9 @@ $backup = Join-Path $Folder 'gold-backup'
 $savedExe = Join-Path $backup 'larp.exe'
 $savedIni = Join-Path $backup 'vr_settings.ini'
 $bindings = Join-Path $Folder 'bindings.ini'
+# The picture's size is in the launcher's settings, and in the game's own once it was started in VR.
+$launcherIni = Join-Path (Split-Path -Parent $Settings) 'launcher_env.ini'
+$gameIni = Join-Path (Split-Path -Parent $Settings) 'data\*\settings.ini' | Get-Item -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
 $was = if (Test-Path -LiteralPath $marker) { Read-Ini $marker } else { [ordered]@{} }
 $now = Get-Hash $exe
 # An update of the official version may have replaced ours since.
@@ -127,6 +184,14 @@ if ($Restore) {
     }
     if (-not $KeepSettings -and $was['prompts'] -and (Test-Path -LiteralPath $bindings)) {
         Write-Lines $bindings @(Merge-Ini ([IO.File]::ReadAllLines($bindings)) ([ordered]@{ Prompts = $was['prompts'] }))
+    }
+    if (-not $KeepSettings) {
+        foreach ($part in @($launcherIni, 'vr_resolution', $was['picture']), @($gameIni, 'resolution', $was['game_picture'])) {
+            # Left alone if it was changed since.
+            if ($part[2] -and $part[0] -and (Test-Path -LiteralPath $part[0]) -and (Read-Ini $part[0])[$part[1]] -eq $was['picture_now']) {
+                Write-Lines $part[0] @(Merge-Ini ([IO.File]::ReadAllLines($part[0])) ([ordered]@{ $part[1] = $part[2] }))
+            }
+        }
     }
     Remove-Item -LiteralPath $marker -Force
     Write-Host ''
@@ -160,6 +225,8 @@ if (-not $isGold) {
 
 $changed = $was['settings'] -eq 'changed'
 $prompts = $was['prompts']
+$pictures = [ordered]@{}
+foreach ($key in 'picture', 'game_picture', 'picture_now') { if ($was[$key]) { $pictures[$key] = $was[$key] } }
 if (-not $KeepSettings -and -not $was.Contains('sha256')) {
     $lines = @()
     if (Test-Path -LiteralPath $Settings) {
@@ -178,13 +245,38 @@ if (-not $KeepSettings -and -not $was.Contains('sha256')) {
         }
     }
     Write-Host "Set $($values.Count) recommended VR settings. Your earlier ones are in gold-backup."
+
+    if (-not $Card) { $Card = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name) }
+    $size = Get-Size $Card
+    $launcher = if (Test-Path -LiteralPath $launcherIni) { Read-Ini $launcherIni } else { [ordered]@{} }
+    $game = if ($gameIni) { Read-Ini $gameIni } else { [ordered]@{} }
+    # What the launcher starts with when nothing was chosen.
+    $had = if ($launcher['vr_resolution']) { $launcher['vr_resolution'] } else { '3072x2848' }
+    if ((Get-Width $had) -gt (Get-Width $size)) {
+        $lines = if (Test-Path -LiteralPath $launcherIni) { [IO.File]::ReadAllLines($launcherIni) } else { @() }
+        Write-Lines $launcherIni @(Merge-Ini $lines ([ordered]@{ vr_resolution = $size }))
+        $pictures['picture'] = $had
+        $pictures['picture_now'] = $size
+        # The game's own counts more than the launcher's, if it is one for VR.
+        if ($game['resolution'] -eq $had -or $game['resolution'] -eq 'auto') {
+            Write-Lines $gameIni @(Merge-Ini ([IO.File]::ReadAllLines($gameIni)) ([ordered]@{ resolution = $size }))
+            $pictures['game_picture'] = $game['resolution']
+        }
+        $which = if ($Card) { ($Card -join ' and ') } else { 'your graphics card' }
+        Write-Host "Picture size: $size for each eye instead of $had, to suit $which."
+        Write-Host 'Not sharp enough, or not smooth enough? Change "VR Output Resolution" in the launcher.'
+    }
 }
 
 Copy-Checked $new $exe
 $state = if ($changed) { 'changed' } else { 'kept' }
 $about = @("version = $release", "sha256 = $hash", "settings = $state")
 if ($prompts) { $about += "prompts = $prompts" }
+foreach ($key in $pictures.Keys) { $about += "$key = $($pictures[$key])" }
 Write-Lines $marker $about
 Write-Host ''
 Write-Host "Done: $release is installed. Start LarpVRLauncher.exe as always."
 Write-Host 'In the game both grips + X open the menu; "Learn the controls" takes you through them.'
+if (-not $Yes -and (Read-Host 'Start the launcher now? (Y/n)') -notmatch '^[nN]') {
+    Start-Process -FilePath (Join-Path $Folder 'LarpVRLauncher.exe') -WorkingDirectory $Folder
+}
