@@ -1490,6 +1490,7 @@ pub(super) fn is_pistol(handle: u32) -> bool {
 /// Two corners, on the weapon, of what of it is no part of its own model: its magazine, and the
 /// barrel in front of a drum.
 pub(super) fn beside_model(handle: u32) -> Option<[V; 2]> {
+    let pistol = is_pistol(handle);
     let gun = GUN.lock().unwrap_or_else(|e| e.into_inner());
     let g = gun.as_ref().filter(|g| g.handle == handle)?;
     let mut all: Vec<(V, V)> = g.muzzle.iter().map(|&m| (sub(m, [0.0, 0.03, 0.03]), add(m, [0.06, 0.03, 0.03]))).collect();
@@ -1498,9 +1499,10 @@ pub(super) fn beside_model(handle: u32) -> Option<[V; 2]> {
             let r = d.chambers[..d.count].iter().map(|&c| length(sub([0.0, c[1], c[2]], [0.0, m.seat[1], m.seat[2]]))).fold(0.0, f32::max) + 0.03;
             all.push((sub(m.seat, [0.05, r, r]), add(m.seat, [0.05, r, r])));
         } else if !m.tube && !m.single {
-            // Long ones are bent to the front, and round ones are wide.
-            let foot = sub(m.seat, scale(m.up, MAGAZINE));
-            all.push((sub(foot, [0.05, 0.065, 0.0]), add(foot, [0.09, 0.065, 0.0])));
+            // Long ones are bent to the front, and round ones are wide. A pistol's are neither.
+            let (long, [back, ahead, side]) = if pistol { (PISTOL_MAGAZINE, [0.03, 0.03, 0.02]) } else { (MAGAZINE, [0.05, 0.09, 0.065]) };
+            let foot = sub(m.seat, scale(m.up, long));
+            all.push((sub(foot, [back, side, 0.0]), add(foot, [ahead, side, 0.0])));
         }
     }
     let corner = |pick: fn(f32, f32) -> f32, of: fn(&(V, V)) -> V| all.iter().map(of).reduce(|a, b| std::array::from_fn(|i| pick(a[i], b[i])));
@@ -1508,6 +1510,7 @@ pub(super) fn beside_model(handle: u32) -> Option<[V; 2]> {
 }
 /// From its seat down a long magazine reaches this far (m).
 const MAGAZINE: f32 = 0.25;
+const PISTOL_MAGAZINE: f32 = 0.20;
 
 /// A blade or a club: one of the title's weapons, without a barrel or rounds.
 pub(super) fn is_melee(handle: u32) -> bool {

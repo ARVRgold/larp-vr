@@ -189,19 +189,23 @@ fn weapon(c: &Carried) -> Option<Crate> {
     let [x, y, z, _, a, b, d] = read::<usize>(c.entity.checked_add(0x20)?).and_then(model_bounds)?;
     let (mut middle, mut least) = ([x, y, z], [a, b, d]);
     let size = c.hold.size;
-    if gunplay::is_gun(c.handle) && !gunplay::is_pistol(c.handle) {
-        // Its stock, sight and what is on the muzzle are models of their own.
-        let most = sub(scale(middle, 2.0), least);
-        // A stock folded over the top stands up furthest.
-        let most = [most[0] + 0.08, most[1], most[2].max(0.17)];
-        least = [least[0].min(-0.36), least[1], least[2].min(-0.13)];
+    let pistol = gunplay::is_pistol(c.handle);
+    let spins = pistol && spin::turned(c.handle).is_some();
+    if gunplay::is_gun(c.handle) && !spins {
+        // Its stock, sight, magazine and what is on the muzzle are models of their own.
+        let mut most = sub(scale(middle, 2.0), least);
+        if !pistol {
+            // A stock folded over the top stands up furthest.
+            most = [most[0] + 0.08, most[1], most[2].max(0.17)];
+            least = [least[0].min(-0.36), least[1], least[2].min(-0.13)];
+        }
         let [low, high] = gunplay::beside_model(c.handle).unwrap_or([least, most]);
         least = std::array::from_fn(|i| least[i].min(low[i]));
         let most: V = std::array::from_fn(|i| most[i].max(high[i]));
         middle = scale(add(least, most), 0.5);
     }
     let mut half = sub(middle, least).map(|v| v * size + ROUND);
-    if gunplay::is_pistol(c.handle) && spin::turned(c.handle).is_some() {
+    if spins {
         // It spins on the finger.
         half = [half[0].max(half[2]); 3];
     }
