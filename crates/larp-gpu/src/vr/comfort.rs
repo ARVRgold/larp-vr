@@ -287,8 +287,6 @@ option!(EXACT_DEPTH, exact_depth, set_exact_depth, 1, 1);
 option!(CLEAN_EDGES, clean_edges, set_clean_edges, 2, 2);
 // The field of view: as large as this headset shows (1, `view_tilt::whole`), or the chosen number (0).
 option!(WHOLE_VIEW, whole_view, set_whole_view, 1, 1);
-// The menu has the test tools: five pulls of the trigger on its name show them or hide them again.
-option!(TEST_TOOLS, test_tools, set_test_tools, 1);
 // The driver's low latency mode (`crate::reflex`) in a headset: 0 paused, 1 as set for the monitor.
 option!(VR_REFLEX, vr_reflex, set_vr_reflex, 1);
 // Somebody limp in a hand is drawn at the palm, wherever the title's physics have them by then.

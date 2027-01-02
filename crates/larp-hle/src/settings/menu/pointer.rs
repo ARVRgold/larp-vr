@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use larp_gpu::overlay::MenuHit;
 use larp_gpu::vr;
 
-use crate::arm_ik::testing::{self, Tool};
 use super::{
     ABOUT_ROWS, BACK, CLOSE_AT, CONFIRM, CONTROLS_PAGE, DOWN, LEARN_PAGE, LEFT, REPEAT_AFTER, REPEAT_EVERY, RIGHT, START_PAGE, State, VISIBLE,
     VR_ADV_PAGE, VR_PAGE, act_on, choice, control_rows, fov, leave_weapon_menu, on_page, start, tab_columns, tabs, vr_choices, vr_rows_shown,
@@ -16,10 +15,6 @@ use super::{
 const PULL: f32 = 0.6;
 const LET_GO: f32 = 0.35;
 const PUSH: f32 = 0.5;
-/// The menu's name ends before this column. So often, each so soon after the last, is no accident.
-const NAME_ENDS: f32 = 18.0;
-const TIMES: u32 = 5;
-const IN_A_ROW: Duration = Duration::from_millis(1500);
 /// The stick scrolls from here on, and goes on until it is back here.
 const SCROLLS: f32 = 0.4;
 const SCROLLED: f32 = 0.25;
@@ -58,8 +53,6 @@ pub(super) struct Pointer {
     pull: Option<Pull>,
     /// What the trigger or stick holds, when it does it again, and since when it does.
     again: Option<(u32, Instant, Instant)>,
-    /// How often the trigger was pulled on the menu's name, and when last.
-    name: Option<(u32, Instant)>,
     /// For the log: how far the stick was pushed, how often the list moved by it, and how often by a drag.
     pub(super) seen: ([f32; 2], u32, u32),
 }
@@ -279,9 +272,6 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
     };
     if hit.part == 0 {
         s.menu.pointer.on = None;
-        if pulled && hit.row == 0 && hit.column < NAME_ENDS {
-            return named(s, now) || lit;
-        }
         let tab = tabs().iter().copied().find(|&i| hit.row == 1 && tab_columns(i).contains(&hit.column));
         return match tab {
             // It begins at its top, also the one that is open already.
@@ -312,27 +302,6 @@ fn step(s: &mut State, hit: Option<MenuHit>, trigger: f32, stick: [f32; 2], now:
     }
     let other = ended != Some(s.menu.cursor[page]);
     pull(s, hit, row.is_some() && other, pulled) || moved || lit
-}
-
-/// The trigger was pulled on the menu's name: so often in a row, and the test tools are there or gone.
-fn named(s: &mut State, now: Instant) -> bool {
-    let times = s.menu.pointer.name.filter(|n| now.saturating_duration_since(n.1) < IN_A_ROW).map_or(1, |n| n.0 + 1);
-    s.menu.pointer.name = (times < TIMES).then_some((times, now));
-    if times < TIMES {
-        return false;
-    }
-    let on = vr::test_tools() == 0;
-    if !on {
-        // What nobody can see any more does nothing either.
-        Tool::ALL.into_iter().filter(|tool| tool.stays()).for_each(|tool| testing::set(tool, false));
-    }
-    vr::set_test_tools(u32::from(on));
-    vr::save_settings();
-    leave_weapon_menu(s);
-    (s.menu.page, s.menu.edit) = (START_PAGE, None);
-    (s.menu.top, s.menu.cursor) = Default::default();
-    s.menu.note = Some(if on { "Test tools are on: a large button below leads to them." } else { "Test tools are hidden." }.to_owned());
-    true
 }
 
 /// The trigger was pulled: on the list it is a press when it is let go of.
@@ -439,45 +408,25 @@ mod tests {
     }
 
     #[test]
-    fn five_pulls_on_the_name_show_the_test_tools_and_five_more_hide_them() {
-        if !start::tests::in_headset() {
+    fn the_menu_has_nothing_to_cheat_with() {
+        if !start::tests::in_headset() || crate::arm_ik::testing::MENU {
             return;
         }
         let mut s = start::tests::opened(START_PAGE);
-        let there = |s: &State| {
-            let big = start::lines(s, START_PAGE).iter().any(|l| matches!(l, start::Line::Big(b) if b.iter().any(|b| b.item == start::Item::Tools)));
-            let row = vr_rows_shown(s, VR_ADV_PAGE).iter().any(|r| matches!(r, super::super::VrRow::Test(_)));
-            assert_eq!(big, row);
-            big
-        };
+        // Pulls on the menu's name do nothing either.
         let t0 = Instant::now();
-        let mut at = 0;
-        let mut pulls = |s: &mut State, times: u32, each: u64| {
-            for _ in 0..times {
-                at += each;
-                step(s, on(0, 0, 8.0), 1.0, [0.0; 2], t0 + Duration::from_millis(at));
-                step(s, on(0, 0, 8.0), 0.0, [0.0; 2], t0 + Duration::from_millis(at + 50));
-            }
-        };
-        assert!(!there(&s));
-        pulls(&mut s, 4, 400);
-        assert!(!there(&s) && s.menu.note.is_none());
-        // Too late for the fifth, and slow ones never are five in a row.
-        pulls(&mut s, 7, 2000);
-        assert!(!there(&s));
-        pulls(&mut s, 4, 400);
-        assert!(there(&s) && s.menu.page == START_PAGE && s.menu.note.is_some());
-        testing::set(Tool::Unhurt, true);
-        pulls(&mut s, 5, 400);
-        assert!(!there(&s) && !testing::is_on(Tool::Unhurt));
-        // Nothing in the menu speaks of them.
-        s.menu.note = None;
+        for i in 0..12 {
+            step(&mut s, on(0, 0, 8.0), 1.0, [0.0; 2], t0 + Duration::from_millis(400 * i));
+            step(&mut s, on(0, 0, 8.0), 0.0, [0.0; 2], t0 + Duration::from_millis(400 * i + 50));
+        }
+        assert!(!vr_rows_shown(&s, VR_ADV_PAGE).iter().any(|r| matches!(r, super::super::VrRow::Test(_))));
         for page in [START_PAGE, LEARN_PAGE] {
+            assert!(!start::lines(&s, page).iter().any(|l| matches!(l, start::Line::Big(b) if b.iter().any(|b| b.item == start::Item::Tools))));
             s.menu.page = page;
             for top in 0..60 {
                 (s.menu.top[page], s.menu.cursor[page]) = (top, top);
                 let said = format!("{:?}", start::panel(&s)).to_lowercase();
-                assert!(!said.contains("test tool"), "{page} {top}");
+                assert!(!["test tool", "endless", "never hurt", "no police"].iter().any(|word| said.contains(word)), "{page} {top}");
             }
         }
     }

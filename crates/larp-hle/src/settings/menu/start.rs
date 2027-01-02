@@ -11,13 +11,14 @@ use super::{
     pointer, row, rule, span, turn_page, vr_choices, vr_current_idx, vr_row_meta, vr_rows_for, vr_value_at, vr_when, when_text,
 };
 
+use crate::arm_ik::testing;
 use crate::settings::{NATIVE_SIZE, When};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Item {
     /// To the page about the controls.
     Learn,
-    /// Down to the test tools.
+    /// Down to the test tools, in a build that has them.
     Tools,
     /// Down to the two lines below, which lead to every setting.
     Find,
@@ -87,7 +88,7 @@ const GROUPS: [&str; 8] = [
     "Screen, HUD and comfort",
     "Graphics detail and ray tracing",
     "World, content and diagnosis",
-    "Test tools: weapons, vehicles, no danger",
+    if testing::MENU { "Test tools: weapons, vehicles, no danger" } else { "" },
 ];
 
 fn group(row: VrRow) -> usize {
@@ -137,7 +138,7 @@ fn large(s: &State) -> Vec<Big> {
         big(Item::Vr(VrRow::BodyModel), "Arms and body", ["Whether you see arms only, or arms", "and a body when you look down."]),
         big(Item::Vr(VrRow::ButtonLayout), "Button layout", BUTTON_LAYOUT),
     ]);
-    if larp_gpu::vr::test_tools() != 0 {
+    if testing::MENU {
         all.push(big(Item::Tools, "Test tools", ["Every gun, a plane, endless ammunition", "and more, to try things out."]));
     }
     all.push(big(Item::Find, "Find a setting", ["By its first letter, or by what it", "is about."]));
@@ -780,11 +781,10 @@ pub(super) mod tests {
 
     #[test]
     fn one_large_button_goes_down_to_the_test_tools() {
-        if !in_headset() {
+        if !in_headset() || !testing::MENU {
             return;
         }
         let mut s = opened(START_PAGE);
-        larp_gpu::vr::set_test_tools(1);
         let button = stops(&lines(&s, START_PAGE)).iter().position(|stop| stop.2 == Item::Tools).unwrap();
         s.menu.cursor[START_PAGE] = button;
         act(&mut s, CONFIRM);

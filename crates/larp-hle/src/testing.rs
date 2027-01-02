@@ -1,5 +1,7 @@
-//! To try things out (F10, "Test tools"): a weapon or a vehicle at once, ammunition that does not run
-//! out, a player nobody hurts and police that does not come. The switches last until the game ends.
+//! What the practice hands out (`outing.rs`): a weapon or a vehicle at once, ammunition that does not run
+//! out, a player nobody hurts and police that does not come. Outside the practice nothing of it can be
+//! had. Only a build with the feature `test-tools` has it in the menu as well, to try things out; there
+//! the switches last until the game ends.
 //! What was given is the title's from then on: it saves the weapons, and it notes in the
 //! save that a vehicle came by a cheat.
 //!
@@ -45,6 +47,14 @@ pub enum Tool {
 }
 use Tool::*;
 
+/// The menu has them.
+pub const MENU: bool = cfg!(feature = "test-tools");
+
+/// Whether this may be had now: in the practice, which loads the game that was saved before it.
+fn may(tool: Tool) -> bool {
+    MENU || outing::gives() && !matches!(tool, Travel | Fireworks | Money)
+}
+
 impl Tool {
     pub const ALL: [Self; 23] = [Pistol, Revolver, Smg, Rifle, Shotgun, Sniper, MachineGun, Launcher, Car, Motorcycle, Boat, Plane, Helicopter, Travel, Ammo, Unhurt, Police, Fireworks, Thrown, Blade, Rod, Glasses, Money];
 
@@ -61,6 +71,9 @@ impl Tool {
     pub fn about(self) -> (&'static str, &'static str, &'static str) {
         const KEEPS: &str = "Go through the list, then confirm the one you want. It goes to a free place on your body and stays in your save game. With no place free you drop the gun of that kind that is in your hand.";
         const COMES: &str = "Go through the list, then confirm the one you want. It appears about ten metres ahead of you, so face open ground. The game notes that a cheat was used.";
+        if !MENU {
+            return ("", "", "");
+        }
         match self {
             Pistol => ("Pistols", KEEPS, "Choose One"),
             Revolver => ("Revolvers", KEEPS, "Choose One"),
@@ -184,6 +197,9 @@ static SAID: Mutex<Option<(Tool, &'static str)>> = Mutex::new(None);
 
 /// One of its guns or vehicles, after the title's next tick.
 pub fn ask(tool: Tool, which: usize) {
+    if !may(tool) {
+        return;
+    }
     LOST.store(0, Release);
     if let Some(&(hash, _)) = tool.guns().get(which) {
         say(tool, "Coming");
@@ -198,7 +214,7 @@ pub fn ask(tool: Tool, which: usize) {
 }
 
 pub fn set(tool: Tool, on: bool) {
-    if on {
+    if on && may(tool) {
         ON.fetch_or(tool.bit(), std::sync::atomic::Ordering::AcqRel);
     } else {
         ON.fetch_and(!tool.bit(), std::sync::atomic::Ordering::AcqRel);
@@ -302,6 +318,8 @@ pub(super) fn arrived() -> bool {
 pub(super) fn stay() {
     *GOING.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *CALLED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *CAME.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 const SETTLES_IN: f32 = 2.5;
 /// How long the ground there may take to load (s). Who falls this far below it (m) is put back.
@@ -558,9 +576,11 @@ pub fn tick() {
     static WAS: AtomicU32 = AtomicU32::new(0);
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let base = BASE.load(Acquire);
-    // For test runs without the menu.
-    static FROM_START: OnceLock<()> = OnceLock::new();
-    FROM_START.get_or_init(|| set(Unhurt, is_on(Unhurt) || std::env::var_os("LARP_NO_DAMAGE").is_some_and(|v| v == "1")));
+    if MENU {
+        // For test runs without the menu.
+        static FROM_START: OnceLock<()> = OnceLock::new();
+        FROM_START.get_or_init(|| set(Unhurt, is_on(Unhurt) || std::env::var_os("LARP_NO_DAMAGE").is_some_and(|v| v == "1")));
+    }
     let (on, was) = (ON.load(Acquire), WAS.load(Acquire));
     let waits = CALLED.lock().unwrap_or_else(|e| e.into_inner()).is_some() || CAME.lock().unwrap_or_else(|e| e.into_inner()).is_some() || WANTED.lock().unwrap_or_else(|e| e.into_inner()).is_some() || GOING.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     if base == 0 || ((on | was) == 0 && !waits) {
@@ -585,7 +605,7 @@ pub fn tick() {
     give_wanted(base, player, id);
     let_it_down(base, player);
     go(base, player);
-    if (on | was) & Fireworks.bit() != 0 && !fireworks::tick(base, player, on & Fireworks.bit() != 0) {
+    if MENU && (on | was) & Fireworks.bit() != 0 && !fireworks::tick(base, player, on & Fireworks.bit() != 0) {
         set(Fireworks, false);
     }
     // The title sets some of these again.
@@ -609,7 +629,7 @@ pub fn tick() {
     if on & Ammo.bit() != 0 && arsenal::known(base) {
         refill(base, id);
     }
-    if on & Money.bit() != 0 {
+    if MENU && on & Money.bit() != 0 {
         cash(base, id, PURSE);
     }
     if changed(Police) && known(base, MOST_WANTED) && known(base, FORGIVE) {
@@ -634,7 +654,7 @@ mod tests {
     fn every_tool_does_one_thing() {
         for t in Tool::ALL {
             assert_eq!([t.stays(), !t.guns().is_empty(), !t.rides().is_empty(), !t.spots().is_empty()].iter().filter(|x| **x).count(), 1, "{t:?}");
-            assert_eq!(t.about().2.is_empty(), t.stays(), "{t:?}");
+            assert_eq!(t.about().2.is_empty(), t.stays() || !MENU, "{t:?}");
         }
     }
 
@@ -651,7 +671,22 @@ mod tests {
     }
 
     #[test]
+    fn without_the_menu_only_the_practice_gives_anything() {
+        if MENU {
+            return;
+        }
+        for t in Tool::ALL {
+            (set(t, true), ask(t, 0));
+            assert!(!is_on(t) && said(t).is_none() && t.about() == ("", "", ""), "{t:?}");
+        }
+        assert!(WANTED.lock().unwrap().is_none() && CALLED.lock().unwrap().is_none() && arrived());
+    }
+
+    #[test]
     fn a_switch_stays_until_it_is_turned_off() {
+        if !MENU {
+            return;
+        }
         set(Police, true);
         assert!(is_on(Police) && !is_on(Unhurt));
         set(Police, false);

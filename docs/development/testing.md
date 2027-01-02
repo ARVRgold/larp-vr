@@ -19,7 +19,7 @@ For a user-facing change walk the real interaction when authorized. Test keyboar
 
 To see the player's own body in VR from outside, start with `LARP_VR_OUTSIDE=<file>`. While the file holds five numbers, "right ahead up" in metres and "yaw pitch" in degrees, the view stands that far from the eyes. The body stays where the headset and hands have it.
 
-In a test run started with `LARP_NO_DAMAGE=1` nothing hurts the player.
+A build with `--features test-tools` has weapons, vehicles and switches against danger in the headset's menu, to try things out, and nothing hurts the player in a run started with `LARP_NO_DAMAGE=1`. Never publish such a build.
 
 For a rifle's scope (*Rifle Scope*), check both ways to open it. Raised to the eye, the round window is where the rifle points: turn the rifle and the window and its picture go with it, turn the head and it stays. Opened with the left grip or the trigger, the window is in the middle of the view with a level horizon, and only its picture follows the rifle. Both eyes have the same picture, with the cross infinitely far away. A shot lands on the cross at every zoom. `vr.log` has a line `scope open=` for each time it opens or closes, with the eye's distance from the rear lens.
 

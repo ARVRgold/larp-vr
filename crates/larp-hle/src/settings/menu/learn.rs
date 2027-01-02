@@ -13,7 +13,7 @@ use larp_gpu::vr;
 
 use crate::arm_ik::chute::{self, Air, Lines};
 use crate::arm_ik::outing::{self, Did, Scene, Status};
-use crate::arm_ik::testing::Tool;
+use crate::arm_ik::testing::{self, Tool};
 use super::start::{BUTTON_LAYOUT, Big, Item, Line};
 use super::{ControlRow, LEARN_PAGE, State, VrRow, close, row, rule, span, wrap};
 
@@ -538,7 +538,7 @@ pub(super) fn view(s: &State, item: Item) -> (&'static str, String, String) {
         Item::Course(_) => ("", String::new(), AWAY_FROM_IT.into()),
         Item::Practice => ("", s.menu.lesson.practice.as_ref().map_or(String::new(), Practice::place), AWAY_FROM_IT.into()),
         Item::Learn => ("", String::new(), "Opens the page with every button. Start there if you are new to this mod.".into()),
-        Item::Tools => ("", String::new(), "Goes down to them: weapons and vehicles at once, ammunition that does not run out, no danger and no police.".into()),
+        Item::Tools => ("", String::new(), if testing::MENU { "Goes down to them: weapons and vehicles at once, ammunition that does not run out, no danger and no police." } else { "" }.into()),
         Item::Find => ("", String::new(), "Goes down to the alphabet and to what the settings are about. Choose one and the settings for it follow.".into()),
         _ => ("", String::new(), String::new()),
     }

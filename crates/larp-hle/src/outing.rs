@@ -194,6 +194,10 @@ const AUTOSAVE_NAME: &str = "SARC0015";
 pub(crate) fn holds_back(container: &str) -> bool {
     is_a_game(container) && HELD_BACK.load(Acquire)
 }
+/// Whether the practice may hand things out: the title saves nothing until it has loaded its own save again.
+pub(super) fn gives() -> bool {
+    HELD_BACK.load(Acquire)
+}
 /// One slot of "Load Game". The others keep the settings and the like.
 fn is_a_game(container: &str) -> bool {
     container.starts_with("SARC")
@@ -238,7 +242,7 @@ enum Lays {
 struct State {
     stage: Status,
     since: Instant,
-    /// The test tools' switches as they were.
+    /// The switches (`testing.rs`) as they were.
     tools: [bool; 3],
     /// Where the player's own weapons belong on the body.
     worn: Vec<(u32, usize)>,

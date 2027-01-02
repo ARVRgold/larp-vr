@@ -50,6 +50,9 @@ tracy = ["larp-tracy/tracy"]
 aftermath = ["larp-hle/aftermath"]
 # Calls the title's own functions from a file (`larp-hle` `lab.rs`), for finding out what they do.
 lab = ["larp-hle/lab"]
+# Weapons, vehicles and switches against danger in the headset's menu, for trying things out. Never in
+# a build that is given to others.
+test-tools = ["larp-hle/test-tools"]
 # Periodically flush LLVM PGO counters during -Cprofile-generate training runs
 # (VODKA exits via TerminateProcess so atexit handlers do not run).
 pgo-flush = []

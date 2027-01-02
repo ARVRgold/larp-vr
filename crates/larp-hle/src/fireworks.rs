@@ -1,4 +1,4 @@
-//! Fireworks (F10, "Test tools"): the title's own sparkling explosions high over the place one looks
+//! Fireworks (only with the feature `test-tools`): the title's own sparkling explosions high over the place one looks
 //! at, without harm. The command and its arguments are from viper-community/viper (GPL-3.0-or-later).
 use super::*;
 

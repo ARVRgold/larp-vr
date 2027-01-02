@@ -683,7 +683,7 @@ fn vr_rows_for(page: usize) -> Vec<VrRow> {
                 VrRow::CleanEdges => native && larp_gpu::vr::native_rate() > 1 && !larp_gpu::vr::native_dlss() && larp_gpu::vr::exact_frames() != 0,
                 VrRow::RtPerEye => !native && larp_gpu::xr::supported_mode(),
                 VrRow::AsymAer => larp_gpu::vr::stereo_mode() == 8,
-                VrRow::Test(_) => larp_gpu::vr::test_tools() != 0,
+                VrRow::Test(_) => testing::MENU,
                 VrRow::LateTick | VrRow::FreePairs => native,
                 VrRow::RtHistoryFix | VrRow::RtReflHistory => {
                     !native && (!larp_gpu::xr::supported_mode() || !larp_gpu::vr::rt_per_eye())
