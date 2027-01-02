@@ -33,6 +33,12 @@ pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716
 // The game's saved horizontal inversion can differ between profiles.
 // Correct the final look delta, leaving the raw pad, menus and walking alone.
 static VR_TURN_X: AtomicU32 = AtomicU32::new(0);
+static LAST_MOUSE_MOVE_US: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn mouse_recently_moved() -> bool {
+    let last = LAST_MOUSE_MOVE_US.load(Ordering::Relaxed);
+    last != 0 && now_us().saturating_sub(last) < 150_000
+}
 pub(crate) fn record_vr_turn(x: f32) {
     VR_TURN_X.store(x.to_bits(), Ordering::Relaxed);
     STEPS.lock().unwrap_or_else(|e| e.into_inner()).stick(x, std::time::Instant::now());
@@ -494,6 +500,9 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     } else {
         take_delta(block as usize, now_ms, scale)
     };
+    if dx != 0 || dy != 0 {
+        LAST_MOUSE_MOVE_US.store(now_us(), Ordering::Relaxed);
+    }
     if dx == 0 && dy == 0 && vr_dh == 0.0 && vr_dp == 0.0 && !vr_head_live {
         return;
     }
@@ -503,9 +512,10 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
             // RAGE axes: mouse right turns clockwise (heading down), mouse
             // up (dy < 0) raises the pitch.
             let dh = -(dx as f32) * sens * sx + vr_dh;
-            let vr_fp_pitch_lock = vr_head_live
-                && !larp_gpu::vr::third_person_active()
+            let vr_fp_on_foot = vr_head_live
+                && (!larp_gpu::vr::third_person_active() || larp_gpu::vr::zoom_fov_deg().is_some())
                 && !larp_gpu::vr::in_vehicle();
+            let vr_fp_pitch_lock = vr_fp_on_foot && !larp_gpu::vr::scope_stick_pitch_unlocked();
             let dp = if vr_fp_pitch_lock {
                 // In First-Person VR head tracking, disable vertical stick/mouse pitch so only real head pitch drives up/down.
                 vr_dp
@@ -515,8 +525,8 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
             let heading = (block as *mut u8).cast::<f32>();
             let pitch = (block as *mut u8).add(0x04).cast::<f32>();
             let (h, p) = (heading.read_unaligned(), pitch.read_unaligned());
-            let steps = larp_gpu::vr::snap_step().filter(|_| vr_fp_pitch_lock);
-            let h = if larp_gpu::vr::synced_freeze_active() || !vr_fp_pitch_lock {
+            let steps = larp_gpu::vr::snap_step().filter(|_| vr_fp_on_foot);
+            let h = if larp_gpu::vr::synced_freeze_active() || !vr_fp_on_foot {
                 h
             } else if let Some(step) = steps {
                 // Instead of the title's own turn.

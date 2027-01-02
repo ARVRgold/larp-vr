@@ -93,13 +93,13 @@ const GROUPS: [&str; 8] = [
 fn group(row: VrRow) -> usize {
     use VrRow::*;
     match row {
-        FirstPerson | DisplayMode | Resolution | StereoMode | StereoModeAdv | AsymAer | Fov | Sharpening | WorldScale | ViewTilt
+        FirstPerson | DisplayMode | Resolution | AutoResScale | StereoMode | StereoModeAdv | AsymAer | Fov | Sharpening | WorldScale | ViewTilt
         | Recenter | NonlinearOuter | NonlinearGrid | NonlinearGaze => 0,
         ReconstructionFramework | AlternateOutput | NativeOutput | OfxrMode | FgBackend | FgHalfLock | OfaResolution | AerCabinSr
         | AerMotionRecovery | NativeDeferLists | LateTick | FreePairs | CameraPrediction | HeadLead | LateWarp | LateHands | HandBackground | HandLead | ExactFrames | AfwNear | AfwNearVeh
         | HybridFill | HybridReflect | SharedMotion | WaterDepth => 1,
         TrackedHands | WristPitch | BodyModel | BodyTurn | HeldSize | PistolSize | WeaponSeat | WeaponCalibration | TwoHandGrab | LeftHandAims | VirtualStock | ManualReload
-        | RevolverReload | WeaponRecoil | RifleScope | ScopeUpright | ScopeZoom | ScopeDamping | WeaponDamping | ReloadArrows | ShotgunPump | RifleBolt | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
+        | RevolverReload | WeaponRecoil | RifleScope | ScopeUpright | ScopeZoom | ScopeDamping | Scope3d | ScopeStab | ScopePitch | ScopeDof | ScopeDetail | WeaponDamping | ReloadArrows | ShotgunPump | RifleBolt | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
         | VehicleHeadAim | Holsters | DrawAnywhere | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | HandBlades | HandThrows | HandFishing | KnifeGrip | GunThreat | PeopleStagger | HandClimb | HandSwim | HandChute | HandGestures | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
         ButtonLayout | HandSteering | HandThrottle | HandPaddle | HandFlying | FlightHands | PhoneHand | DpadMod | PhoneControls | PhoneSize | PhoneTouch | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives | BikeLean | PlaneLean | VehicleLean => 3,

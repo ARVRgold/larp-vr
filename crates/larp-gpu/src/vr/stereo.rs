@@ -57,7 +57,7 @@ pub(crate) const F_DEPTH_INVERTED: u32 = 1 << 3;
 #[allow(dead_code)]
 pub(crate) const F_HAS_UI: u32 = 1 << 4;
 pub(crate) const F_EDGE_GUIDE: u32 = 1 << 5;
-/// AER-only (`F_AER` set; `CS_Splat` / `F_EDGE_GUIDE` unused): per-eye canted Asymmetric AER.
+/// AER-only (`F_AER` set; `CS_Splat` / `F_EDGE_GUIDE` unused): per-eye off-axis Asymmetric AER.
 pub(crate) const F_ASYM_CANT: u32 = 1 << 5;
 pub(crate) const F_FLAT: u32 = 1 << 6;
 pub(crate) const F_OUT_LINEAR: u32 = 1 << 7;
@@ -384,7 +384,9 @@ pub(crate) struct StereoResources {
     dmap: ID3D12Resource,
     land: ID3D12Resource,
     land_elems: u32,
+    splat_allocated: bool,
     aim_live: bool,
+    scope_dof_live: bool,
     dummy_tex: ID3D12Resource,
     /// Persistent UAV eye textures (resting in `COPY_SOURCE`). Reused on repeated OpenXR frames
     /// when no new game frame arrived, skipping redundant 72/90Hz `CS_Splat` + `CS_Warp` dispatches!
@@ -425,6 +427,11 @@ pub(super) fn create_default_resource(
     out.ok_or_else(|| "vr stereo CreateCommittedResource returned None".to_string())
 }
 
+/// `land` starts with the aim's depth and time, the scope's focus and a spare word, then the marks.
+/// The splatted depth follows. `vrstereo.hlsl` has the same numbers as `LAND_MARKS`, `LAND_HEAD`.
+const LAND_MARKS: u32 = 4;
+const LAND_HEAD: u32 = LAND_MARKS + 2 * super::MARKS as u32;
+
 impl StereoResources {
     // The full-warp key has no provider identity. The very same mailbox
     // pair and head pose can be shown by a different provider after F10.
@@ -441,12 +448,15 @@ impl StereoResources {
         need_staging: bool,
         eye_format: DXGI_FORMAT,
     ) -> Result<Self, String> {
+        // Lazily allocate the full Depth-3D `dmap` (rw*rh*4 B) and `land` (~80-100 MB) buffers
+        // only when Depth-3D `CS_Splat` actually runs. Alternate AER / Native Stereo / Synced
+        // never use `CS_Splat` and only need the header (`LAND_HEAD`).
         let dmap = create_default_resource(
             device,
             &D3D12_RESOURCE_DESC {
                 Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                Width: rw.max(1) as u64,
-                Height: rh.max(1),
+                Width: 1,
+                Height: 1,
                 DepthOrArraySize: 1,
                 MipLevels: 1,
                 Format: DXGI_FORMAT_R32_FLOAT,
@@ -457,8 +467,7 @@ impl StereoResources {
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         )?;
 
-        // The aim's depth and time, then the marks.
-        let land_elems = 2u32 * eye_w * eye_h + 2 + 2 * super::MARKS as u32;
+        let land_elems = LAND_HEAD;
         let land = create_default_resource(
             device,
             &D3D12_RESOURCE_DESC {
@@ -527,12 +536,14 @@ impl StereoResources {
             dmap,
             land,
             land_elems,
+            splat_allocated: false,
             aim_live: false,
+            scope_dof_live: false,
             dummy_tex,
             cache_eyes,
             hud_stage: None,
             tag: 1,
-            needs_clear: true,
+            needs_clear: false,
             last_splat_key: None,
             last_warp_key: None,
             late_hands: None,
@@ -544,6 +555,53 @@ impl StereoResources {
             behind: None,
             backdrop: None,
         })
+    }
+
+    fn ensure_splat_resources(&mut self, device: &ID3D12Device) -> Result<(), String> {
+        if self.splat_allocated {
+            return Ok(());
+        }
+        let dmap = create_default_resource(
+            device,
+            &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: self.rw as u64,
+                Height: self.rh,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_R32_FLOAT,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            },
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        )?;
+        let land_elems = 2u32 * self.eye_w * self.eye_h + LAND_HEAD;
+        let land = create_default_resource(
+            device,
+            &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: land_elems as u64 * 4,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_UNKNOWN,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            },
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        )?;
+        self.dmap = dmap;
+        self.land = land;
+        self.land_elems = land_elems;
+        self.splat_allocated = true;
+        self.aim_live = false;
+        self.scope_dof_live = false;
+        self.needs_clear = true;
+        self.last_splat_key = None;
+        Ok(())
     }
 
     /// Records the 3-phase VIVR stereo warp into `list`, caching both `dmap`/`land` splats
@@ -611,6 +669,9 @@ impl StereoResources {
         let sh = shared(device)?;
 
         let want_splat = (constants.flags & (F_FLAT | F_AER)) == 0 && constants.k > 0.0 && depth.is_some();
+        if want_splat && !self.splat_allocated {
+            self.ensure_splat_resources(device)?;
+        }
         let splat_key = (
             depth_seq,
             constants.rw,
@@ -827,11 +888,16 @@ impl StereoResources {
             }
             if aim && !self.aim_live { constants.hand_l[1] |= 8; }
             self.aim_live = aim;
+            let scope_dof = ((constants.asw_stale_eye >> 8) & 0xFF) != 0 && depth.is_some();
+            if scope_dof && !self.scope_dof_live {
+                constants.asw_stale_eye |= 1 << 16;
+            }
+            self.scope_dof_live = scope_dof;
             list.SetComputeRoot32BitConstants(0, CONSTANTS, std::ptr::from_ref(&constants).cast(), 0);
             list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu_base });
 
-            // Phase 2: Clear `land` if needed.
-            if self.needs_clear {
+            // Phase 2: Clear `land` if needed (only when full Depth-3D splat buffer is allocated).
+            if self.splat_allocated && self.needs_clear {
                 self.needs_clear = false;
                 list.SetPipelineState(&sh.pso_clear);
                 list.Dispatch((2 * self.eye_w).div_ceil(8), self.eye_h.div_ceil(8), 1);
@@ -855,7 +921,7 @@ impl StereoResources {
                 ]);
             }
 
-            if aim {
+            if aim || scope_dof {
                 list.ResourceBarrier(&[uav_barrier()]);
                 list.SetPipelineState(&sh.pso_aim);
                 list.Dispatch(1, 1, 1);
@@ -864,7 +930,7 @@ impl StereoResources {
 
             let marks = if constants.flags & (F_HANDS | F_RETICLE) == F_HANDS { super::marks::words(constants.hand_l) } else { Vec::new() };
             if !marks.is_empty() {
-                self.put(list, 2, &marks[..marks.len().min(2 * super::MARKS)])?;
+                self.put(list, LAND_MARKS, &marks[..marks.len().min(2 * super::MARKS)])?;
             }
             if let Some(hands) = &late_hands {
                 // SAFETY: that part of the buffer is this table's, and as long.
@@ -936,13 +1002,13 @@ impl StereoResources {
         Ok(false)
     }
 
-    /// Writes the marks `at` words behind everything else in `land`.
-    fn put(&self, list: &ID3D12GraphicsCommandList, at: usize, words: &[u32]) -> Result<(), String> {
+    /// Writes the marks into `land`, from word `at` on.
+    fn put(&self, list: &ID3D12GraphicsCommandList, at: u32, words: &[u32]) -> Result<(), String> {
         use windows::core::Interface;
         let list2: ID3D12GraphicsCommandList2 = list.cast().map_err(|e| format!("vr marks: {e}"))?;
         // SAFETY: the buffer has room for them, and rests as a UAV.
         unsafe {
-            let first = self.land.GetGPUVirtualAddress() + (u64::from(2 * self.eye_w * self.eye_h) + at as u64) * 4;
+            let first = self.land.GetGPUVirtualAddress() + u64::from(at) * 4;
             let writes: Vec<_> = words.iter().enumerate()
                 .map(|(i, &Value)| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER { Dest: first + i as u64 * 4, Value }).collect();
             list.ResourceBarrier(&[transition(&self.land, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST)]);

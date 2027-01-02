@@ -83,7 +83,7 @@ static const uint F_CATMULL_ROM    = 1u << 2;
 static const uint F_DEPTH_INVERTED = 1u << 3;
 static const uint F_HAS_UI         = 1u << 4;
 static const uint F_EDGE_GUIDE     = 1u << 5;
-// AER-only (`F_AER` set; `CS_Splat` / `F_EDGE_GUIDE` unused): per-eye canted Asymmetric AER.
+// AER-only (`F_AER` set; `CS_Splat` / `F_EDGE_GUIDE` unused): per-eye off-axis Asymmetric AER.
 static const uint F_ASYM_CANT      = 1u << 5;
 static const uint F_FLAT           = 1u << 6;
 static const uint F_OUT_LINEAR     = 1u << 7;
@@ -262,6 +262,10 @@ Texture2D<float4> src_r    : register(t4);
 
 RWTexture2D<float>      dmap_uav : register(u0);
 RWStructuredBuffer<uint> land    : register(u1);
+// `land`: the aim's depth and time, the scope's focus and a spare word, the marks on what the hands
+// can take (two words each), then the splatted depth. The same numbers as in `stereo.rs`.
+static const uint LAND_MARKS = 4u;
+static const uint LAND_HEAD  = LAND_MARKS + 2u * 32u;
 RWTexture2D<float4>     eye_l    : register(u2);
 RWTexture2D<float4>     eye_r    : register(u3);
 RWTexture2D<float2>     person_uav : register(u4);
@@ -348,7 +352,7 @@ bool is_letterbox_bar(float2 ui_uv, float4 h)
 
 uint land_index(int e, int col, int row)
 {
-    return (uint)row * (2u * eye_w) + (uint)e * eye_w + (uint)col;
+    return LAND_HEAD + (uint)row * (2u * eye_w) + (uint)e * eye_w + (uint)col;
 }
 
 float2 baseline_vec()
@@ -2095,42 +2099,67 @@ float hand_shape(float2 p)
 [numthreads(1,1,1)]
 void CS_Aim(uint3 tid:SV_DispatchThreadID)
 {
-    uint slot = 2u*eye_w*eye_h;
-    float2 axis=float2(reticle_tx,reticle_ty);
-    float sourceX = ((hand_l1 & 1u)==0u ? -0.5 : 0.5)*abs(afw_baseline);
-    float2 offset=aim_intercept(axis)-float2(sourceX,0);
-    float inv=0.0;
-    bool ok=all(abs(axis)<float2(tw,th)) && all(isfinite(offset));
-    // Project the unmodified game camera ray into this real eye's depth.
-    [unroll] for (int j=0;j<3;j++)
+    uint slot = 0u;
+    if (use_aim_hud())
     {
-        float2 t=axis+offset*inv;
-        float2 uv=0.5+t/float2(2*tw,-2*th);
-        float z=depth_median(texel_at(uv*float2(src_w,src_h)));
-        float nextInv=1.0/max(z,1.0);
-        ok = ok && all(uv>0) && all(uv<1) && isfinite(z) && z>=1.0 &&
-            (j!=2 || length(offset*(nextInv-inv)) < 0.002);
-        inv=nextInv;
-    }
-    // Never use a weapon/hand just in front of the camera as the HUD plane.
-    // If depth jumps at an edge, ease back to the original HUD instead.
-    bool reset=(hand_l1 & 8u)!=0u;
-    float prev=reset ? -1.0 : asfloat(land[slot]);
-    uint dt=reset ? 0u : hand_l0-land[slot+1];
-    if (ok || (prev>=0 && dt<=160u))
-    {
-        float target=ok ? inv : 0.0;
-        if(prev>=0 && dt<=160u)
+        float2 axis=float2(reticle_tx,reticle_ty);
+        float sourceX = ((hand_l1 & 1u)==0u ? -0.5 : 0.5)*abs(afw_baseline);
+        float2 offset=aim_intercept(axis)-float2(sourceX,0);
+        float inv=0.0;
+        bool ok=all(abs(axis)<float2(tw,th)) && all(isfinite(offset));
+        // Project the unmodified game camera ray into this real eye's depth.
+        [unroll] for (int j=0;j<3;j++)
         {
-            // Generated/repeated frames from the same camera do not advance the filter.
-            float alpha=1.0-exp2(-float(dt)/45.0);
-            inv=lerp(prev,target,alpha);
+            float2 t=axis+offset*inv;
+            float2 uv=0.5+t/float2(2*tw,-2*th);
+            float z=depth_median(texel_at(uv*float2(src_w,src_h)));
+            float nextInv=1.0/max(z,1.0);
+            ok = ok && all(uv>0) && all(uv<1) && isfinite(z) && z>=1.0 &&
+                (j!=2 || length(offset*(nextInv-inv)) < 0.002);
+            inv=nextInv;
         }
-        else inv=target;
+        // Never use a weapon/hand just in front of the camera as the HUD plane.
+        // If depth jumps at an edge, ease back to the original HUD instead.
+        bool reset=(hand_l1 & 8u)!=0u;
+        float prev=reset ? -1.0 : asfloat(land[slot]);
+        uint dt=reset ? 0u : hand_l0-land[slot+1];
+        if (ok || (prev>=0 && dt<=160u))
+        {
+            float target=ok ? inv : 0.0;
+            if(prev>=0 && dt<=160u)
+            {
+                // Generated/repeated frames from the same camera do not advance the filter.
+                float alpha=1.0-exp2(-float(dt)/45.0);
+                inv=lerp(prev,target,alpha);
+            }
+            else inv=target;
+        }
+        else inv=-1.0;
+        land[slot]=asuint(inv);
+        land[slot+1]=hand_l0;
     }
-    else inv=-1.0;
-    land[slot]=asuint(inv);
-    land[slot+1]=hand_l0;
+
+    // Center-crosshair optical autofocus for zoomed binoculars & weapon scopes (`asw_stale` bits 8..16).
+    if (((asw_stale >> 8) & 0xFFu) != 0u)
+    {
+        int2 c0 = int2((int)(rw / 2u), (int)(rh / 2u));
+        int dx = max((int)(rw / 120u), 2);
+        int dy = max((int)(rh / 120u), 2);
+        float z0 = depth_median(c0);
+        float z1 = depth_median(c0 + int2(-dx, 0));
+        float z2 = depth_median(c0 + int2( dx, 0));
+        float z3 = depth_median(c0 + int2(0, -dy));
+        float z4 = depth_median(c0 + int2(0,  dy));
+        // 5-tap median rejects thin foreground wires/grass blades crossing the exact center pixel.
+        float lo = max(min(z1, z2), min(z3, z4));
+        float hi = min(max(z1, z2), max(z3, z4));
+        float z_med = clamp(z0, min(lo, hi), max(lo, hi));
+        float target_inv = isfinite(z_med) ? (1.0 / clamp(z_med, 1.2, 400.0)) : (1.0 / 400.0);
+        bool reset_dof = (asw_stale & (1u << 16)) != 0u;
+        float prev_inv = reset_dof ? -1.0 : asfloat(land[slot + 2u]);
+        float next_inv = (isfinite(prev_inv) && prev_inv > 0.0) ? lerp(prev_inv, target_inv, 0.14) : target_inv;
+        land[slot + 2u] = asuint(next_inv);
+    }
 }
 
 
@@ -2160,20 +2189,9 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
     // Keep the unwarped ray (before per-eye AER `asw_qr` and `F_PREDICT`) for the shared
     // `ui_tex` plane so HUD and button prompts never split/double across eyes on head turns.
     float3 wr_ui = wr;
-    if ((flags & (F_AER | F_AFW)) == F_AER && e == (int)asw_stale && asw_qr_w < 0.999999)
+    if ((flags & (F_AER | F_AFW)) == F_AER && e == (int)(asw_stale & 3u) && asw_qr_w < 0.999999)
     {
         wr = q_rotate(float4(asw_qr_x, asw_qr_y, asw_qr_z, asw_qr_w), wr);
-    }
-    // Canted Asymmetric AER: each eye rendered a symmetric frustum yawed outward to the center of
-    // its OpenXR asymmetric FOV (`cant = 0.5 * (atan(right_t) - atan(left_t))`). Un-rotate the
-    // head-space ray into the eye's canted camera frame so every pixel maps 1:1 with zero stretch
-    // while keeping the game's projection matrix 100% symmetric (compatible with `rt_per_eye`).
-    if ((flags & (F_AER | F_ASYM_CANT)) == (F_AER | F_ASYM_CANT))
-    {
-        float cant = 0.5 * (atan(right_t) - atan(left_t));
-        float sc, cc;
-        sincos(cant, sc, cc);
-        wr = float3(cc * wr.x + sc * wr.z, wr.y, cc * wr.z - sc * wr.x);
     }
     // The HUD keeps the head's axes (`wr_ui`), only the picture was drawn looking further down.
     if ((flags & (F_VIEW_TILT | F_AFW)) == F_VIEW_TILT)
@@ -2196,6 +2214,14 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         wr += float3(-wr.z * delta.xy, dot(wr.xy,delta.xy));
     }
     float2 t = float2(wr.x, -wr.y) / max(-wr.z, 1e-6);
+    // Native Parallel Off-Axis Asymmetric AER: `grcViewport` rendered each eye with 0-deg cant
+    // (`z_L == z_R` everywhere so shadow cascades & clustered lights match) and off-axis shear
+    // centered on the eye's OpenXR asymmetric tangent box. Shift `t` into the rendered center.
+    if ((flags & (F_AER | F_ASYM_CANT)) == (F_AER | F_ASYM_CANT))
+    {
+        t.x -= 0.5 * (right_t - left_t);
+        t.y -= 0.5 * (bot_t - top_t);
+    }
 #ifdef FOR_CS_WarpLate
     // Overlaps a little, where both come to the same.
     if ((flags & F_LATE_HANDS) != 0u && hand_region(e, t * 1.002) && hand_region(e, t * 0.998))
@@ -2448,7 +2474,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         q += delta * (1-smoothstep(0.08,0.35,abs(z-other)/max(z,0.01)));
     }
     int source_eye = late_eye;
-    if ((flags & F_AFW) != 0u && e == (int)asw_stale && !carries)
+    if ((flags & F_AFW) != 0u && e == (int)(asw_stale & 3u) && !carries)
         afw_gather(e, q, source_eye);
 
     if (!past_edge && (q.x < 0.0 || q.x >= (float)src_w || q.y < 0.0 || q.y >= (float)src_h))
@@ -2687,6 +2713,48 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         }
     }
 
+    // Optical Scope / Binocular Depth of Field (active ONLY while zoomed when
+    // `Scope Focus (DoF)` is Subtle/High; works live even when global `depth_of_field = off`).
+    uint dof_u = (asw_stale >> 8) & 0xFFu;
+    [branch] if (dof_u != 0u)
+    {
+        float inv_focus = asfloat(land[2]);
+        if (isfinite(inv_focus) && inv_focus > 0.0)
+        {
+            float z_px = afw_z(dep.Load(int3(texel_at(q), 0)));
+            float inv_px = 1.0 / clamp(z_px, 0.5, 1000.0);
+            float focus_ref = max(inv_focus, 0.0025);
+            float rel = abs(inv_px - inv_focus) / focus_ref;
+            float coc = saturate((rel - 0.14) / 0.70);
+            // Gentle optical soft focus (~2.5 px Subtle, ~5.2 px High at 2688x2496).
+            float max_r = ((float)dof_u * (1.0 / 255.0)) * 4.5 * ((float)src_h / 2160.0);
+            float r_px = coc * max_r;
+            [branch] if (r_px > 0.30)
+            {
+                float ang0 = frac(52.9829189 * frac(dot(float2(tid.xy), float2(0.06711056, 0.00583715)))) * 6.2831853;
+                float3 acc = c.rgb;
+                float w_sum = 1.0;
+                float2 q_max = float2((float)src_w - 1.0, (float)src_h - 1.0);
+                [unroll] for (int di = 0; di < 8; ++di)
+                {
+                    float rad = sqrt(((float)di + 0.5) * (1.0 / 8.0)) * r_px;
+                    float ang = ang0 + (float)di * 2.39996323;
+                    float sn, cs_a;
+                    sincos(ang, sn, cs_a);
+                    float2 p_i = clamp(q + float2(cs_a, sn) * rad, float2(0.0, 0.0), q_max);
+                    float z_i = afw_z(dep.Load(int3(texel_at(p_i), 0)));
+                    float inv_i = 1.0 / clamp(z_i, 0.5, 1000.0);
+                    float coc_i = saturate((abs(inv_i - inv_focus) / focus_ref - 0.14) / 0.70);
+                    // Reject sharp foreground taps bleeding onto blurry background; allow blurry foreground overlap.
+                    float w_i = (z_i < z_px * 0.90) ? coc_i : 1.0;
+                    acc += frame_at_eye(source_eye, p_i).rgb * w_i;
+                    w_sum += w_i;
+                }
+                c.rgb = lerp(c.rgb, acc / max(w_sum, 1e-4), saturate((r_px - 0.30) / 0.50));
+            }
+        }
+    }
+
     if ((flags & F_HDR) != 0u)
         c.rgb = hdr_to_sdr(c.rgb);
 
@@ -2706,7 +2774,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         bool placed = false;
         [branch] if (use_aim_hud())
         {
-            float inv = asfloat(land[2u * eye_w * eye_h]);
+            float inv = asfloat(land[0]);
             if (inv >= 0.0)
             {
                 float2 axis = float2(reticle_tx, reticle_ty);
@@ -2785,8 +2853,8 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
         float3 lc = float3(lcxy, unpack_h2(hand_l1).x) - eye_o;
         float cover = 0.0;
         float rim = 0.0;
-        // With 8 there are marks on what the hands can take instead, `hand_r0` of them behind the
-        // aim's words: a small open hand with a dark outline, larger and pink for those in reach. Two
+        // With 8 there are marks on what the hands can take instead, `hand_r0` of them in
+        // `land`: a small open hand with a dark outline, larger and pink for those in reach. Two
         // of kind 2 and 3 are the end and the tip of a blue arrow.
         float mode = (flags & F_RETICLE) != 0u ? 0.0 : unpack_h2(hand_l1).y;
         bool marks = mode > 7.5;
@@ -2796,7 +2864,7 @@ void CS_Warp(uint3 tid : SV_DispatchThreadID)
             [loop]
             for (uint mi = 0; mi < count; ++mi)
             {
-                uint word = 2u * eye_w * eye_h + 2u + 2u * mi;
+                uint word = LAND_MARKS + 2u * mi;
                 float2 zn = unpack_h2(land[word + 1u]);
                 float3 m3 = float3(unpack_h2(land[word]), zn.x) - eye_o;
                 if (zn.y > 1.5)
@@ -2926,7 +2994,7 @@ void CS_Clear(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= 2u * eye_w || tid.y >= eye_h)
         return;
-    land[tid.y * (2u * eye_w) + tid.x] = 0u;
+    land[LAND_HEAD + tid.y * (2u * eye_w) + tid.x] = 0u;
 }
 
 // ---------------------------------------------------------------------------

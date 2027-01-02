@@ -2256,7 +2256,16 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             // strictly on the sharp center subrect and fill/feather with highlight-limited bilinear
             // compute shaders, cutting DLSS-SR GPU time by 45-80%!
             let fov_pct = if crate::vr::active() { crate::vr::active_foveated_dlss_pct() } else { 100 };
-            let (gaze_uv, _) = crate::vr::eye_gaze_uv();
+            let (mut gaze_uv, _) = crate::vr::eye_gaze_uv();
+            if crate::vr::active() {
+                let (shx, shy) = crate::vr::asym_aer_shear(
+                    eye,
+                    upscale[0] as f32 / upscale[1].max(1) as f32,
+                    fov.to_degrees(),
+                );
+                gaze_uv[0] = (gaze_uv[0] - 0.5 * shx).clamp(0.05, 0.95);
+                gaze_uv[1] = (gaze_uv[1] + 0.5 * shy).clamp(0.05, 0.95);
+            }
             let fov_rect = foveated::FoveatedRect::compute(render, upscale, fov_pct, gaze_uv);
             let (eval_render, eval_output, foveated_on) = match fov_rect {
                 Some(r) => (r.fov_ren, r.fov_out, true),
@@ -4477,13 +4486,30 @@ void CS_FixRight(uint3 tid : SV_DispatchThreadID) {
                 [-dot(at, right), -dot(at, up), -dot(at, back), 1.0],
             ];
             let (sx, sy) = (1.0 / ((fov / 2.0).tan() * aspect), 1.0 / (fov / 2.0).tan());
+            let (shx, shy) = if crate::vr::active() {
+                let eye = (camera.near.to_bits() & 1) as usize;
+                let (x, y) = crate::vr::asym_aer_shear(eye, aspect as f32, fov.to_degrees() as f32);
+                (f64::from(x), f64::from(y))
+            } else {
+                (0.0, 0.0)
+            };
             let (a, b) = if depth_inverted {
                 (near / (far - near), near * far / (far - near))
             } else {
                 (far / (near - far), near * far / (near - far))
             };
-            let to_clip = [[sx, 0.0, 0.0, 0.0], [0.0, sy, 0.0, 0.0], [0.0, 0.0, a, -1.0], [0.0, 0.0, b, 0.0]];
-            let from_clip = [[1.0 / sx, 0.0, 0.0, 0.0], [0.0, 1.0 / sy, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0 / b], [0.0, 0.0, -1.0, a / b]];
+            let to_clip = [
+                [sx, 0.0, 0.0, 0.0],
+                [0.0, sy, 0.0, 0.0],
+                [shx, shy, a, -1.0],
+                [0.0, 0.0, b, 0.0],
+            ];
+            let from_clip = [
+                [1.0 / sx, 0.0, 0.0, 0.0],
+                [0.0, 1.0 / sy, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0 / b],
+                [shx / sx, shy / sy, -1.0, a / b],
+            ];
             Some(Self { to_world, from_world, to_clip, from_clip })
         }
 

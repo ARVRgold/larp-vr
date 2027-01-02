@@ -17,21 +17,6 @@ pub(super) fn apply(frame: &mut [[f32; 4]; 4], roll: f32, shift_m: f32) -> [f32;
     delta
 }
 
-/// Rotates the camera basis `(right = frame[0], forward = frame[1])` rightward around local
-/// `up = frame[2]` by `cant_rad` (negative = left, positive = right) for canted Asymmetric AER.
-/// Keeps the game's projection matrix 100% symmetric (compatible with `rt_per_eye` GI/reflections).
-pub(super) fn cant_yaw(frame: &mut [[f32; 4]; 4], cant_rad: f32) {
-    if !cant_rad.is_finite() || cant_rad.abs() < 1e-5 {
-        return;
-    }
-    let (s, c) = cant_rad.sin_cos();
-    let (right, fwd) = (frame[0], frame[1]);
-    for i in 0..3 {
-        frame[0][i] = c * right[i] - s * fwd[i];
-        frame[1][i] = c * fwd[i] + s * right[i];
-    }
-}
-
 /// Pitches the camera down around its own right axis (View Tilt). Leaves the position alone.
 pub(super) fn pitch_down(frame: &mut [[f32; 4]; 4], tilt: f32) {
     if !tilt.is_finite() || tilt == 0.0 {
@@ -128,28 +113,5 @@ mod tests {
         assert!((seen(1) - c).abs() < 1e-6 && (seen(2) - s).abs() < 1e-6 && seen(0).abs() < 1e-6);
         assert_eq!((cam[0], cam[3]), (level[0], level[3]));
         assert!((0..3).all(|r| cam[r][3] == level[r][3]));
-    }
-    #[test]
-    fn cant_yaw_matches_warp_unrotation() {
-        // Real asymmetric headset FOV: L = -52.5..+42.5 deg (cant = -5 deg), R = -42.5..+52.5 deg (cant = +5 deg).
-        for (cant_deg, edge_deg, expected_deg) in [
-            (-5.0_f32, -52.5_f32, -47.5_f32),
-            (-5.0_f32, 42.5_f32, 47.5_f32),
-            (5.0_f32, -42.5_f32, -47.5_f32),
-            (5.0_f32, 52.5_f32, 47.5_f32),
-        ] {
-            let cant = cant_deg.to_radians();
-            let mut cam = BASE;
-            cant_yaw(&mut cam, cant);
-            assert!((dot([cam[0][0], cam[0][1], cam[0][2]], cam[1])).abs() < 1e-6);
-            assert_eq!(cam[0][3], BASE[0][3]);
-            assert_eq!(cam[1][3], BASE[1][3]);
-            let (se, ce) = edge_deg.to_radians().sin_cos();
-            let wr = [se, 0.0, -ce];
-            let (sc, cc) = cant.sin_cos();
-            let unrot = [cc * wr[0] + sc * wr[2], wr[1], cc * wr[2] - sc * wr[0]];
-            let tx = unrot[0] / -unrot[2];
-            assert!((tx - expected_deg.to_radians().tan()).abs() < 1e-5);
-        }
     }
 }

@@ -65,11 +65,11 @@ This mode keeps the original accumulation lengths and bypasses the reflection hi
 ## Quick Start (Standalone — Only the Game Files Needed)
 
 1. Start your PCVR runtime (**SteamVR**, **Virtual Desktop / VDXR**, **Meta/Oculus**, etc.) and connect your headset.
-2. Download and extract **`larp-vr-v0.9.8-standalone-win64.zip`** from the [Releases](https://github.com/egaliTechnology/larp-vr/releases) page to any writable folder (you do **not** need to install Larp/VODKA or download DLSS DLLs separately).
-3. Double-click **`Launch-VR.cmd`** (or drag and drop your `Game` folder onto it).
-   - When using AFW, choose **Y** on first launch to download the separate PureDark plugin directly from GitHub. The installer verifies both SHA-256 checksums. You can also run **`Install-PureDark-AFW.cmd`** later. Without the plugin, native AFW runs without frame generation.
-   - If placed next to your `Game\` folder, it launches immediately.
-   - Otherwise, paste the path to your `Game` folder (or the game executable) once — `Launch-VR.cmd` saves it automatically to `game_path.txt` and `%LOCALAPPDATA%\larp\game_path.txt` for 1-click launches going forward.
+2. Download and extract the latest standalone release ZIP from the [Releases](https://github.com/egaliTechnology/larp-vr/releases) page to any writable folder (you do **not** need to install Larp/VODKA or download DLSS DLLs separately — `openxr_loader.dll` is bundled, with automatic recovery if missing).
+3. Double-click **`LarpVRLauncher.exe`**.
+   - Select your **`Game`** folder once — the launcher saves it automatically to `game_path.txt` and `%LOCALAPPDATA%\larp\game_path.txt` for 1-click launches going forward.
+   - Pick your rendering mode (**Standard**, **Darner Native**, or **EngineHook**), resolution, and VR settings, then click **Launch VR** (or **Launch Flat** for 2D play).
+   - *(Optional)* PureDark AFW can be installed separately via the launcher or `Install-PureDark-AFW.cmd`; **OSR**, **Alternate AER (OFA)**, **Darner Native**, and **EngineHook** work out of the box without it.
 
 ### OpenXR loader
 

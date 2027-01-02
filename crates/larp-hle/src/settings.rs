@@ -1038,6 +1038,100 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
 }
 
 static APPLIED_DETAIL: AtomicU8 = AtomicU8::new(0);
+static APPLIED_SCOPE_BOOST: AtomicU8 = AtomicU8::new(0);
+
+fn is_scope_boost_controlled(key: &str) -> bool {
+    matches!(
+        key,
+        "lod_scale"
+            | "tex_lod_scale_global"
+            | "tex_lod_scale_buildings"
+            | "tex_lod_scale_objects"
+            | "tex_lod_scale_hd"
+            | "tex_lod_scale_orphan_hd"
+            | "tex_lod_scale_lod"
+            | "small_cull_threshold"
+            | "max_tex_upgrades_per_frame"
+            | "manual_mip_bias"
+    )
+}
+
+fn scope_boost_value(key: &str, base: f64, boost: u8) -> f64 {
+    if boost == 0 {
+        return base;
+    }
+    // Keep geometry streaming (`lod_scale`) conservative (1.25x / 1.5x) so zoomed optics never
+    // explode the loaded world area (4x = 16x area!) and overflow the title's fixed 625 MB Pool /
+    // 6.2 GB TileHeap, while sharpening distant textures via texture LOD and mip bias.
+    let high = boost >= 2;
+    match key {
+        "lod_scale" => {
+            if base > 0.0 {
+                let (m, cap) = if high { (1.5, 2.0) } else { (1.25, 1.5) };
+                (base * m).clamp(0.15, cap)
+            } else {
+                base
+            }
+        }
+        "tex_lod_scale_global"
+        | "tex_lod_scale_buildings"
+        | "tex_lod_scale_objects"
+        | "tex_lod_scale_hd"
+        | "tex_lod_scale_orphan_hd" => {
+            if base > 0.0 {
+                let (m, cap) = if high { (2.0, 2.5) } else { (1.5, 2.0) };
+                (base * m).clamp(0.25, cap)
+            } else {
+                base
+            }
+        }
+        "tex_lod_scale_lod" => {
+            if base > 0.0 {
+                let (m, cap) = if high { (2.0, 4.0) } else { (1.5, 3.0) };
+                (base * m).clamp(0.5, cap)
+            } else {
+                base
+            }
+        }
+        "small_cull_threshold" => (base * if high { 0.50 } else { 0.75 }).clamp(0.0, 4.0),
+        "max_tex_upgrades_per_frame" => base.max(if high { 15.0 } else { 10.0 }),
+        "manual_mip_bias" => (base - if high { 1.0 } else { 0.5 }).clamp(-2.0, 1.0),
+        _ => base,
+    }
+}
+
+/// Applies live Scope Detail Boost (or cleanly restores user/title values when `boost == 0`)
+/// to texture & object LOD distance fields in `block`.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn apply_scope_boost(block: *mut u8, opts: &[Opt], draw_scale: Option<f64>, tier: u8, boost: u8) {
+    for o in opts {
+        if !is_scope_boost_controlled(o.def.key) {
+            continue;
+        }
+        let Some(raw_base) = o.written().or(o.title) else {
+            continue;
+        };
+        let base = if is_draw_scale_controlled(o.def.key) && o.written().is_none() {
+            let scaled = match draw_scale {
+                None => raw_base,
+                Some(s) => match o.def.key {
+                    "lod_scale" if raw_base > 0.0 => (raw_base * s).clamp(0.15, 4.0),
+                    "small_cull_threshold" if s < 1.0 => {
+                        if raw_base > 0.0 { (raw_base / s).min(4.0) } else { ((1.0 - s) * 2.5).clamp(0.0, 4.0) }
+                    }
+                    _ => raw_base,
+                },
+            };
+            detail_value(o.def.key, scaled, tier)
+        } else {
+            raw_base
+        };
+        // SAFETY: `o.def.target` is a valid `Target::Field` within `BLOCK_SIZE` bytes of `block`.
+        unsafe { put(block, o.def.target, scope_boost_value(o.def.key, base, boost)) };
+    }
+}
 
 fn detail_value(key:&str, value:f64, tier:u8)->f64 {
     let step = f64::from(tier.min(6));
@@ -1129,6 +1223,7 @@ pub unsafe fn applying(block: *mut u8) {
     s.applied = true;
     let draw_scale = draw_scale_value(&s.opts);
     let tier = APPLIED_DETAIL.load(Ordering::Relaxed);
+    let scope_boost = APPLIED_SCOPE_BOOST.load(Ordering::Relaxed);
     let mut ours = Vec::new();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
@@ -1147,7 +1242,8 @@ pub unsafe fn applying(block: *mut u8) {
             None => {
                 if first
                     || o.title.is_none()
-                    || !((draw_scale.is_some() || tier>0) && is_draw_scale_controlled(o.def.key))
+                    || !(((draw_scale.is_some() || tier > 0) && is_draw_scale_controlled(o.def.key))
+                        || (scope_boost > 0 && is_scope_boost_controlled(o.def.key)))
                 {
                     o.title = Some(was);
                 }
@@ -1183,6 +1279,10 @@ pub unsafe fn applying(block: *mut u8) {
         if first && let Some(scale) = draw_scale {
             ours.push(format!("draw_scale {}%", (scale * 100.0).round() as u32));
         }
+    }
+    if scope_boost > 0 {
+        // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.
+        unsafe { apply_scope_boost(block, &s.opts, draw_scale, tier, scope_boost) };
     }
     // SAFETY: the caller's block, writable.
     unsafe { ui_layout(block, first) };
@@ -1418,7 +1518,9 @@ pub unsafe fn asking(manager: usize) {
     crate::population::set_adaptive(larp_gpu::vr::adaptive_crowd_pct());
     let tier = larp_gpu::vr::adaptive_tier() as u8;
     let detail_changed = tier != APPLIED_DETAIL.load(Ordering::Relaxed);
-    if !detail_changed && !QUEUED.load(Ordering::Acquire) {
+    let scope_boost = larp_gpu::vr::scope_detail_boost_active();
+    let scope_boost_changed = scope_boost != APPLIED_SCOPE_BOOST.load(Ordering::Relaxed);
+    if !detail_changed && !scope_boost_changed && !QUEUED.load(Ordering::Acquire) {
         return;
     }
     #[cfg(feature = "diagnostics")]
@@ -1476,10 +1578,16 @@ pub unsafe fn asking(manager: usize) {
         APPLIED_DETAIL.store(tier,Ordering::Relaxed);
         given.push(format!("VR detail tier={tier}"));
     }
-    if recalc_draw_scale || detail_changed {
+    if scope_boost_changed {
+        APPLIED_SCOPE_BOOST.store(scope_boost, Ordering::Relaxed);
+        given.push(format!("VR scope detail boost={scope_boost}"));
+    }
+    if recalc_draw_scale || detail_changed || scope_boost_changed {
         let scale = draw_scale_value(&s.opts);
         // SAFETY: our copy, BLOCK_SIZE bytes.
         unsafe { apply_draw_scale(block, &s.opts, scale, tier) };
+        // SAFETY: our copy, BLOCK_SIZE bytes.
+        unsafe { apply_scope_boost(block, &s.opts, scale, tier, scope_boost) };
     }
     QUEUED.store(false, Ordering::Release);
     drop(guard);
@@ -2308,5 +2416,26 @@ mod tests {
         }
         assert_eq!(parse(def, "0.75").unwrap(), Some(1), "a number names its choice too");
         assert_eq!(parse(def, "0.25"), Some(Some(3)));
+    }
+
+    #[test]
+    fn scope_detail_boost_scales_lod_and_restores_cleanly() {
+        assert_eq!(scope_boost_value("lod_scale", 1.0, 0), 1.0);
+        assert_eq!(scope_boost_value("lod_scale", 1.0, 1), 1.25);
+        assert_eq!(scope_boost_value("lod_scale", 1.5, 2), 2.0);
+        assert_eq!(scope_boost_value("tex_lod_scale_global", 1.0, 1), 1.5);
+        assert_eq!(scope_boost_value("tex_lod_scale_global", 1.0, 2), 2.0);
+        assert_eq!(scope_boost_value("tex_lod_scale_lod", 2.0, 2), 4.0);
+        assert_eq!(scope_boost_value("small_cull_threshold", 1.0, 1), 0.75);
+        assert_eq!(scope_boost_value("small_cull_threshold", 1.0, 2), 0.5);
+        assert_eq!(scope_boost_value("max_tex_upgrades_per_frame", 5.0, 1), 10.0);
+        assert_eq!(scope_boost_value("max_tex_upgrades_per_frame", 5.0, 2), 15.0);
+        assert_eq!(scope_boost_value("manual_mip_bias", 0.0, 1), -0.5);
+        assert_eq!(scope_boost_value("manual_mip_bias", 0.0, 2), -1.0);
+        // Every scope-boosted key must exist in `SETTINGS` as a live `When::Now` block field.
+        for s in SETTINGS.iter().filter(|s| is_scope_boost_controlled(s.key)) {
+            assert!(s.target.in_block(), "{}", s.key);
+            assert!(matches!(s.when, larp_game::settings::When::Now), "{}", s.key);
+        }
     }
 }

@@ -70,7 +70,7 @@ pub fn level_recenter() -> bool {
     *LEVEL.get_or_init(|| std::env::var("LARP_LEVEL_RECENTER").as_deref() == Ok("1"))
 }
 
-pub use comfort::{vr_reflex, set_vr_reflex, snap_turn, set_snap_turn, snap_step, tunnel, set_tunnel, exact_depth, set_exact_depth, clean_edges, set_clean_edges, body_in_hand, set_body_in_hand, hand_lead, set_hand_lead, late_hands, set_late_hands, hand_background, set_hand_background, hand_chute, set_hand_chute, hand_throttle, set_hand_throttle, hand_paddle, set_hand_paddle, plane_lean, set_plane_lean, vehicle_lean, set_vehicle_lean, flight_hint, set_flight_hint, fishing_hint, set_fishing_hint, hand_flying, set_hand_flying, flight_hands, set_flight_hands, scope_upright, set_scope_upright, left_hand_aims, set_left_hand_aims, bike_lean, set_bike_lean, people_stagger, set_people_stagger, crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, load_manual_reload, reload_on, reload_style, set_reload_style, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, draw_anywhere, set_draw_anywhere, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, hand_blades, set_hand_blades, hand_throws, set_hand_throws, hand_fishing, set_hand_fishing, knife_grip, set_knife_grip, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_swim, set_hand_swim, hand_gestures, set_hand_gestures, hand_food, set_hand_food, hand_take, set_hand_take, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, mirror_frames, set_mirror_frames, exact_frames, set_exact_frames, set_mirrors, mirror_normals, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, phone_touch, set_phone_touch, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, reload_arrows, set_reload_arrows, bolt_by_hand, set_bolt_by_hand, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
+pub use comfort::{vr_reflex, set_vr_reflex, snap_turn, set_snap_turn, snap_step, tunnel, set_tunnel, exact_depth, set_exact_depth, clean_edges, set_clean_edges, body_in_hand, set_body_in_hand, hand_lead, set_hand_lead, late_hands, set_late_hands, hand_background, set_hand_background, hand_chute, set_hand_chute, hand_throttle, set_hand_throttle, hand_paddle, set_hand_paddle, plane_lean, set_plane_lean, vehicle_lean, set_vehicle_lean, flight_hint, set_flight_hint, fishing_hint, set_fishing_hint, hand_flying, set_hand_flying, flight_hands, set_flight_hands, scope_upright, set_scope_upright, left_hand_aims, set_left_hand_aims, bike_lean, set_bike_lean, people_stagger, set_people_stagger, crosshair, set_crosshair, head_panels, set_head_panels, wheel_laser, set_wheel_laser, vehicle_forward, set_vehicle_forward, vehicle_hands, set_vehicle_hands, stick_drives, set_stick_drives, virtual_stock, set_virtual_stock, two_hand_grab, set_two_hand_grab, manual_reload, set_manual_reload, load_manual_reload, reload_on, reload_style, set_reload_style, weapon_fingers, set_weapon_fingers, hand_fingers, set_hand_fingers, pistol_spin, set_pistol_spin, aim_dot, set_aim_dot, barrel_shots, set_barrel_shots, body_ik, set_body_ik, body_turn, set_body_turn, body_turn_limit, held_larger, set_held_larger, held_size, pistol_larger, set_pistol_larger, pistol_size, weapon_seat, set_weapon_seat, holsters, set_holsters, draw_anywhere, set_draw_anywhere, hand_grab, set_hand_grab, free_pairs, set_free_pairs, hand_marks, set_hand_marks, hand_goods, set_hand_goods, hand_doors, set_hand_doors, hand_people, set_hand_people, hand_fists, set_hand_fists, hand_blades, set_hand_blades, hand_throws, set_hand_throws, hand_fishing, set_hand_fishing, knife_grip, set_knife_grip, gun_threat, set_gun_threat, hand_climb, set_hand_climb, hand_swim, set_hand_swim, hand_gestures, set_hand_gestures, hand_food, set_hand_food, hand_take, set_hand_take, laser_menu, set_laser_menu, controls_learned, set_controls_learned, vehicle_hint, set_vehicle_hint, phone_controls, set_phone_controls, button_layout, set_button_layout, one_job_per_hand, hand_steering, set_hand_steering, cutscene_view, set_cutscene_view, film_blur, set_film_blur, car_mirrors, set_car_mirrors, mirror_frames, set_mirror_frames, exact_frames, set_exact_frames, set_mirrors, mirror_normals, own_scopes, life_size_cutscene, flat_cutscene, set_close_up, open_matte_fov, phone_hand, set_phone_hand, phone_in_left_hand, phone_larger, set_phone_larger, phone_size, phone_touch, set_phone_touch, revolver_reload, set_revolver_reload, weapon_recoil, set_weapon_recoil, shotgun_pump, set_shotgun_pump, reload_arrows, set_reload_arrows, bolt_by_hand, set_bolt_by_hand, menu_in_world, set_menu_in_world, rifle_scope, set_rifle_scope, scope_zoom, set_scope_zoom, scope_damping, set_scope_damping, weapon_damping, set_weapon_damping, weapon_sync, set_weapon_sync, larp_arms, external_arms, adaptive_tier, adaptive_lod, set_adaptive_lod, adaptive_crowd, set_adaptive_crowd, adaptive_crowd_pct, pacing_trace, set_pacing_trace, hud_follow, set_hud_follow, afw_near, set_afw_near, afw_near_veh, set_afw_near_veh, hybrid_fill, set_hybrid_fill, hybrid_reflect, set_hybrid_reflect, hybrid_debug, set_hybrid_debug, hybrid_settle, set_hybrid_settle, tracked_hands, set_tracked_hands, native_defer_lists, set_native_defer_lists, shared_motion, set_shared_motion, water_depth, set_water_depth};
 mod pd;
 mod holster;
 pub use holster::{HOLSTER_CHEST, HOLSTER_PLACES, holster_kept, holster_reached, keep_in_holster, set_holster_kept, set_holsters_worth};
@@ -84,6 +84,7 @@ pub mod framegen;
 pub mod late_tick;
 pub use late_tick::{late_tick, set_late_tick};
 pub(crate) use comfort::pairs_uncapped;
+use comfort::sights_by_hand;
 pub(crate) mod osr_fg;
 mod ahead;
 pub mod pose_export;
@@ -195,6 +196,7 @@ static MOTION_CONTROLS: AtomicBool = AtomicBool::new(true); // true = gun aim + 
 static CONTENT_FILTER: AtomicBool = AtomicBool::new(false); // true = real-time profanity audio filter
 static NO_NUDITY: AtomicBool = AtomicBool::new(false);      // true = in-engine CERO/JP+SA modesty filter
 static HUD_SCALE_X100: AtomicU32 = AtomicU32::new(40);      // 0.40x HUD scale pulls UI elements toward FOV center
+static VR_AUTO_SCALE_PCT: AtomicU32 = AtomicU32::new(100);  // 1..=100% scale for Auto (OpenXR) VR resolution
 static THROTTLE_DESKTOP_MIRROR: AtomicBool = AtomicBool::new(true); // throttle desktop mirror to 2Hz in VR to save GPU copy + DWM
 static LAST_DESKTOP_MIRROR_MS: AtomicU64 = AtomicU64::new(0);
 /// The eye the last picture of the game was for, or [`BOTH_EYES`]. The monitor only shows the right
@@ -451,6 +453,13 @@ pub struct HeadDriveState {
     pub recenter_gen: u32,
     pub local_epoch: u32,
     pub aim: HeadAim,
+    /// Incremented on the exact OpenXR tick `ScopeStabilizer` exits zoom back to raw 1:1 head
+    /// orientation so `vrcam` rebases `anchor_yaw` atomically with zero 1-frame snap.
+    pub zoom_gen: u32,
+    pub scope_stabilized: bool,
+    /// True once `ScopeStabilizer` has latched entry for the current zoom session (all modes,
+    /// including `Off`), letting `vrcam` apply the identical latched entry offset on Frame 1.
+    pub zoom_active: bool,
 }
 
 static HEAD_DRIVE_STATE: Mutex<HeadDriveState> = Mutex::new(HeadDriveState {
@@ -462,6 +471,9 @@ static HEAD_DRIVE_STATE: Mutex<HeadDriveState> = Mutex::new(HeadDriveState {
     recenter_gen: 0,
     local_epoch: 0,
     aim: HeadAim::NONE,
+    zoom_gen: 0,
+    scope_stabilized: false,
+    zoom_active: false,
 });
 static RECENTER_GEN: AtomicU32 = AtomicU32::new(0);
 
@@ -562,6 +574,9 @@ static RT_REFL_HISTORY: AtomicU32 = AtomicU32::new(4);
 /// Aiming eye (VIVR): while ADS in first person, that eye sees the game's own camera (zero
 /// disparity) so iron sights and red dots line up with the target. `0` Off, `1` Right, `2` Left.
 static AIM_EYE: AtomicU32 = AtomicU32::new(1);
+/// Smoothly eased Aiming Eye bias in ten-thousandths (`-5000..=+5000` -> `-0.5..=+0.5`):
+/// `+0.5` aligns the Right eye to `0.0` (Left at `-IPD`); `-0.5` aligns the Left eye to `0.0`.
+static AIM_EYE_BIAS_1E4: AtomicI32 = AtomicI32::new(0);
 /// Left trigger held (aim down sights), from the merged gamepad / VR controller pad.
 static ADS_HELD: AtomicBool = AtomicBool::new(false);
 /// VR hand markers (VIVR M3a): a sphere at each tracked controller and a short pointer on the right.
@@ -571,6 +586,36 @@ static HAND_MARKERS: AtomicBool = AtomicBool::new(false);
 /// Menu & Cutscene Screen). Fixed, so entering a menu never shows the screen at the 95 deg
 /// gameplay FOV first. `0` = follow the title's FOV (`0.70 * tan(fov / 2)`, the old behaviour).
 static MENU_SCREEN_DEG: AtomicU32 = AtomicU32::new(55);
+/// Scope & binocular stereo mode (`F10 -> VR -> Scope & Binocular 3D`):
+/// `0` = Matched 3D (scales IPD by `1 / zoom` so retinal stereo matches gameplay 1:1, default),
+/// `1` = 2D (Flat Scope, zeroes eye shift while zoomed `< 30 deg`),
+/// `2` = Unscaled (keeps full unscaled IPD while zoomed).
+static SCOPE_3D_MODE: AtomicU32 = AtomicU32::new(0);
+/// Scope & binocular head-tracking stabilization (`F10 -> VR -> Scope Stabilization`):
+/// `0` = Matched (1:1 retinal aim: scales head yaw/pitch by `1 / M` + light OIS + stick pitch, default),
+/// `1` = OIS (Tremor Filter: fluid-head damping with soft tremor cone and velocity-scaled smoothness),
+/// `2` = Locked (Bipod: freezes head rotation in scope, stick/mouse aim only),
+/// `3` = Off (raw unstabilized 1:1 head tracking).
+static SCOPE_STAB_MODE: AtomicU32 = AtomicU32::new(0);
+/// Vertical aim pitch trim applied on scope/binocular entry in tenths of a degree (`-60..=60` = `-6.0..=+6.0 deg`).
+static SCOPE_PITCH_DEG_X10: AtomicI32 = AtomicI32::new(0);
+/// Live optical Scope Focus (DoF) strength (`F10 -> VR -> Scope Focus (DoF)`):
+/// `0` = Off, `1` = Subtle (default), `2` = High.
+static SCOPE_DOF_MODE: AtomicU32 = AtomicU32::new(1);
+/// Live distant texture & object detail boost while zoomed (`F10 -> VR -> Scope Detail Boost`):
+/// `0` = Off, `1` = Balanced (1.5x, default), `2` = High (2x).
+static SCOPE_DETAIL_MODE: AtomicU32 = AtomicU32::new(1);
+/// Effective active Scope Detail Boost tier (`0` = normal, `1` = Balanced, `2` = High) with 2 s exit hold,
+/// consumed live by `larp-hle::settings::asking` / `applying`.
+static SCOPE_DETAIL_ACTIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Live gameplay zoomed optic vertical FOV in hundredths of a degree (`0` = not zoomed,
+/// `100..3000` = `1.00..30.00 deg` binoculars / weapon scopes).
+static ZOOM_FOV_DEG_X100: AtomicU32 = AtomicU32::new(0);
+/// Latest filtered pre-zoom eye-tracking entry offset `(dyaw, dpitch)` in micro-radians.
+static LIVE_EYE_ENTRY_URAD: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+/// Atomically latched eye-tracking entry offset captured on the exact `0 -> >0` zoom transition
+/// so Frame 1 (`vrcam`) and Frame 2+ (`ScopeStabilizer`) share the bit-exact same entry angle.
+static LATCHED_EYE_ENTRY_URAD: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 static KEROSENE_MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
 pub fn kerosene_menu_open() -> bool {
@@ -776,12 +821,12 @@ fn alternate_flat_generation_and_stereo_have_separate_cadence() {
                 assert_eq!(dlssfg::ask(2), 0, "no pre-generation in stereo");
                 assert_eq!(fps_lock_period(), Some(period * rate));
                 SCREEN_VIEW.store(true, Ordering::Release);
-                let native = pref <= 2;
-                assert_eq!(dlssfg::ask(2), u32::from(native), "flat uses at most one intermediate");
+                // Alternate AER / Native Stereo never spin up NGX DLSS-G (saves ~195-300 MB VRAM).
+                assert_eq!(dlssfg::ask(2), 0, "Alternate mode never allocates NGX DLSS-G");
                 assert!(framegen::status().is_none());
-                assert_eq!(fps_lock_period(), None, "no half-rate pacing during startup");
-                dlssfg::simulate_dlss_2x(native);
-                assert_eq!(fps_lock_period(), native.then_some(period * 2));
+                assert_eq!(fps_lock_period(), None, "no half-rate pacing during flat menus");
+                dlssfg::simulate_dlss_2x(false);
+                assert_eq!(fps_lock_period(), None);
                 assert!(alternate_input::flat_submit(true, true, None));
                 SCREEN_VIEW.store(false, Ordering::Release);
                 assert!(alternate_input::flat_submit(true, false, Some(0)), "late native real image");
@@ -854,6 +899,445 @@ pub fn set_menu_screen_deg(d: u32) {
     MENU_SCREEN_DEG.store(if d == 0 { 0 } else { d.clamp(20, 100) }, Ordering::Relaxed);
 }
 
+pub fn scope_3d_mode() -> u32 {
+    SCOPE_3D_MODE.load(Ordering::Relaxed)
+}
+
+pub fn set_scope_3d_mode(mode: u32) {
+    SCOPE_3D_MODE.store(mode.min(2), Ordering::Relaxed);
+}
+
+pub fn scope_stab_mode() -> u32 {
+    SCOPE_STAB_MODE.load(Ordering::Relaxed)
+}
+
+pub fn set_scope_stab_mode(mode: u32) {
+    SCOPE_STAB_MODE.store(mode.min(3), Ordering::Relaxed);
+}
+
+pub fn scope_pitch_deg() -> f32 {
+    SCOPE_PITCH_DEG_X10.load(Ordering::Relaxed) as f32 * 0.1
+}
+
+pub fn set_scope_pitch_deg(deg: f32) {
+    let v = if deg.is_finite() { (deg.clamp(-6.0, 6.0) * 10.0).round() as i32 } else { 0 };
+    SCOPE_PITCH_DEG_X10.store(v.clamp(-60, 60), Ordering::Relaxed);
+}
+
+pub fn scope_dof_mode() -> u32 {
+    SCOPE_DOF_MODE.load(Ordering::Relaxed)
+}
+
+pub fn set_scope_dof_mode(mode: u32) {
+    SCOPE_DOF_MODE.store(mode.min(2), Ordering::Relaxed);
+}
+
+pub fn scope_detail_mode() -> u32 {
+    SCOPE_DETAIL_MODE.load(Ordering::Relaxed)
+}
+
+pub fn set_scope_detail_mode(mode: u32) {
+    let m = mode.min(2);
+    SCOPE_DETAIL_MODE.store(m, Ordering::Relaxed);
+    if m == 0 {
+        SCOPE_DETAIL_ACTIVE.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Active live Scope Detail Boost tier (`0` = off, `1` = Balanced (1.5x), `2` = High (2x)),
+/// held for ~2 s after un-scoping so rapid LT taps do not thrash GTA VI's texture streamer.
+pub fn scope_detail_boost_active() -> u8 {
+    SCOPE_DETAIL_ACTIVE.load(Ordering::Relaxed)
+}
+
+fn effective_scope_detail_boost(mode: u32, zoomed: bool, now_ms: u64, hold_until_ms: &mut u64) -> u8 {
+    let tier = mode.min(2) as u8;
+    if tier == 0 {
+        *hold_until_ms = 0;
+        return 0;
+    }
+    if zoomed {
+        *hold_until_ms = now_ms.saturating_add(2000);
+        tier
+    } else if now_ms < *hold_until_ms {
+        tier
+    } else {
+        0
+    }
+}
+
+pub(crate) fn scope_dof_wants_depth() -> bool {
+    zoom_fov_deg().is_some() && scope_dof_mode() > 0
+}
+
+/// Encodes Scope Focus (DoF) strength (`0..=255` in bits `8..15` of `asw_stale_eye`) while zoomed.
+fn scope_dof_packed_bits(mode: u32, zoom_fov: Option<f32>, display_vfov: f32) -> u32 {
+    let Some(zf) = zoom_fov.filter(|v| mode > 0 && v.is_finite() && (1.0..40.0).contains(v)) else {
+        return 0;
+    };
+    let gain = scope_zoom_gain_for(zf, display_vfov);
+    let mag = (1.0 / gain).clamp(1.0, 25.0);
+    // Scale gently with optical magnification so a 15x sniper scope gets deeper focus separation than 3.5x optics.
+    let zoom_fac = (0.65 + 0.35 * ((mag - 2.0) / 10.0).clamp(0.0, 1.0)).clamp(0.65, 1.0);
+    let base = match mode {
+        1 => 0.48, // Subtle (~2.5 px soft focus at 2688x2496)
+        _ => 1.00, // High (~5.2 px soft focus at 2688x2496)
+    };
+    let u = ((base * zoom_fac) * 255.0).round().clamp(1.0, 255.0) as u32;
+    u << 8
+}
+
+/// Saccade- and blink-resistant rolling median filter for pre-zoom OpenXR eye gaze tangents.
+/// Rejects rapid eye flicks / blink transients (`> 2.0 rad/s`) so a momentary eye-tracker spike
+/// never throws initial scope entry off target, while preserving steady VOR / gaze fixations.
+#[derive(Default)]
+struct GazeFixationFilter {
+    samples: [(u64, [f32; 2]); 7],
+    len: usize,
+    head: usize,
+    last_raw: Option<(u64, [f32; 2])>,
+    last_valid_ms: u64,
+}
+
+impl GazeFixationFilter {
+    fn reset(&mut self) {
+        self.len = 0;
+        self.head = 0;
+        self.last_raw = None;
+        self.last_valid_ms = 0;
+    }
+
+    fn observe(&mut self, valid: bool, gaze_tan: [f32; 2], now_ms: u64) {
+        if !valid || !gaze_tan[0].is_finite() || !gaze_tan[1].is_finite() {
+            if now_ms.saturating_sub(self.last_valid_ms) > 350 {
+                self.reset();
+            }
+            return;
+        }
+        self.last_valid_ms = now_ms;
+        // Reject rapid saccade / blink spikes (> 2.0 rad/s, ~1.3 deg in one 11 ms tick)
+        // while keeping normal fixations & smooth VOR tracking (< 0.5 rad/s).
+        let is_spike = if let Some((prev_ms, prev)) = self.last_raw {
+            let dt_s = (now_ms.saturating_sub(prev_ms) as f32 * 0.001).max(0.004);
+            let vel = (gaze_tan[0] - prev[0]).hypot(gaze_tan[1] - prev[1]) / dt_s;
+            dt_s < 0.15 && vel > 2.0
+        } else {
+            false
+        };
+        self.last_raw = Some((now_ms, gaze_tan));
+        if is_spike {
+            return;
+        }
+        self.samples[self.head] = (now_ms, gaze_tan);
+        self.head = (self.head + 1) % self.samples.len();
+        if self.len < self.samples.len() {
+            self.len += 1;
+        }
+    }
+
+    fn fixation(&self, now_ms: u64, max_age_ms: u64) -> Option<[f32; 2]> {
+        if self.len == 0 || now_ms.saturating_sub(self.last_valid_ms) > max_age_ms {
+            return None;
+        }
+        let mut xs = [0.0f32; 7];
+        let mut ys = [0.0f32; 7];
+        let mut n = 0usize;
+        for i in 0..self.len {
+            let (ts, [x, y]) = self.samples[i];
+            if now_ms.saturating_sub(ts) <= max_age_ms {
+                xs[n] = x;
+                ys[n] = y;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return None;
+        }
+        xs[..n].sort_by(f32::total_cmp);
+        ys[..n].sort_by(f32::total_cmp);
+        // Attenuate if eyes are actively sweeping across a wide spread (> ~2.6..6.3 deg)
+        // rather than fixated on a target.
+        let spread = (xs[n - 1] - xs[0]).max(ys[n - 1] - ys[0]);
+        let weight = (1.0 - ((spread - 0.045) / 0.065)).clamp(0.0, 1.0);
+        if weight <= 0.0 {
+            return None;
+        }
+        Some([xs[n / 2] * weight, ys[n / 2] * weight])
+    }
+}
+
+/// Converts head-local OpenXR eye gaze tangent `(tx, ty)` (`+X` right, `+Y` up) and head roll
+/// into one-shot `(dyaw, dpitch)` radians to center scope entry on what the player's eyes are looking at.
+fn scope_eye_entry_offset(gaze_tan: Option<[f32; 2]>, roll: f32) -> (f32, f32) {
+    let Some([tx, ty]) = gaze_tan else {
+        return (0.0, 0.0);
+    };
+    if !tx.is_finite() || !ty.is_finite() || !roll.is_finite() {
+        return (0.0, 0.0);
+    }
+    let (sr, cr) = roll.sin_cos();
+    let rx = tx * cr - ty * sr;
+    let ry = tx * sr + ty * cr;
+    // OpenXR/RAGE yaw > 0 looks left (+Y), so looking right (`rx > 0`) subtracts yaw; pitch > 0 looks up.
+    // Clamp to +/-10.3 deg (0.18 rad) so a peripheral glance never throws a 5 deg scope off target.
+    let dyaw = (-rx.atan()).clamp(-0.18, 0.18);
+    let dpitch = (ry.atan()).clamp(-0.18, 0.18);
+    (dyaw, dpitch)
+}
+
+/// Returns the atomically latched `(dyaw, dpitch)` radians captured on zoom entry so Frame 1
+/// (`vrcam`) and Frame 2+ (`ScopeStabilizer`) agree bit-for-bit with zero 1-frame snap.
+pub fn latched_scope_entry_offset() -> (f32, f32) {
+    (
+        LATCHED_EYE_ENTRY_URAD[0].load(Ordering::Relaxed) as f32 * 1e-6,
+        LATCHED_EYE_ENTRY_URAD[1].load(Ordering::Relaxed) as f32 * 1e-6,
+    )
+}
+
+/// True when right-stick / mouse vertical pitch should be unlocked in First Person so the player
+/// can pan elevation coarsely while zoomed in `Matched (1:1)` or `Locked (Bipod)` stabilization.
+pub fn scope_stick_pitch_unlocked() -> bool {
+    zoom_fov_deg().is_some() && matches!(scope_stab_mode(), 0 | 2)
+}
+
+/// Publishes the live zoomed weapon-scope / sight / binocular vertical FOV in degrees (`0.0` when not zoomed).
+pub fn set_zoom_fov_deg(deg: f32) {
+    let encoded = if deg.is_finite() && (1.0..40.0).contains(&deg) {
+        (deg * 100.0).round() as u32
+    } else {
+        0
+    };
+    let prev = ZOOM_FOV_DEG_X100.swap(encoded, Ordering::Relaxed);
+    if (prev == 0) != (encoded == 0) {
+        if encoded > 0 {
+            let ey = LIVE_EYE_ENTRY_URAD[0].load(Ordering::Relaxed);
+            let ep = LIVE_EYE_ENTRY_URAD[1].load(Ordering::Relaxed);
+            LATCHED_EYE_ENTRY_URAD[0].store(ey, Ordering::Relaxed);
+            LATCHED_EYE_ENTRY_URAD[1].store(ep, Ordering::Relaxed);
+            vr_log(&format!(
+                "vr: scope/binocular zoom active (fov={:.1} deg, scope_3d={}, scope_stab={})",
+                encoded as f32 * 0.01,
+                scope_3d_mode(),
+                scope_stab_mode()
+            ));
+        } else {
+            LATCHED_EYE_ENTRY_URAD[0].store(0, Ordering::Relaxed);
+            LATCHED_EYE_ENTRY_URAD[1].store(0, Ordering::Relaxed);
+            vr_log("vr: scope/binocular zoom ended");
+        }
+    }
+}
+
+/// Live zoomed gameplay optic vertical FOV in degrees (`None` when not looking through a `< 30 deg` optic).
+pub fn zoom_fov_deg() -> Option<f32> {
+    let v = ZOOM_FOV_DEG_X100.load(Ordering::Relaxed);
+    (v > 0).then(|| v as f32 * 0.01)
+}
+
+/// Display vertical FOV (degrees) used for full-headset zoomed optics.
+fn zoom_display_vfov_deg(cam_fov: f32) -> f32 {
+    if cam_fov.is_finite() && cam_fov >= 55.0 { cam_fov } else { 70.0 }
+}
+
+/// Inverse optical magnification `1 / M = tan(zoom_fov / 2) / tan(display_vfov / 2)` while zoomed.
+fn scope_zoom_gain_for(zoom_fov: f32, display_vfov: f32) -> f32 {
+    let num = (zoom_fov.clamp(1.0, 39.99) * 0.5).to_radians().tan();
+    let den = (display_vfov.clamp(40.0, 120.0) * 0.5).to_radians().tan();
+    if den > 1e-4 { (num / den).clamp(0.02, 1.0) } else { 1.0 }
+}
+
+/// Stateful per-tick head-rotation stabilizer for zoomed binoculars and weapon scopes (`< 30 deg`).
+///
+/// Integrates incremental filtered deltas so variable sniper zoom (e.g. `20 deg -> 8 deg`) and
+/// live mode switches never jump the crosshair.
+#[derive(Default)]
+struct ScopeStabilizer {
+    active: bool,
+    mode: u32,
+    recenter_gen: u32,
+    pitch_offset_rad: f32,
+    entry_eye: (f32, f32),
+    ois_hold: (f32, f32),
+    filt: (f32, f32),
+    out: (f32, f32),
+}
+
+impl ScopeStabilizer {
+    /// Returns `(yaw, pitch, stabilized_active, entered_this_tick, exited_this_tick)`.
+    #[allow(clippy::too_many_arguments)]
+    fn update(
+        &mut self,
+        zoom_fov: Option<f32>,
+        display_vfov: f32,
+        mode: u32,
+        pitch_offset_deg: f32,
+        eye_entry: (f32, f32),
+        dt_s: f32,
+        raw_yaw: f32,
+        raw_pitch: f32,
+        recenter_gen: u32,
+        valid: bool,
+    ) -> (f32, f32, bool, bool, bool) {
+        let pitch_off = if pitch_offset_deg.is_finite() {
+            pitch_offset_deg.clamp(-6.0, 6.0).to_radians()
+        } else {
+            0.0
+        };
+        let Some(zf) = zoom_fov.filter(|v| valid && v.is_finite() && (1.0..40.0).contains(v)) else {
+            let exited = self.active;
+            self.active = false;
+            self.entry_eye = (0.0, 0.0);
+            return (raw_yaw, raw_pitch, false, false, exited);
+        };
+        let dt = dt_s.clamp(0.002, 0.1);
+        if !self.active || self.recenter_gen != recenter_gen {
+            let fresh_entry = !self.active;
+            self.active = true;
+            self.mode = mode;
+            self.recenter_gen = recenter_gen;
+            self.pitch_offset_rad = pitch_off;
+            self.entry_eye = if fresh_entry { eye_entry } else { (0.0, 0.0) };
+            self.ois_hold = (raw_yaw, raw_pitch);
+            self.filt = (raw_yaw, raw_pitch);
+            self.out = (
+                wrap_pi(raw_yaw + self.entry_eye.0),
+                (raw_pitch + self.entry_eye.1 + pitch_off).clamp(-1.45, 1.45),
+            );
+            return (self.out.0, self.out.1, mode < 3, fresh_entry, false);
+        }
+        if mode >= 3 {
+            // Stabilization Off: raw 1:1 head tracking + one-shot eye-entry snap + pitch trim.
+            self.mode = mode;
+            self.pitch_offset_rad = pitch_off;
+            self.out = (
+                wrap_pi(raw_yaw + self.entry_eye.0),
+                (raw_pitch + self.entry_eye.1 + pitch_off).clamp(-1.45, 1.45),
+            );
+            return (self.out.0, self.out.1, false, false, false);
+        }
+        if (pitch_off - self.pitch_offset_rad).abs() > 1e-6 {
+            self.out.1 = (self.out.1 + (pitch_off - self.pitch_offset_rad)).clamp(-1.45, 1.45);
+            self.pitch_offset_rad = pitch_off;
+        }
+        if self.mode != mode {
+            // Live mode change while zoomed: keep current crosshair position and re-anchor filters.
+            self.mode = mode;
+            self.ois_hold = (raw_yaw, raw_pitch);
+            self.filt = (raw_yaw, raw_pitch);
+            return (self.out.0, self.out.1, true, false, false);
+        }
+        if mode == 2 {
+            // Locked (Bipod): freeze head rotation into scope; right stick / mouse drives aim.
+            self.ois_hold = (raw_yaw, raw_pitch);
+            self.filt = (raw_yaw, raw_pitch);
+            return (self.out.0, self.out.1, true, false, false);
+        }
+
+        let gain = scope_zoom_gain_for(zf, display_vfov);
+        let mag = (1.0 / gain).clamp(1.0, 25.0);
+
+        // 1. Hold-and-drag angular deadzone cone: eliminates sub-degree heartbeat / breathing pulse.
+        let dead_rad = if mode == 1 {
+            // OIS fluid-head: compact tremor cone with soft quadratic breakaway (no sudden snap).
+            (0.08 + 0.012 * (mag - 1.0)).clamp(0.08, 0.25).to_radians()
+        } else {
+            // Matched (1:1 retinal): light 0.15 deg tremor cone for rock-solid reticle without drag.
+            0.15_f32.to_radians()
+        };
+        let err_y = wrap_pi(raw_yaw - self.ois_hold.0);
+        let err_p = raw_pitch - self.ois_hold.1;
+        let dist = err_y.hypot(err_p);
+        if dist > dead_rad {
+            let excess = dist - dead_rad;
+            let pull = if mode == 1 {
+                let soft = (dead_rad * 1.5).max(1e-4);
+                let t = (excess / soft).clamp(0.0, 1.0);
+                excess * (0.25 + 0.75 * t)
+            } else {
+                excess
+            };
+            let s = pull / dist;
+            self.ois_hold.0 = wrap_pi(self.ois_hold.0 + err_y * s);
+            self.ois_hold.1 = (self.ois_hold.1 + err_p * s).clamp(-1.45, 1.45);
+        }
+
+        // 2. Velocity-adaptive One-Euro filter: heavy smoothing at rest, fluid ramp on pans.
+        let prev_filt = self.filt;
+        let dy = wrap_pi(self.ois_hold.0 - prev_filt.0);
+        let dp = self.ois_hold.1 - prev_filt.1;
+        let ang_vel = dy.hypot(dp) / dt;
+        let (min_cutoff, beta, min_alpha) = if mode == 1 {
+            ((0.55 / mag.sqrt()).clamp(0.18, 0.55), 2.5, 0.012)
+        } else {
+            (0.9, 25.0, 0.03)
+        };
+        let tau = 1.0 / (std::f32::consts::TAU * (min_cutoff + beta * ang_vel));
+        let alpha = (dt / (dt + tau)).clamp(min_alpha, 1.0);
+        self.filt.0 = wrap_pi(prev_filt.0 + dy * alpha);
+        self.filt.1 = (prev_filt.1 + dp * alpha).clamp(-1.45, 1.45);
+
+        // 3. Apply incremental step so variable sniper zoom never jumps:
+        //    - Matched (0): 1/M retinal gain
+        //    - OIS (1): fluid-head damping (~0.25x for calm fine adjustments -> ~0.85x on wider pans)
+        let step_y = wrap_pi(self.filt.0 - prev_filt.0);
+        let step_p = self.filt.1 - prev_filt.1;
+        let step_scale = if mode == 0 {
+            gain
+        } else {
+            let filt_vel = step_y.hypot(step_p) / dt;
+            let u = ((filt_vel - 0.06) / (0.45 - 0.06)).clamp(0.0, 1.0);
+            let smooth = u * u * (3.0 - 2.0 * u);
+            let g_slow = (0.22 + 0.13 / mag.sqrt()).clamp(0.22, 0.35);
+            g_slow + (0.85 - g_slow) * smooth
+        };
+        self.out.0 = wrap_pi(self.out.0 + step_y * step_scale);
+        self.out.1 = (self.out.1 + step_p * step_scale).clamp(-1.45, 1.45);
+        (self.out.0, self.out.1, true, false, false)
+    }
+}
+
+/// Stereo IPD multiplier during zoomed weapon scopes & binoculars:
+/// - `0` (`Matched 3D`): `tan(zoom_fov / 2) / tan(display_vfov / 2) = 1 / M`, matching retinal disparity 1:1.
+/// - `1` (`2D Flat`): `0.0` (monocular centered scope).
+/// - `2` (`Unscaled`): `1.0` (original unscaled IPD).
+fn zoom_ipd_scale_for(mode: u32, zoom_fov: Option<f32>, display_vfov: f32) -> f32 {
+    let Some(zf) = zoom_fov.filter(|v| v.is_finite() && (1.0..40.0).contains(v)) else {
+        return 1.0;
+    };
+    match mode {
+        0 => scope_zoom_gain_for(zf, display_vfov),
+        1 => 0.0,
+        _ => 1.0,
+    }
+}
+
+/// Effective geometric stereo baseline (metres) including `world_scale` and live scope/binocular scaling.
+/// Shared by `aer_next_eye_shift`, `dual::record` (Native Stereo), and `vr_worker_thread` (`baseline`).
+pub(crate) fn effective_ipd_m() -> f32 {
+    let base = (IPD_MM_X10.load(Ordering::Relaxed) as f32 * 0.0001) * world_scale();
+    if base <= 1e-5 {
+        return 0.0;
+    }
+    let scale = zoom_ipd_scale_for(scope_3d_mode(), zoom_fov_deg(), zoom_display_vfov_deg(cam_fov_deg()));
+    base * scale
+}
+
+/// Per-eye horizontal camera shifts `[left_m, right_m]` preserving total separation `right - left = ipd_m`,
+/// shifted smoothly toward `0.0` for the chosen `Aiming Eye` while ADS / looking down sights in first person.
+fn eye_shifts_for(ipd_m: f32, aim_bias: f32) -> [f32; 2] {
+    let b = aim_bias.clamp(-0.5, 0.5);
+    [(-0.5 - b) * ipd_m, (0.5 - b) * ipd_m]
+}
+
+pub(crate) fn effective_eye_shifts_m() -> [f32; 2] {
+    let ipd_m = effective_ipd_m();
+    if ipd_m <= 1e-5 {
+        return [0.0, 0.0];
+    }
+    let bias = AIM_EYE_BIAS_1E4.load(Ordering::Relaxed) as f32 * 1e-4;
+    eye_shifts_for(ipd_m, bias)
+}
+
 pub fn hand_markers() -> bool {
     HAND_MARKERS.load(Ordering::Relaxed)
 }
@@ -905,30 +1389,35 @@ pub fn set_asym_aer(on: bool) {
     ASYM_AER.store(on, Ordering::Relaxed);
 }
 
-/// True when canted Asymmetric AER is actively running in Alternate AER head-tracked gameplay.
-/// Uses symmetric engine projection + per-eye outward yaw cant so Tigermaster's `rt_per_eye`
-/// GI/reflection fix and all game temporal/Hi-Z passes stay 100% compatible with zero extra VRAM.
+/// True when Asymmetric AER is actively running in Alternate AER head-tracked gameplay: each eye's
+/// off-axis frustum is the headset's own (`asym_aer_shear`), for zero extra VRAM.
 pub fn asym_aer_cant_active() -> bool {
     asym_aer()
         && stereo_mode() == ALTERNATE_AER
         && display_mode() == 0
-        && !in_cutscene()
+        && (!in_cutscene() || life_size_cutscene())
+        && zoom_fov_deg().is_none()
         && xr_eye_fovs().is_some()
 }
 
-/// Outward horizontal cant angle (radians, negative = left, positive = right) for `eye` (0=L, 1=R).
-pub fn asym_aer_cant_rad(eye: usize) -> f32 {
-    if !asym_aer_cant_active() || eye > 1 {
-        return 0.0;
+/// Computes the native `grcViewport` off-axis asymmetric shear `(shift_x, shift_y)` for `eye`
+/// (`0` = Left, `1` = Right) at the current render `(aspect, vfov_deg)`, keeping both eyes strictly
+/// parallel (`0 deg` cant, `z_L == z_R` everywhere) so shadow cascades and clustered lights match.
+pub fn asym_aer_shear(eye: usize, aspect: f32, vfov_deg: f32) -> (f32, f32) {
+    if !asym_aer_cant_active() || eye > 1 || !aspect.is_finite() || aspect < 0.25 || !vfov_deg.is_finite() || vfov_deg < 30.0 {
+        return (0.0, 0.0);
     }
-    let Some(fovs) = xr_eye_fovs() else { return 0.0 };
-    let [left, right, _, _] = fovs[eye];
-    let cant = 0.5 * (left + right);
-    if cant.is_finite() { cant.clamp(-0.26, 0.26) } else { 0.0 }
+    let Some(fovs) = xr_eye_fovs() else { return (0.0, 0.0) };
+    let [l, r, u, d] = fovs[eye];
+    let tan_v = (vfov_deg.to_radians() * 0.5).tan().max(1e-4);
+    let tan_h = (aspect * tan_v).max(1e-4);
+    let sx = (0.5 * (r.tan() + l.tan()) / tan_h).clamp(-0.6, 0.6);
+    let sy = (0.5 * (u.tan() + d.tan()) / tan_v).clamp(-0.6, 0.6);
+    if sx.is_finite() && sy.is_finite() { (sx, sy) } else { (0.0, 0.0) }
 }
 
-/// Exact minimum vertical FOV (degrees) needed to cover 100% of the headset's canted eye frustum
-/// at the current render aspect ratio (`w / h`). Returns `None` if unavailable.
+/// Exact minimum vertical FOV (degrees) needed to cover 100% of the headset's parallel off-axis
+/// asymmetric eye frustum at the current render aspect ratio (`w / h`). Returns `None` if unavailable.
 fn asym_aer_needed_vfov_deg(aspect: f32) -> Option<f32> {
     let fovs = xr_eye_fovs()?;
     if !aspect.is_finite() || aspect < 0.25 {
@@ -936,10 +1425,9 @@ fn asym_aer_needed_vfov_deg(aspect: f32) -> Option<f32> {
     }
     let mut need_tan_v = 0.0f32;
     for [l, r, u, d] in fovs {
-        let half_h = (0.5 * (r - l)).abs().clamp(0.1, 1.35);
-        let tan_v_h = half_h.tan() / aspect;
-        let tan_v_e = u.abs().max(d.abs()).clamp(0.1, 1.35).tan();
-        need_tan_v = need_tan_v.max(tan_v_h).max(tan_v_e);
+        let half_tan_h = (0.5 * (r.tan() - l.tan())).abs().clamp(0.1, 3.0);
+        let half_tan_v = (0.5 * (u.tan() - d.tan())).abs().clamp(0.1, 3.0);
+        need_tan_v = need_tan_v.max(half_tan_v).max(half_tan_h / aspect);
     }
     Some((2.0 * need_tan_v.atan()).to_degrees().clamp(60.0, 115.0))
 }
@@ -1720,7 +2208,13 @@ pub fn save_settings() {
          vehicle_head_aim = {}\n\
          aim_hud_3d = {}\n\
          hand_markers = {}\n\
-         menu_screen_deg = {}\n",
+         menu_screen_deg = {}\n\
+         scope_3d = {}\n\
+         scope_stab = {}\n\
+         scope_pitch_deg = {:.1}\n\
+         scope_dof = {}\n\
+         scope_detail = {}\n\
+         vr_auto_scale_pct = {}\n",
         stereo_mode(),
         reconstruction_framework(),
         framegen::backend(),
@@ -1882,6 +2376,12 @@ pub fn save_settings() {
         u8::from(aim_hud::enabled()),
         u8::from(hand_markers()),
         menu_screen_deg(),
+        scope_3d_mode(),
+        scope_stab_mode(),
+        scope_pitch_deg(),
+        scope_dof_mode(),
+        scope_detail_mode(),
+        vr_auto_scale_pct(),
     );
     let _ = std::fs::write(&path, body);
 }
@@ -2129,6 +2629,30 @@ pub fn take_settings(text: &str) {
                 set_menu_screen_deg(n);
                 loaded += 1;
             },
+            "scope_3d" => if let Ok(n) = val.parse::<u32>() {
+                set_scope_3d_mode(n);
+                loaded += 1;
+            },
+            "scope_stab" => if let Ok(n) = val.parse::<u32>() {
+                set_scope_stab_mode(n);
+                loaded += 1;
+            },
+            "scope_pitch_deg" => if let Ok(f) = val.parse::<f32>() {
+                set_scope_pitch_deg(f);
+                loaded += 1;
+            },
+            "scope_dof" => if let Ok(n) = val.parse::<u32>() {
+                set_scope_dof_mode(n);
+                loaded += 1;
+            },
+            "scope_detail" => if let Ok(n) = val.parse::<u32>() {
+                set_scope_detail_mode(n);
+                loaded += 1;
+            },
+            "vr_auto_scale_pct" => if let Ok(n) = val.parse::<u32>() {
+                set_vr_auto_scale_pct(n);
+                loaded += 1;
+            },
             _ => {}
         }
     }
@@ -2214,6 +2738,12 @@ pub fn rt_mode() -> u32 {
 pub fn set_rt_mode(m: u32) {
     RT_MODE.store(m.min(3), Ordering::Relaxed);
 }
+pub fn vr_auto_scale_pct() -> u32 {
+    VR_AUTO_SCALE_PCT.load(Ordering::Relaxed).clamp(1, 100)
+}
+pub fn set_vr_auto_scale_pct(pct: u32) {
+    VR_AUTO_SCALE_PCT.store(pct.clamp(1, 100), Ordering::Relaxed);
+}
 pub fn pass1_reuse_mode() -> u32 {
     PASS1_REUSE_MODE.load(Ordering::Relaxed)
 }
@@ -2270,6 +2800,11 @@ pub(crate) fn should_skip_desktop_present(eye: Option<usize>) -> bool {
 pub(crate) fn needs_depth_copy() -> bool {
     if !active() || stereo_mono() {
         return false;
+    }
+    // In non-Alternate stereo modes (AFW / OSR / Synced), copy depth while zoomed so Scope DoF works live.
+    // Alternate AER / Native Stereo capture depth via `alternate_snapshot` (`dlssfg.rs`) instead.
+    if scope_dof_wants_depth() && !alternate_selected() {
+        return true;
     }
     if stereo_true() && (crate::dlssfg::generated_each() > 0 || !ofxr_allow_asw()) {
         return false;
@@ -2736,10 +3271,11 @@ pub fn set_ofxr_mode(mode: u32) {
 /// Whether DLSS Frame Generation should run in the current VR OFXR mode (consistent across ALL
 /// VR stereo modes: Depth 3D, True Stereo AER, Synced Sequential, and Mono 2D VR).
 pub fn ofxr_allow_dlssfg() -> bool {
-    // Alternate owns stereo interpolation only. A flat cutscene or menu
-    // has one image and no per-eye DLSS-G contexts to keep resident.
+    // Alternate AER / Native Stereo own frame generation via `ofxr_ofa`. Never spin up
+    // NGX DLSS-G even during flat startup/menus/cutscenes, because `nvngx_dlssg.dll`
+    // permanently retains its ~195-300 MB GPU heap for the lifetime of the process.
     if alternate_selected() {
-        return screen_view() && matches!(ofxr_mode(), 0 | 1 | 2);
+        return false;
     }
     // 20 GB+ cards (RTX 5090/4090/3090) have room for the title's DLSS-G next to the two idle
     // per-eye post-FG features, so cutscenes get frame generation in AFW/Hybrid + DLSS FG too.
@@ -2832,11 +3368,11 @@ pub fn set_stereo_converged(on: bool) {
 /// When True Stereo (AER or Synced Sequential) is active, returns `Some((eye_0_or_1, signed_half_ipd_metres))`
 /// so the title renders alternating Left (`-IPD/2`) and Right (`+IPD/2`) geometric eye cameras!
 pub fn aer_next_eye_shift() -> Option<(u32, f32)> {
-    if !stereo_true() || !head_tracking_live() {
+    if !stereo_true() || !stereo_on_live() {
         return None;
     }
     if native_stereo() {return Some((0,0.0));}
-    let ipd_m = (IPD_MM_X10.load(Ordering::Relaxed) as f32 * 0.0001) * world_scale();
+    let ipd_m = effective_ipd_m();
     if ipd_m <= 1e-5 {
         return None;
     }
@@ -2846,7 +3382,8 @@ pub fn aer_next_eye_shift() -> Option<(u32, f32)> {
     } else {
         AER_EYE_SEQ.fetch_add(1, Ordering::Relaxed) & 1
     };
-    let shift = if eye == 0 { -0.5 * ipd_m } else { 0.5 * ipd_m };
+    let shifts = effective_eye_shifts_m();
+    let shift = if eye == 0 { shifts[0] } else { shifts[1] };
     Some((eye, shift))
 }
 pub fn head_gain() -> f32 {
@@ -4169,7 +4706,7 @@ fn submit_frame_inner(
     let dseq = candidate.as_ref().map_or(0, |d| d.seq);
     let depth_fresh = !flat_submit && LAST_AER_DEPTH_SEQ.swap(dseq, Ordering::AcqRel) != dseq;
     let metadata = candidate.as_ref().filter(|d| native && depth_fresh
-        && (d.depth.is_none() || native_stereo() || d.motion_stamp.is_some())
+        && (d.depth.is_none() || native_stereo() || d.motion_stamp.is_some() || scope_dof_wants_depth())
         && d.near.is_finite() && d.near > 0.0 && d.far > d.near)
         .map(|d| (d.near, d.fov_rad, d.reset));
     // Alternate Hybrid can lease both same-eye SR motion and depth.
@@ -4407,7 +4944,9 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut overlay_ref_quat: Option<XrQuaternionf> = None;
     let mut ref_pos: Option<[f32; 3]> = None;
     let mut hold_pos: [f32; 3] = [0.0; 3];
+    let mut ads_six_dof_scale: f32 = 1.0;
     let mut last_ypr: Option<(f32, f32)> = None;
+    let mut last_veh_aim_yp: Option<(f32, f32)> = None;
     let mut was_head_on = false;
     let mut swing_melee = SwingMelee::new();
     let mut reach = holster::Reach::default();
@@ -4491,6 +5030,11 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
     let mut late_warped = false;
     let mut late_report = late_warp::Report::default();
     let mut filt_cam_ms: u64 = 0;
+    let mut scope_stab = ScopeStabilizer::default();
+    let mut scope_stab_ms: u64 = 0;
+    let mut zoom_stab_gen: u32 = 0;
+    let mut scope_detail_hold_until_ms: u64 = 0;
+    let mut gaze_filter = GazeFixationFilter::default();
     let mut last_atw_target_ms: u64 = 0;
     let mut last_warp_copy_val: u64 = 0;
     // Submission pacing over the last 300 submits: the same game frame shown again (repeat) or
@@ -4968,22 +5512,6 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             filt_cam_ms = now_ms;
             drive_q
         };
-        let rel_q = q_norm(q_mul(q_conj(active_ref), cam_head_q));
-        let (yaw, pitch, roll) = quat_to_ypr(rel_q);
-        let vr_stick = if cs.active { cs.right_x.abs().max(cs.right_y.abs()) } else { 0.0 };
-        stick_latched = if stick_latched { vr_stick > 0.15 } else { vr_stick > 0.30 };
-        let right_stick_active = GAMEPAD_RIGHT_STICK_ACTIVE.load(Ordering::Relaxed) || stick_latched;
-        *HEAD_DRIVE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = HeadDriveState {
-            head_q: [cam_head_q.x, cam_head_q.y, cam_head_q.z, cam_head_q.w],
-            yaw,
-            pitch,
-            roll,
-            right_stick_active,
-            recenter_gen: RECENTER_GEN.load(Ordering::Relaxed),
-            local_epoch: local_epoch(),
-            aim: HeadAim::new(now_ns, head_q, local_epoch()),
-        };
-
         let photo_open = photo_mode_open();
         let camera_recent = camera_hook_recently_live();
         let panel_menu = menu_screen_open();
@@ -4994,6 +5522,93 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             && !flat_cutscene()
             && !overlay_open;
         let head_on = modes.display == 0 && stereo_on;
+
+        let rel_q = q_norm(q_mul(q_conj(active_ref), cam_head_q));
+        let (raw_yaw, raw_pitch, roll) = quat_to_ypr(rel_q);
+        let zoom_fov_live = (head_on && !overlay_open && !panel_cutscene).then(zoom_fov_deg).flatten();
+        let tp_pre_aim = third_person_active() && third_person_aiming();
+        if head_on && !overlay_open && zoom_fov_live.is_none() && !tp_pre_aim {
+            gaze_filter.observe(cs.eye_gaze_valid, cs.eye_gaze_tan, now_ms);
+            let live_eye = scope_eye_entry_offset(gaze_filter.fixation(now_ms, 250), roll);
+            LIVE_EYE_ENTRY_URAD[0].store((live_eye.0 * 1e6).round() as i32, Ordering::Relaxed);
+            LIVE_EYE_ENTRY_URAD[1].store((live_eye.1 * 1e6).round() as i32, Ordering::Relaxed);
+        } else if tp_pre_aim && zoom_fov_live.is_none() {
+            if now_ms.saturating_sub(gaze_filter.last_valid_ms) > 600 {
+                LIVE_EYE_ENTRY_URAD[0].store(0, Ordering::Relaxed);
+                LIVE_EYE_ENTRY_URAD[1].store(0, Ordering::Relaxed);
+            }
+        } else if !head_on || overlay_open {
+            gaze_filter.reset();
+            LIVE_EYE_ENTRY_URAD[0].store(0, Ordering::Relaxed);
+            LIVE_EYE_ENTRY_URAD[1].store(0, Ordering::Relaxed);
+        }
+        let eye_entry = latched_scope_entry_offset();
+        let recenter_gen = RECENTER_GEN.load(Ordering::Relaxed);
+        let stab_dt = if scope_stab_ms > 0 {
+            (now_ms.saturating_sub(scope_stab_ms) as f32 * 0.001).clamp(0.002, 0.1)
+        } else {
+            1.0 / 90.0
+        };
+        scope_stab_ms = now_ms;
+        let (yaw, pitch, scope_stab_active, scope_stab_entered, scope_stab_exited) = scope_stab.update(
+            zoom_fov_live,
+            zoom_display_vfov_deg(cam_fov_deg()),
+            scope_stab_mode(),
+            scope_pitch_deg(),
+            eye_entry,
+            stab_dt,
+            raw_yaw,
+            raw_pitch,
+            recenter_gen,
+            frame.orientation_valid && !pose_snapped,
+        );
+        if scope_stab_entered && let Some(zf) = zoom_fov_live {
+            last_ypr = Some((yaw, pitch));
+            vr_log(&format!(
+                "vr: scope entry (fov={zf:.1} deg, fp={}, stab={}, dof={}, detail={}, eye_snap=[{:+.2}, {:+.2}] deg, raw=[{:+.2}, {:+.2}, roll={:+.2}] -> out=[{:+.2}, {:+.2}] deg)",
+                !third_person_active(),
+                scope_stab_mode(),
+                scope_dof_mode(),
+                scope_detail_mode(),
+                eye_entry.0.to_degrees(),
+                eye_entry.1.to_degrees(),
+                raw_yaw.to_degrees(),
+                raw_pitch.to_degrees(),
+                roll.to_degrees(),
+                yaw.to_degrees(),
+                pitch.to_degrees(),
+            ));
+        }
+        let detail_boost = effective_scope_detail_boost(
+            scope_detail_mode(),
+            zoom_fov_live.is_some(),
+            now_ms,
+            &mut scope_detail_hold_until_ms,
+        );
+        SCOPE_DETAIL_ACTIVE.store(detail_boost, Ordering::Relaxed);
+        if scope_stab_exited {
+            zoom_stab_gen = zoom_stab_gen.wrapping_add(1);
+            last_ypr = Some((yaw, pitch));
+        }
+        // While scope stabilization is active, keep OpenXR ATW bound to raw `head_q` so stabilized
+        // or 1/M-scaled camera lag never pushes the scope image off-screen into black borders.
+        let atw_stamp_q = if scope_stab_active { head_q } else { cam_head_q };
+        let vr_stick = if cs.active { cs.right_x.abs().max(cs.right_y.abs()) } else { 0.0 };
+        stick_latched = if stick_latched { vr_stick > 0.15 } else { vr_stick > 0.30 };
+        let right_stick_active = GAMEPAD_RIGHT_STICK_ACTIVE.load(Ordering::Relaxed) || stick_latched;
+        *HEAD_DRIVE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = HeadDriveState {
+            head_q: [atw_stamp_q.x, atw_stamp_q.y, atw_stamp_q.z, atw_stamp_q.w],
+            yaw,
+            pitch,
+            roll,
+            right_stick_active,
+            recenter_gen,
+            local_epoch: local_epoch(),
+            zoom_gen: zoom_stab_gen,
+            scope_stabilized: scope_stab_active,
+            zoom_active: scope_stab.active,
+            aim: HeadAim::new(now_ns, head_q, local_epoch()),
+        };
         if head_on != was_head_on && vivr::selected() {
             static TRANSITIONS: AtomicU32 = AtomicU32::new(0);
             let n = TRANSITIONS.fetch_add(1, Ordering::Relaxed);
@@ -5057,20 +5672,35 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             ]
         };
         was_head_on = head_on;
-        let vehicle_aim = vehicle_hud::sync(head_on && frame.orientation_valid);
+        let vehicle_aim = !panel_cutscene && vehicle_hud::sync(head_on && !panel_cutscene && frame.orientation_valid);
         let mut six_dof_eye = None;
         let rot_mat = if head_on && frame.orientation_valid {
-            let dead_rad = (HEAD_DEAD_X100.load(Ordering::Relaxed) as f32 * 0.01).to_radians();
+            let dead_rad = if scope_stab_active {
+                0.0
+            } else {
+                (HEAD_DEAD_X100.load(Ordering::Relaxed) as f32 * 0.01).to_radians()
+            };
             let gain = head_gain();
             let in_veh = in_vehicle();
             // Motion aim automatically whenever a weapon is equipped in first-person.
             // Left trigger is left completely free for in-game actions.
             let weapon_out = larp_arms() && !third_person_active() && attachment_axis().is_some();
             let gun_aiming = !in_veh
+                && !panel_cutscene
                 && motion_controls()
                 && !external_arms()
                 && cs.right_aim_valid
                 && weapon_out;
+            // Right-Hand Point-to-Shoot Drive-By: inside a vehicle with motion controls,
+            // holding Left Grip (LB, native drive-by aim/fire) steers the drive-by reticle
+            // directly from the right VR controller while RT stays Gas and head look stays free.
+            // With one job per hand that grip steers, and the weapon in the hand points by itself.
+            let veh_hand_aiming = in_veh
+                && !one_job_per_hand()
+                && !panel_cutscene
+                && motion_controls()
+                && cs.right_aim_valid
+                && (cs.left_grip || cs.left_bumper);
             let mut dy_head = 0.0f32;
             let mut dp_head = 0.0f32;
             if let Some((ly, lp)) = last_ypr {
@@ -5086,9 +5716,17 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             }
             let gamepad_aiming = GAMEPAD_AIMING.load(Ordering::Relaxed)
                 || (cs.active && (cs.left_trigger > 0.15 || cs.right_trigger > 0.15));
-            let tp_aiming = !in_veh && third_person_active() && gamepad_aiming && !gun_aiming;
+            // Zoomed sniper scopes / binoculars are always first-person optical views driven by
+            // `vrcam`'s exact `FP_ANCHOR` + `ScopeStabilizer` rather than `tp_aiming` mousehook deltas.
+            let tp_aiming = !in_veh
+                && !panel_cutscene
+                && third_person_active()
+                && gamepad_aiming
+                && !gun_aiming
+                && zoom_fov_live.is_none();
             THIRD_PERSON_AIMING.store(tp_aiming, Ordering::Relaxed);
             let (dy_add, mut dp_add) = if gun_aiming {
+                last_veh_aim_yp = None;
                 // Match the drawn attachment when present. Keep the original
                 // controller mapping for sessions without skeletal tracking.
                 let started = *aim_start_ms.get_or_insert(now_ms);
@@ -5138,7 +5776,23 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 } else {
                     (d_aim_y * gain, d_aim_p * gain)
                 }
+            } else if veh_hand_aiming {
+                // Right-Hand Point-to-Shoot Drive-By: feed right controller angular delta into
+                // the game's drive-by aim while keeping the head view decoupled so you can
+                // watch the road and point out the window independently.
+                aim_start_ms = None;
+                crosshair::set_title_aim(None);
+                let (ay, ap, _) = quat_to_ypr(q_norm(cs.right_aim_quat));
+                let (d_aim_y, d_aim_p) = if let Some((lay, lap)) = last_veh_aim_yp {
+                    (wrap_pi(ay - lay).clamp(-0.35, 0.35), (ap - lap).clamp(-0.35, 0.35))
+                } else {
+                    (0.0, 0.0)
+                };
+                last_veh_aim_yp = Some((ay, ap));
+                GUN_AIM_DECOUPLED.store(true, Ordering::Release);
+                (d_aim_y * gain, d_aim_p * gain)
             } else if third_person_active() && !tp_aiming && !vehicle_aim {
+                last_veh_aim_yp = None;
                 // Third-Person VR (exploring): do NOT pump head rotation into `mousehook` (which
                 // orbits the camera on a boom arm like stick rotation). Instead, `vrcam` rotates
                 // the camera IN PLACE by exact 1:1 head `(yaw, pitch)`, keeping the right stick
@@ -5149,11 +5803,13 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 crosshair::set_title_aim(None);
                 (0.0, 0.0)
             } else if tp_aiming || vehicle_aim {
+                last_veh_aim_yp = None;
                 aim_start_ms = None;
                 GUN_AIM_DECOUPLED.store(false, Ordering::Release);
                 crosshair::set_title_aim(None);
                 (dy_head * gain, dp_head * gain)
             } else {
+                last_veh_aim_yp = None;
                 // First-Person VR: `vrcam` locks `camFrame[0..3]` directly to exact 1:1 OpenXR
                 // `(anchor_yaw + hd.yaw, hd.pitch)` (native VR zero-lag turning) and publishes
                 // the closed-loop body-catchup residual to `mousehook` via `set_cam_residual`.
@@ -5185,22 +5841,44 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             // True in-engine 6DoF head position offset (VIVR 1 cm TAA dead zone) published to `larp-hle::vrcam`,
             // plus true roomscale follow-step walking (smoothly pulls horizontal `ref_pos` so stepping
             // forward stops when you stop, with no stuck-joystick drift or ±1.25 m room wall).
+            // Smoothly center 6DoF translation to 0 while aiming down sights / looking through
+            // scopes so the camera stays centered behind the sights instead of drifting
+            // sideways/downward into the rifle barrel or shearing on head turns. Not with the weapon in
+            // the player's own hand.
+            let ads_focus = !in_veh
+                && !panel_cutscene
+                && !overlay_open
+                && (zoom_fov_live.is_some() || (!sights_by_hand() && !third_person_active() && ADS_HELD.load(Ordering::Relaxed)));
+            let target_6dof = if ads_focus { 0.0 } else { 1.0 };
+            let step_6dof = (stab_dt / 0.14).clamp(0.02, 1.0);
+            ads_six_dof_scale = if (target_6dof - ads_six_dof_scale).abs() <= step_6dof {
+                target_6dof
+            } else {
+                ads_six_dof_scale + step_6dof.copysign(target_6dof - ads_six_dof_scale)
+            };
             if frame.position_valid && six_dof() {
                 if let Some(mut rp) = ref_pos {
                     let dx = head_pos[0] - hold_pos[0];
                     let dy = head_pos[1] - hold_pos[1];
                     let dz = head_pos[2] - hold_pos[2];
                     let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                    // 1 cm hold-and-drag dead zone for rock-solid TAA & shadows. Late Head Warp makes up
-                    // the difference in the picture, so there it only has to swallow tracking noise.
-                    let dead_m: f32 = if late_warped && native_stereo() { 0.002 } else { 0.01 };
+                    // 1 cm hold-and-drag dead zone for rock-solid TAA & shadows, 3.5 cm behind the
+                    // title's sights. Late Head Warp makes up the difference in the picture, so there
+                    // it only has to swallow tracking noise.
+                    let dead_m: f32 = if scope_stab_active || ads_focus {
+                        0.035
+                    } else if late_warped && native_stereo() {
+                        0.002
+                    } else {
+                        0.01
+                    };
                     if dist > dead_m {
                         let s = (dist - dead_m) / dist;
                         hold_pos[0] += dx * s;
                         hold_pos[1] += dy * s;
                         hold_pos[2] += dz * s;
                     }
-                    let (rsx, rsy) = if roomstep_enabled() && !vivr::selected() && !in_veh && !overlay_open {
+                    let (rsx, rsy) = if roomstep_enabled() && !vivr::selected() && !in_veh && !overlay_open && !scope_stab_active && !ads_focus {
                         let dt_s = (period_ns as f32 * 1e-9).clamp(0.002, 0.05);
                         advance_room_step(&mut rp, hold_pos, head_q, dt_s)
                     } else {
@@ -5229,7 +5907,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     let mut published = [0.0f32; 3];
                     let mut reached = true;
                     for i in 0..3 {
-                        let v = (d_cam[i] * ws).clamp(-1.25, 1.25);
+                        let v = (d_cam[i] * ws * ads_six_dof_scale).clamp(-1.25, 1.25);
                         reached &= v == d_cam[i] * ws;
                         published[i] = v;
                         SIX_DOF_OFFSET_01MM[i].store((v * 10_000.0).round() as i32, Ordering::Relaxed);
@@ -5255,6 +5933,8 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             q_to_mat3(q_from_z_roll(roll))
         } else {
             last_ypr = Some((yaw, pitch));
+            ads_six_dof_scale = 1.0;
+            AIM_EYE_BIAS_1E4.store(0, Ordering::Relaxed);
             aim_start_ms = None;
             GUN_AIM_DECOUPLED.store(false, Ordering::Release);
             for a in &SIX_DOF_OFFSET_01MM {
@@ -5269,14 +5949,16 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
 
         *SIX_DOF_EYE.lock().unwrap_or_else(|e| e.into_inner()) = six_dof_eye;
 
-        let use_aer = stereo_true() && stereo_on && ipd_mm() > 0.0;
-        let flat = stereo_true() && !stereo_on;
+        let base_ipd_m = (IPD_MM_X10.load(Ordering::Relaxed) as f32 * 0.0001) * world_scale();
+        let zoom_fov = (head_on && !overlay_open && !panel_cutscene).then(zoom_fov_deg).flatten();
+        let ipd_m = base_ipd_m * zoom_ipd_scale_for(scope_3d_mode(), zoom_fov, zoom_display_vfov_deg(cam_fov_deg()));
+        let use_aer = stereo_true() && stereo_on && ipd_m > 1e-5;
+        let flat = stereo_true() && (!stereo_on || ipd_m <= 1e-5);
         let screen_changed = SCREEN_VIEW.swap(flat, Ordering::AcqRel) != flat;
         if screen_changed && stereo_mode()==DUAL_PASS {
             // Discard any unmatched pre-cutscene camera.
             dual::reset();
         }
-        let ipd_m = (IPD_MM_X10.load(Ordering::Relaxed) as f32 * 0.0001) * world_scale();
         let baseline = if aer_swap_eyes() { -ipd_m } else { ipd_m };
         // pin() ran only after the previous display fence retired. If these
         // exact eyes are still current, the GPU can order both passes while
@@ -5680,7 +6362,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                         fresh.format,
                         fresh.width,
                         fresh.height,
-                        if ofxr_aer { None } else { fresh.depth.clone() },
+                        if ofxr_aer && !scope_dof_wants_depth() { None } else { fresh.depth.clone() },
                         fresh.live_fov_rad,
                         fl.fence_val.max(fr.fence_val),
                         fl.pose_ms,
@@ -5884,17 +6566,31 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let cf = cam_fov_deg();
                 if head_on && cf >= 55.0 { cf.to_radians() } else { 70.0_f32.to_radians() }
             };
+            let min_vfov = if zoom_fov.is_some() { 0.02 } else { 0.45 };
             let vfov = live_fov_rad
                 .or_else(|| depth_snap.as_ref().map(|d| d.fov_rad))
-                .filter(|&f| f.is_finite() && (0.45..=2.8).contains(&f))
+                .filter(|&f| f.is_finite() && (min_vfov..=2.8).contains(&f))
+                .or_else(|| zoom_fov.map(f32::to_radians))
                 .unwrap_or(fallback_fov);
             let vfov=if guarded_stereo && use_aer {
                 let measured=depth_snap.as_ref().map(|d|d.fov_rad)
-                    .filter(|v|(0.45..=2.8).contains(v));
+                    .filter(|v|(min_vfov..=2.8).contains(v));
                 hybrid_fov.observe(now_ms,vfov,measured.is_some() && recovery!=HybridPath::Shared)
             }else{vfov};
             let whole_vfov = vfov;
             let vfov = lens.and_then(|_| scope::vfov(live_fov_rad)).unwrap_or(vfov);
+            // While looking through zoomed binoculars or weapon scopes (< 30 deg), display the
+            // magnified image across the full headset FOV (`fallback_fov`) instead of shrinking
+            // into a tiny ~28 deg box between 25.8-29.9 deg and snapping at 25.8 deg. Also hold
+            // `fallback_fov` across the 1-frame GPU pipeline lag when exiting zoom so the exit
+            // frame never flashes a squished ~30 deg box before returning to 95 deg.
+            let display_vfov = if zoom_fov.is_some()
+                || (!own_scopes() && head_on && !in_cutscene() && !overlay_open && whole_vfov < 0.70)
+            {
+                fallback_fov
+            } else {
+                whole_vfov
+            };
             {
                 static LAST_FOV_BITS: AtomicU32 = AtomicU32::new(0);
                 static FOV_LOG_CNT: AtomicU32 = AtomicU32::new(0);
@@ -5919,7 +6615,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             });
             let fixed_tw = FIXED_TW_X1000.load(Ordering::Relaxed) as f32 * 0.001;
             let fscale = fov_scale();
-            let (base_tw, base_th) = modes.tangents(whole_vfov, aspect, overlay_open, head_on, fixed_tw, fscale, hfov_clamp_deg(), menu_screen_deg());
+            let (base_tw, base_th) = modes.tangents(display_vfov, aspect, overlay_open, head_on, fixed_tw, fscale, hfov_clamp_deg(), menu_screen_deg());
             let (whole_tw, whole_th) = menu_panel_tangents(base_tw, base_th, head_on, in_cutscene(), photo_open, overlay_open, modes.display, ui_aspect);
             let (tw, th) = lens.map_or((whole_tw, whole_th), |l| (l.half * aspect, l.half));
 
@@ -5962,7 +6658,14 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 EYE_GAZE_LIVE.store(false, Ordering::Relaxed);
             }
             let f_eye = (eye_w as f32 * 0.5) / tw;
-            let k = f_eye * ipd_m;
+            // Depth 3D shifts directly in display eye pixels (`disparity = f_eye * ipd / z`), so
+            // retinal disparity already matches normal gameplay at `base_ipd_m` unless `2D (Flat)` is selected.
+            let depth_ipd_m = if !stereo_true() && zoom_fov.is_some() && scope_3d_mode() == 0 {
+                base_ipd_m
+            } else {
+                ipd_m
+            };
+            let k = f_eye * depth_ipd_m;
             let cap = (CAP_PX.load(Ordering::Relaxed) as f32) * (eye_w as f32 / 1920.0);
 
             let is_hdr = matches!(
@@ -6021,7 +6724,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 .map(|[r, f, u]| (f > 0.2).then(|| (r / f, u / f)));
             // Draw only the title camera sample in the same scene coordinates
             // as the image. Preserve the measured position during camera movement.
-            let show = head_on && !menu_open && (!in_veh_now || barrel_in_vehicle.is_some()) && motion_controls() && !radial_wheel_open();
+            let show = head_on && !panel_cutscene && !menu_open && (!in_veh_now || barrel_in_vehicle.is_some()) && motion_controls() && !radial_wheel_open();
             let unarmed_fists = larp_arms() && !third_person_active() && attachment_axis().is_none();
             let sampled = match barrel_in_vehicle {
                 Some(at) => at.is_some(),
@@ -6031,7 +6734,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 && attachment_axis().is_some();
             // VIVR paints the raycast hit in the UI texture itself. Never
             // add LARP's camera marker on top of the external hand aim.
-            let vivr_hud = vivr::selected() && head_on && !overlay_open && !radial_wheel_open();
+            let vivr_hud = vivr::selected() && head_on && !panel_cutscene && !overlay_open && !radial_wheel_open();
             let marker = if vivr_hud { F_HIDE_UI_CENTER } else { marker_flags(show, sampled, attached) };
             flags |= marker;
             if aim_dot() == 0 || marks::arrow_shown() || NO_CROSSHAIR.load(Ordering::Relaxed) {
@@ -6073,7 +6776,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 // Keep isolated center aiming reticles camera-locked in `CS_Warp` across all
                 // `HUD Follow` modes (Head/Lazy/Room) so head-tracked & gamepad aiming always
                 // align 1:1 with the rendered weapon & world pose (never drifting on the quad).
-                split_reticle = !radial_wheel_open() && (marker & F_HIDE_UI_CENTER) == 0;
+                split_reticle = !panel_cutscene && !radial_wheel_open() && (marker & F_HIDE_UI_CENTER) == 0;
                 let mut hq_flags = 0u32;
                 if (marker & F_HIDE_UI_CENTER) != 0 {
                     hq_flags |= F_HIDE_UI_CENTER;
@@ -6144,10 +6847,13 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let mut ui_scale = 1.0;
             let mut wheel_quad = None;
             if hud_quad_ready {
+                // Keep the scope/binocular overlay dead-centered on the 3D optical axis while zoomed
+                // instead of applying the -5.5 deg gameplay HUD drop (which offsets the scope crosshair).
+                let pitch_bias = if zoom_fov.is_some() { 0.0 } else { HUD_QUAD_PITCH_BIAS_RAD };
                 let (quad_pose, quad_w, quad_h, _) = hud_quad_pose_and_size(
                     head_pos,
-                    hud_panel_yaw,
-                    hud_panel_pitch + HUD_QUAD_PITCH_BIAS_RAD,
+                    if zoom_fov.is_some() { local_yaw } else { hud_panel_yaw },
+                    if zoom_fov.is_some() { local_pitch } else { hud_panel_pitch + pitch_bias },
                     hud_scale(),
                     ui_aspect.unwrap_or(16.0 / 9.0),
                 );
@@ -6277,14 +6983,19 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
             let (warp_tw, warp_th) = if menu_quad_ready { (0.0, 0.0) } else { (tw, th) };
             let clamp_tw = warp_tw;
             let clamp_th = warp_th;
-            // Aiming eye: ease the disparity split toward the chosen eye while ADS in first person
-            // (~120 ms), so that eye sees the game's own camera and its sights line up.
+            // Aiming eye: ease the eye split toward the chosen dominant eye while ADS / zoomed
+            // (~120 ms), so that eye sits dead-center behind iron sights, red dots, and rifle
+            // optics across BOTH Depth 3D AND Alternate AER / Synced / Dual Pass! With real eyes and
+            // the weapon in the player's own hand, its sights are where the eyes see them.
             let aim_target = if head_on
                 && !overlay_open
                 && !in_veh_now
-                && !third_person_active()
-                && (flags & (F_FLAT | F_AER)) == 0
-                && ADS_HELD.load(Ordering::Relaxed)
+                && !panel_cutscene
+                && (flags & F_FLAT) == 0
+                && (zoom_fov.is_some()
+                    || (!third_person_active()
+                        && ADS_HELD.load(Ordering::Relaxed)
+                        && ((flags & F_AER) == 0 || !sights_by_hand())))
             {
                 match aim_eye() {
                     1 => 0.5,
@@ -6301,6 +7012,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let step = dt / 120.0 * 0.5;
                 let diff = aim_target - aim_shift_cur;
                 aim_shift_cur += diff.clamp(-step, step);
+                AIM_EYE_BIAS_1E4.store((aim_shift_cur * 10_000.0).round() as i32, Ordering::Relaxed);
             }
             // Hand markers, in the render pose's head frame (eyes at -/+ eye_half on x).
             let mut hand_r = [0u32; 3];
@@ -6310,7 +7022,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 let b = frame.views[1].pose.position;
                 0.5 * ((b.x - a.x).powi(2) + (b.y - a.y).powi(2) + (b.z - a.z).powi(2)).sqrt()
             };
-            if head_on && !menu_open && cs.active && hand_markers() {
+            if head_on && !panel_cutscene && !menu_open && cs.active && hand_markers() {
                 let a = frame.views[0].pose.position;
                 let b = frame.views[1].pose.position;
                 let mid = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5];
@@ -6471,7 +7183,10 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 // HUD centering is now applied directly on the title's 3840x2160 HUD render pass in
                 // `draw.rs::hud_viewport()` (covers both SDR & HDR without double-shrinking).
                 ui_scale,
-                aim_shift: afw.map_or(aim_shift_cur, |(_, d)| d.motion_scale[1]),
+                aim_shift: afw.map_or(
+                    if (flags & (F_FLAT | F_AER)) == 0 { aim_shift_cur } else { 0.0 },
+                    |(_, d)| d.motion_scale[1],
+                ),
                 hand_r,
                 hand_l,
                 // The menu's screen has no depth, so neither has the pointer on it.
@@ -6876,7 +7591,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     // Upper 15 bits are distance in millimetres (incl. world scale).
                     c.flags |= ((distance * 1000.).round() as u32) << 17;
                 }
-                if head_on && !overlay_open && use_aer && has_depth_tex {
+                if head_on && !overlay_open && use_aer && has_depth_tex && !ofxr_aer {
                     let submitted_q = if midpoint && !ofxr_aer {
                         midpoint_q.map_or(atw_render_q, |(a, b)| q_nlerp(a, b, midpoint_t))
                     } else { atw_render_q };
@@ -6910,6 +7625,12 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 // The hands and what they leave behind come from what was really drawn.
                 let real_eyes = real_eyes.or_else(|| color_r.as_ref().filter(|_| stereo.late_hands.is_some()).map(|r| [&color, r]));
                 let late_depth = late_guides.as_ref().map(|g| g.depth.each_ref().map(|d| d.as_ref()));
+                let scope_dof_bits = if has_depth_tex && head_on && !overlay_open {
+                    scope_dof_packed_bits(scope_dof_mode(), zoom_fov, zoom_display_vfov_deg(cam_fov_deg()))
+                } else {
+                    0
+                };
+                c.asw_stale_eye = (c.asw_stale_eye & 3) | scope_dof_bits;
                 let hit = stereo.record(
                     &device,
                     &list,
@@ -7321,6 +8042,134 @@ mod tests {
     }
 
     #[test]
+    fn scope_3d_scales_ipd_inversely_with_optical_magnification() {
+        // Outside scopes: always 1.0 in every mode.
+        for mode in 0..=2 {
+            assert_eq!(zoom_ipd_scale_for(mode, None, 95.0), 1.0);
+            assert_eq!(zoom_ipd_scale_for(mode, Some(40.0), 95.0), 1.0);
+        }
+        // Matched 3D (mode 0): scale * magnification == 1.0 across rifle sight, binocular & sniper zoom levels.
+        for zf in [35.0_f32, 28.0, 15.0, 8.0] {
+            let scale = zoom_ipd_scale_for(0, Some(zf), 95.0);
+            let mag = (95.0_f32 * 0.5).to_radians().tan() / (zf * 0.5).to_radians().tan();
+            assert!((scale * mag - 1.0).abs() < 1e-5, "zf={zf} scale={scale} mag={mag}");
+        }
+        // 2D Flat (mode 1): 0.0 while zoomed.
+        assert_eq!(zoom_ipd_scale_for(1, Some(15.0), 95.0), 0.0);
+        // Unscaled (mode 2): 1.0 while zoomed.
+        assert_eq!(zoom_ipd_scale_for(2, Some(15.0), 95.0), 1.0);
+        // Aiming Eye shifts preserve exact total IPD while putting the dominant eye at 0.0.
+        let ipd = 0.062_f32;
+        assert_eq!(eye_shifts_for(ipd, 0.0), [-0.031, 0.031]);
+        let [rl, rr] = eye_shifts_for(ipd, 0.5);
+        assert!((rr).abs() < 1e-6 && (rr - rl - ipd).abs() < 1e-6);
+        let [ll, lr] = eye_shifts_for(ipd, -0.5);
+        assert!((ll).abs() < 1e-6 && (lr - ll - ipd).abs() < 1e-6);
+    }
+
+    #[test]
+    fn scope_stabilizer_modes_suppress_heartbeat_and_handle_variable_zoom() {
+        let dt = 1.0 / 90.0;
+        // 1. Matched (mode 0): suppresses 0.12 deg heartbeat to 0, applies Scope Pitch Offset,
+        //    scales deliberate turns by 1/M, and produces zero jump on variable zoom 20 -> 8 deg.
+        let mut s = ScopeStabilizer::default();
+        let pitch_trim = -2.5_f32;
+        let (y0, p0, act, entered, ex) = s.update(Some(20.0), 95.0, 0, pitch_trim, (0.0, 0.0), dt, 0.2, 0.1, 1, true);
+        assert!(act && entered && !ex);
+        assert!((y0 - 0.2).abs() < 1e-6);
+        assert!((p0 - (0.1 + pitch_trim.to_radians())).abs() < 1e-6);
+        // Simulate 0.12 deg heartbeat pulse inside the 0.15 deg tremor cone: reticle stays frozen.
+        let hb = 0.12_f32.to_radians();
+        for i in 0..30 {
+            let phase = (i as f32 * 0.4).sin() * hb;
+            let (y, p, _, _, _) = s.update(Some(20.0), 95.0, 0, pitch_trim, (0.0, 0.0), dt, 0.2 + phase, 0.1 + phase * 0.5, 1, true);
+            assert!((y - 0.2).abs() < 1e-6 && (p - p0).abs() < 1e-6, "heartbeat leaked: dy={}", (y - 0.2).to_degrees());
+        }
+        // Deliberate 10 deg yaw pan settles close to 10 deg * gain(20, 95).
+        let pan = 10.0_f32.to_radians();
+        let mut y_pan = y0;
+        for _ in 0..180 {
+            let (y, _, _, _, _) = s.update(Some(20.0), 95.0, 0, pitch_trim, (0.0, 0.0), dt, 0.2 + pan, 0.1, 1, true);
+            y_pan = y;
+        }
+        let expected_gain = scope_zoom_gain_for(20.0, 95.0);
+        let actual_delta = wrap_pi(y_pan - y0);
+        assert!(actual_delta > 0.5 * pan * expected_gain && actual_delta <= pan * expected_gain + 1e-3);
+        // Variable zoom 20 deg -> 8 deg at the same head angle must not jump.
+        let (y_zoomed, _, _, _, _) = s.update(Some(8.0), 95.0, 0, pitch_trim, (0.0, 0.0), dt, 0.2 + pan, 0.1, 1, true);
+        assert!((y_zoomed - y_pan).abs() < 1e-4, "variable zoom jumped: {} -> {}", y_pan, y_zoomed);
+        // Exiting zoom returns raw orientation and signals `exited = true` once.
+        let (y_exit, p_exit, act_exit, _, exited) = s.update(None, 95.0, 0, pitch_trim, (0.0, 0.0), dt, 0.2 + pan, 0.1, 1, true);
+        assert!(!act_exit && exited);
+        assert!((y_exit - (0.2 + pan)).abs() < 1e-6 && (p_exit - 0.1).abs() < 1e-6);
+
+        // 2. Fluid-head OIS (mode 1): freezes 0.15 deg heartbeat at 8 deg zoom, damps small fine
+        //    adjustments smoothly (~0.25x instead of jumping 1:1), and accelerates on faster pans.
+        let mut ois = ScopeStabilizer::default();
+        let _ = ois.update(Some(8.0), 95.0, 1, 0.0, (0.0, 0.0), dt, 0.0, 0.0, 1, true);
+        let hb2 = 0.15_f32.to_radians();
+        for i in 0..30 {
+            let phase = (i as f32 * 0.4).sin() * hb2;
+            let (y, p, _, _, _) = ois.update(Some(8.0), 95.0, 1, 0.0, (0.0, 0.0), dt, phase, phase, 1, true);
+            assert!(y.abs() < 1e-6 && p.abs() < 1e-6, "OIS leaked heartbeat: y={}", y.to_degrees());
+        }
+        // Slow 2 deg/s fine nudge over 1 s must stay calmly damped (well below 1:1 jumpiness).
+        let mut y_fine = 0.0;
+        for i in 1..=90 {
+            let raw = (2.0_f32 * (i as f32 / 90.0)).to_radians();
+            let (y, _, _, _, _) = ois.update(Some(8.0), 95.0, 1, 0.0, (0.0, 0.0), dt, raw, 0.0, 1, true);
+            y_fine = y;
+        }
+        assert!(
+            y_fine > 0.15_f32.to_radians() && y_fine < 0.90_f32.to_radians(),
+            "OIS fine move should be calm & damped, got {} deg",
+            y_fine.to_degrees()
+        );
+
+        // 3. Locked (mode 2): completely ignores head motion while zoomed, honors eye-entry snap & pitch offset.
+        let mut locked = ScopeStabilizer::default();
+        let eye_snap = scope_eye_entry_offset(Some([0.05, -0.10]), 0.0);
+        assert!(eye_snap.0 < 0.0 && eye_snap.1 < 0.0);
+        let (yl0, pl0, _, ent_l, _) = locked.update(Some(8.0), 95.0, 2, -1.0, eye_snap, dt, 0.3, -0.1, 1, true);
+        assert!(ent_l);
+        let (yl, pl, act_l, _, _) = locked.update(Some(8.0), 95.0, 2, -1.0, (0.2, 0.2), dt, 0.8, 0.4, 1, true);
+        assert!(act_l && (yl - yl0).abs() < 1e-6 && (pl - pl0).abs() < 1e-6);
+
+        // 4. Off (mode 3): passes raw head orientation untouched (plus one-shot eye-entry snap & pitch offset).
+        let mut off = ScopeStabilizer::default();
+        let (yo, po, act_o, ent_o, ex_o) = off.update(Some(8.0), 95.0, 3, -2.0, (0.0, 0.0), dt, 0.8, 0.4, 1, true);
+        assert!(!act_o && ent_o && !ex_o && (yo - 0.8).abs() < 1e-6 && (po - (0.4 - 2.0_f32.to_radians())).abs() < 1e-6);
+
+        // 5. Scope DoF packing & Scope Detail Boost 2 s exit hold.
+        assert_eq!(scope_dof_packed_bits(0, Some(8.0), 95.0), 0);
+        assert_eq!(scope_dof_packed_bits(1, None, 95.0), 0);
+        let subtle = scope_dof_packed_bits(1, Some(8.0), 95.0) >> 8;
+        let high = scope_dof_packed_bits(2, Some(8.0), 95.0) >> 8;
+        assert!(subtle > 40 && high > subtle && high <= 255);
+        let mut hold = 0u64;
+        assert_eq!(effective_scope_detail_boost(1, true, 10_000, &mut hold), 1);
+        assert_eq!(effective_scope_detail_boost(1, false, 11_500, &mut hold), 1); // within 2 s hold
+        assert_eq!(effective_scope_detail_boost(1, false, 12_100, &mut hold), 0); // restored after 2 s
+        assert_eq!(effective_scope_detail_boost(0, true, 13_000, &mut hold), 0);
+
+        // 6. GazeFixationFilter: passes steady VOR fixation 1:1, rejects +13 deg blink/saccade spike,
+        //    and attenuates active eye sweeps.
+        let mut gf = GazeFixationFilter::default();
+        for i in 0..7u64 {
+            gf.observe(true, [0.02, -0.07], 1000 + i * 11);
+        }
+        let steady = gf.fixation(1070, 250).unwrap();
+        assert!((steady[0] - 0.02).abs() < 1e-4 && (steady[1] - (-0.07)).abs() < 1e-4);
+        // Sudden 13 deg horizontal blink/saccade spike in one 11 ms tick must be rejected.
+        gf.observe(true, [-0.23, -0.13], 1077);
+        let after_spike = gf.fixation(1080, 250).unwrap();
+        assert!((after_spike[0] - 0.02).abs() < 1e-4 && (after_spike[1] - (-0.07)).abs() < 1e-4);
+        // Tight +/-0.18 rad (~10.3 deg) clamp protects against extreme peripheral glances.
+        let (clamped_y, clamped_p) = scope_eye_entry_offset(Some([0.6, -0.6]), 0.0);
+        assert!((clamped_y - (-0.18)).abs() < 1e-5 && (clamped_p - (-0.18)).abs() < 1e-5);
+    }
+
+    #[test]
     fn ui_tangents_preserve_aspect_without_clipping() {
         let ui = 3840.0 / 2160.0;
         for (tw, th) in [
@@ -7350,6 +8199,31 @@ mod tests {
         assert_eq!(hud_viewport_scale_for(true, 0.70, 2688.0 / 2496.0), None);
         // 16:9 is unchanged.
         assert!((hud_viewport_scale_for(true, 0.40, ui).unwrap() - 0.40).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cutscene_view_switches_between_full_vr_and_menu_screen_tangents() {
+        let aspect = 2880.0 / 2672.0;
+        let fov = 95f32.to_radians();
+        let modes = FrameModes { display: 0, stereo: ALTERNATE_AER };
+        let prev_cut = in_cutscene();
+        let prev_view = cutscene_view();
+
+        set_in_cutscene(true);
+        set_cutscene_view(1);
+        let (full_tw, full_th) = modes.tangents(fov, aspect, false, true, 0.0, 1.0, 0, 55);
+        assert!((full_th - (fov * 0.5).tan()).abs() < 1e-5);
+        assert!((full_tw - full_th * aspect).abs() < 1e-5);
+
+        set_cutscene_view(0);
+        let (scr_tw, scr_th) = modes.tangents(fov, aspect, false, false, 0.0, 1.0, 0, 55);
+        assert!((scr_th - (55f32 * 0.5).to_radians().tan()).abs() < 1e-5);
+        assert!((scr_tw - scr_th * aspect).abs() < 1e-5);
+        let (scr_tw2, scr_th2) = modes.tangents(fov, aspect, false, true, 0.0, 1.0, 0, 55);
+        assert!((scr_th2 - scr_th).abs() < 1e-5 && (scr_tw2 - scr_tw).abs() < 1e-5);
+
+        set_in_cutscene(prev_cut);
+        set_cutscene_view(prev_view);
     }
 
     #[test]

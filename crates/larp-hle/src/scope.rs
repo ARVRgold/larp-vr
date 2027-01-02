@@ -312,12 +312,21 @@ impl Glasses {
         self.up
     }
 }
+static THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the window below is for what is looked through, or would be.
+fn own_glasses() -> bool {
+    vr::rifle_scope() != 0 && vr::native_stereo() && (THROUGH.load(Acquire) || is(&IN_HAND))
+}
+/// Whether scopes and binoculars are looked through the way of this file. Otherwise the title's own
+/// view through them fills the headset, and `vr` steadies and focuses it.
+pub fn at_work() -> bool {
+    vr::own_scopes() || own_glasses()
+}
 /// The window for the title's view through them: wider than a rifle's, without a cross. The title
 /// leaves black what is above and below three fifths of its picture, which fill the window here.
 /// `zoomed`: the title looks through something. It may have put them out of the hand by then.
 pub fn binoculars(zoomed: bool) -> Option<vr::ScopeLens> {
-    static THROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let through = zoomed && vr::native_stereo() && (THROUGH.load(Acquire) || is(&IN_HAND));
+    let through = zoomed && own_glasses();
     if THROUGH.swap(through, Release) != through {
         vr::log_msg(&format!("vr: the title's view through the binoculars: {through}"));
     }

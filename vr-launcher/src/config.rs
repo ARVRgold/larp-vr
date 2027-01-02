@@ -16,6 +16,7 @@ pub const OFA_RESOLUTIONS: [i32; 2] = [25, 50];
 pub const ALTERNATE_AER_INDEX: i32 = 9;
 pub const NATIVE_STEREO: i32 = 10;
 pub const DARNER_NATIVE: i32 = 11;
+pub const ENGINE_HOOK: i32 = 12;
 const ALTERNATE_AER_ID: i32 = 8;
 
 // Keep the legacy clamp for unknown IDs. Only an explicit 8 selects Alternate AER.
@@ -29,7 +30,7 @@ fn stereo_index(mode: i32) -> i32 {
 
 fn stereo_id(index: i32) -> i32 {
     match index {
-        8 | DARNER_NATIVE => 5,
+        8 | DARNER_NATIVE | ENGINE_HOOK => 5,
         ALTERNATE_AER_INDEX => ALTERNATE_AER_ID,
         NATIVE_STEREO => NATIVE_STEREO,
         _ => index.clamp(0, 7),
@@ -167,6 +168,12 @@ pub struct LauncherConfig {
 
     // vr_settings.ini
     pub display_mode: i32,      // 0=VR (Head Tracked), 1..=4=3D Screen (Small/Med/Large/IMAX)
+    pub cutscene_view: i32,     // 0=Screen (Menu Size), 1=Full VR (Headset), 2=Flat Screen
+    pub scope_3d: i32,          // 0=Matched 3D (1:1), 1=2D (Flat Scope), 2=Unscaled (Old)
+    pub scope_stab: i32,        // 0=Matched (1:1), 1=OIS (Tremor Filter), 2=Locked (Bipod), 3=Off
+    pub scope_pitch_idx: i32,   // 0..=24 -> -6.0..=+6.0 deg in 0.5 deg steps (12 = 0.0 deg)
+    pub scope_dof: i32,         // 0=Off, 1=Subtle, 2=High
+    pub scope_detail: i32,      // 0=Off, 1=Balanced (1.5x), 2=High (2x)
     pub stereo_mode: i32,       // Launcher index; 8 = Nonlinear, 9 = Alternate AER, 10 = Native
     pub reconstruction_framework: i32, // 0=AFW, 1=OSR
     pub framegen: FrameGeneration,
@@ -198,6 +205,7 @@ pub struct LauncherConfig {
     pub dlss_nr_mode: i32,      // 0=Off, 1=Subtle, 2=Balanced, 3=Strong
     pub dlss_nr_style: i32,     // 0=A, 1=B, 2=C
     pub rt_mode: i32,           // 0=Full, 1=VR Clean, 2=GI Only, 3=Off
+    pub eh_texture_detail: i32, // 0=Auto (75% <=16GB), 1=100%, 2=90%, 3=80%, 4=75%, 5=70%, 6=60%, 7=50%
     pub hair_sync: bool,
     pub rt_per_eye: bool,
     pub console_profile: i32,   // 0=Xbox Series X, 1=Xbox Series S, 2=PS5 Pro (VR-Tuned)
@@ -207,6 +215,7 @@ pub struct LauncherConfig {
 
     // data/*/settings.ini & launcher_env.ini resolutions
     pub vr_resolution: String,
+    pub vr_auto_scale_pct: i32, // 1..=100% scale when vr_resolution == "auto"
     pub flat_resolution: String,
     pub upscaler: i32,      // 0=default, 1=dlss, 2=fsr, 3=off
     pub upscaler_mode: i32, // 0=default, 1=native, 2=ultra quality, 3=quality, 4=balanced, 5=performance, 6=ultra performance
@@ -247,6 +256,12 @@ impl Default for LauncherConfig {
             game_dir: String::new(),
             installed_version: String::new(),
             display_mode: 0,
+            cutscene_view: 1,
+            scope_3d: 0,
+            scope_stab: 0,
+            scope_pitch_idx: 12,
+            scope_dof: 1,
+            scope_detail: 1,
             stereo_mode: 9,
             reconstruction_framework: 0,
             framegen: FrameGeneration::default(),
@@ -266,8 +281,8 @@ impl Default for LauncherConfig {
             foveated_gi: false,
             nonlinear_gi: false,
             clarity_lod: false,
-            clarity_history: false,
-            clarity_periphery: false,
+            clarity_history: true,
+            clarity_periphery: true,
             cheeky_periph_dlaa: false,
             vrs_mode: 0,
             adaptive_lod: 2,
@@ -278,13 +293,15 @@ impl Default for LauncherConfig {
             dlss_nr_mode: 0,
             dlss_nr_style: 2,
             rt_mode: 1,
+            eh_texture_detail: 0,
             hair_sync: false,
             rt_per_eye: true,
             console_profile: 0,
             perf_overlay: 1,
             ipd_mm: 63.0,
             world_scale: 1.0,
-            vr_resolution: "3072x2848".to_string(),
+            vr_resolution: "auto".to_string(),
+            vr_auto_scale_pct: 100,
             flat_resolution: "2560x1440".to_string(),
             upscaler: 1,
             upscaler_mode: 4,
@@ -305,7 +322,7 @@ impl Default for LauncherConfig {
             dlss_preset: 0,
             rr_preset: 0,
             ram_trim: 0,
-            level_recenter: false,
+            level_recenter: true,
             pitched_yaw: false,
             osr_cabin: false,
             pose_export: false,
@@ -446,6 +463,7 @@ fn update_ini_preserving(path: &Path, section_if_new: Option<&str>, updates: &[(
 }
 
 pub const VR_RESOLUTIONS: [&str; 18] = [
+    "auto",
     "default",
     "1440x1080",
     "1600x1200",
@@ -463,19 +481,21 @@ pub const VR_RESOLUTIONS: [&str; 18] = [
     "4992x4608",
     "5376x4960",
     "5760x5312",
-    "auto",
 ];
 
 // "default" is shared with flatscreen. Only a VR-specific preset in the
 // game's settings can supersede the launcher's last VR selection.
 fn picture_vr_index(picture: Option<&str>) -> Option<usize> {
     let value = picture?.trim();
-    VR_RESOLUTIONS.iter().position(|r| r.eq_ignore_ascii_case(value)).filter(|&idx| idx != 0)
+    VR_RESOLUTIONS
+        .iter()
+        .position(|r| r.eq_ignore_ascii_case(value))
+        .filter(|&idx| VR_RESOLUTIONS[idx] != "default")
 }
 
 fn resolution_on_save(previous: &str, selected: i32, picture: Option<&str>) -> usize {
     let index = |s: &str| VR_RESOLUTIONS.iter().position(|r| r.eq_ignore_ascii_case(s.trim()));
-    let old = index(previous).unwrap_or_else(|| index("3072x2848").unwrap());
+    let old = index(previous).unwrap_or(0);
     let selected = usize::try_from(selected).ok().filter(|&i| i < VR_RESOLUTIONS.len()).unwrap_or(old);
     if selected != old { return selected; }
     picture_vr_index(picture).unwrap_or(selected)
@@ -712,7 +732,9 @@ impl LauncherConfig {
                 .map(|mode| {
                     if mode == 5 {
                         let env = parse_ini_map(&local_app_data_larp().join("launcher_env.ini"));
-                        if env.get("darner_native").is_some_and(|v| v == "1") {
+                        if env.get("engine_hook").is_some_and(|v| v == "1") {
+                            ENGINE_HOOK
+                        } else if env.get("darner_native").is_some_and(|v| v == "1") {
                             DARNER_NATIVE
                         } else if env.get("nonlinear_renderer").is_some_and(|v| v == "1") {
                             8
@@ -725,7 +747,7 @@ impl LauncherConfig {
                 })
                 .unwrap_or(stereo)
         } else {
-            stereo.clamp(0, DARNER_NATIVE)
+            stereo.clamp(0, ENGINE_HOOK)
         };
         self.reconstruction_framework = if selected == self.reconstruction_framework {
             reconstruction_from(&vr, selected)
@@ -803,6 +825,13 @@ impl LauncherConfig {
             m.get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(d)
         };
         cfg.display_mode = get_i32(&vr, "display_mode", cfg.display_mode).clamp(0, 4);
+        cfg.cutscene_view = get_i32(&vr, "cutscene_view", cfg.cutscene_view).clamp(0, 2);
+        cfg.scope_3d = get_i32(&vr, "scope_3d", cfg.scope_3d).clamp(0, 2);
+        cfg.scope_stab = get_i32(&vr, "scope_stab", cfg.scope_stab).clamp(0, 3);
+        let pitch_deg = get_f32(&vr, "scope_pitch_deg", 0.0).clamp(-6.0, 6.0);
+        cfg.scope_pitch_idx = ((pitch_deg + 6.0) * 2.0).round().clamp(0.0, 24.0) as i32;
+        cfg.scope_dof = get_i32(&vr, "scope_dof", cfg.scope_dof).clamp(0, 2);
+        cfg.scope_detail = get_i32(&vr, "scope_detail", cfg.scope_detail).clamp(0, 2);
         cfg.stereo_mode = stereo_index(get_i32(&vr, "stereo_mode", cfg.stereo_mode));
         cfg.reconstruction_framework = reconstruction_from(&vr, cfg.reconstruction_framework);
         cfg.framegen = FrameGeneration::from_ini(&vr, cfg.framegen);
@@ -827,10 +856,10 @@ impl LauncherConfig {
         let scale = get_i32(&vr, "foveal_scale", 0);
         cfg.foveal_scale_index = FOVEAL_SCALES.iter().position(|&n| n == scale).unwrap_or(0) as i32;
         cfg.foveated_gi = get_i32(&vr, "foveated_gi", 0) != 0;
-        cfg.nonlinear_gi = get_i32(&vr, "nonlinear_gi", 0) != 0;
-        cfg.clarity_lod = get_i32(&vr, "clarity_lod", 0) != 0;
-        cfg.clarity_history = get_i32(&vr, "clarity_history", 0) != 0;
-        cfg.clarity_periphery = get_i32(&vr, "clarity_periphery", 0) != 0;
+        cfg.nonlinear_gi = false;
+        cfg.clarity_lod = false;
+        cfg.clarity_history = true;
+        cfg.clarity_periphery = true;
         cfg.cheeky_periph_dlaa = get_i32(&vr, "cheeky_periph_dlaa", 0) != 0;
         cfg.vrs_mode = get_i32(&vr, "vrs_mode", cfg.vrs_mode).clamp(0, 3);
         cfg.adaptive_lod = get_i32(&vr, "adaptive_lod", cfg.adaptive_lod).clamp(0, 2);
@@ -841,12 +870,25 @@ impl LauncherConfig {
         cfg.dlss_nr_mode = get_i32(&vr, "dlss_nr_mode", cfg.dlss_nr_mode).clamp(0, 3);
         cfg.dlss_nr_style = get_i32(&vr, "dlss_nr_style", cfg.dlss_nr_style).clamp(0, 2);
         cfg.rt_mode = get_i32(&vr, "rt_mode", cfg.rt_mode).clamp(0, 3);
+        let eh_td_pct = get_i32(&vr, "eh_texture_detail", 0);
+        cfg.eh_texture_detail = match eh_td_pct {
+            0 => 0,
+            96..=100 => 1,
+            86..=95 => 2,
+            78..=85 => 3,
+            73..=77 => 4,
+            66..=72 => 5,
+            56..=65 => 6,
+            1..=55 => 7,
+            _ => 0,
+        };
         cfg.hair_sync = vr_flag(&vr, "hair_sync", false);
         cfg.rt_per_eye = vr_flag(&vr, "rt_per_eye", cfg.rt_per_eye);
         cfg.console_profile = get_i32(&vr, "console_profile", cfg.console_profile).clamp(0, 2);
         cfg.perf_overlay = get_i32(&vr, "perf_overlay", cfg.perf_overlay).clamp(0, 2);
         cfg.ipd_mm = get_f32(&vr, "ipd_mm", cfg.ipd_mm).clamp(50.0, 78.0);
         cfg.world_scale = get_f32(&vr, "world_scale", cfg.world_scale).clamp(0.5, 2.0);
+        cfg.vr_auto_scale_pct = get_i32(&vr, "vr_auto_scale_pct", cfg.vr_auto_scale_pct).clamp(1, 100);
 
         // data/*/settings.ini
         let pic = parse_ini_map(&find_settings_ini());
@@ -934,7 +976,9 @@ impl LauncherConfig {
         if cfg.console_profile == 0 && get_i32(&env, "graphics_preset", 0) == 1 {
             cfg.console_profile = 2;
         }
-        if cfg.stereo_mode == 5 && get_i32(&env, "darner_native", 0) == 1 {
+        if cfg.stereo_mode == 5 && get_i32(&env, "engine_hook", 0) == 1 {
+            cfg.stereo_mode = ENGINE_HOOK;
+        } else if cfg.stereo_mode == 5 && get_i32(&env, "darner_native", 0) == 1 {
             cfg.stereo_mode = DARNER_NATIVE;
         } else if cfg.stereo_mode == 5 && get_i32(&env, "nonlinear_renderer", 0) == 1 {
             cfg.stereo_mode = 8;
@@ -957,7 +1001,7 @@ impl LauncherConfig {
         cfg.dlss_preset = get_i32(&env, "dlss_preset", 0).clamp(0, 2);
         cfg.rr_preset = get_i32(&env, "rr_preset", 0).clamp(0, 2);
         cfg.ram_trim = get_i32(&env, "ram_trim", 0).clamp(0, 2);
-        cfg.level_recenter = get_i32(&env, "level_recenter", 0) == 1;
+        cfg.level_recenter = get_i32(&env, "level_recenter", 1) == 1;
         cfg.pitched_yaw = get_i32(&env, "pitched_yaw", 0) == 1;
         cfg.osr_cabin = get_i32(&env, "osr_cabin", 0) == 1;
         cfg.pose_export = get_i32(&env, "pose_export", 0) != 0;
@@ -1040,6 +1084,12 @@ impl LauncherConfig {
 
         let mut vr_updates = vec![
                 ("display_mode", self.display_mode.clamp(0, 4).to_string()),
+                ("cutscene_view", self.cutscene_view.clamp(0, 2).to_string()),
+                ("scope_3d", self.scope_3d.clamp(0, 2).to_string()),
+                ("scope_stab", self.scope_stab.clamp(0, 3).to_string()),
+                ("scope_pitch_deg", format!("{:.1}", (self.scope_pitch_idx.clamp(0, 24) as f32) * 0.5 - 6.0)),
+                ("scope_dof", self.scope_dof.clamp(0, 2).to_string()),
+                ("scope_detail", self.scope_detail.clamp(0, 2).to_string()),
                 ("stereo_mode", stereo_id(self.stereo_mode).to_string()),
                 ("reconstruction_framework", (if nonlinear { 0 } else { self.reconstruction_framework }).to_string()),
                 ("framegen_backend", active_fg.backend.to_string()),
@@ -1076,12 +1126,14 @@ impl LauncherConfig {
                 ("dlss_nr_mode", self.dlss_nr_mode.to_string()),
                 ("dlss_nr_style", self.dlss_nr_style.to_string()),
                 ("rt_mode", self.rt_mode.to_string()),
+                ("eh_texture_detail", [0, 100, 90, 80, 75, 70, 60, 50][self.eh_texture_detail.clamp(0, 7) as usize].to_string()),
                 ("hair_sync", i32::from(self.hair_sync).to_string()),
                 ("rt_per_eye", i32::from(native || (!nonlinear && self.rt_per_eye)).to_string()),
                 ("console_profile", self.console_profile.to_string()),
                 ("perf_overlay", self.perf_overlay.to_string()),
                 ("ipd_mm", format!("{:.1}", self.ipd_mm)),
                 ("world_scale", format!("{:.2}", self.world_scale)),
+                ("vr_auto_scale_pct", self.vr_auto_scale_pct.clamp(1, 100).to_string()),
         ];
         for ((key, _, max), value) in HANDLING.into_iter().zip(self.handling) {
             vr_updates.push((key, value.clamp(0, max).to_string()));
@@ -1093,18 +1145,24 @@ impl LauncherConfig {
                 ("aer_cabin_sr", saved_flag("aer_cabin_sr")),
             ]);
         }
-        if self.stereo_mode == ALTERNATE_AER_INDEX || restore_alternate {
+        let darner_mode = self.stereo_mode == 11;
+        if self.stereo_mode == ALTERNATE_AER_INDEX || darner_mode || restore_alternate {
             vr_updates.extend([
                 ("alternate_output", self.alternate.output.to_string()),
                 ("alternate_hybrid", "1".into()), // Older players only support guided Hybrid here.
                 ("alternate_dlss", i32::from(!self.alternate.hybrid).to_string()),
             ]);
+            if darner_mode {
+                let mult = if self.alternate.output >= 2 { 4 } else { 2 };
+                vr_updates.push(("framegen_multiplier", mult.to_string()));
+                vr_updates.push(("ofa_resolution", self.alternate.resolution.to_string()));
+            }
         }
         if native || restore_alternate {
             vr_updates.push(("native_rate", self.native_rate.clamp(1, 4).to_string()));
             vr_updates.push(("native_dlss", i32::from(self.native_dlss).to_string()));
         }
-        if native || self.stereo_mode == ALTERNATE_AER_INDEX || restore_alternate {
+        if native || self.stereo_mode == ALTERNATE_AER_INDEX || darner_mode || restore_alternate {
             vr_updates.push(("alternate_resolution", self.alternate.resolution.to_string()));
         }
         update_ini_preserving(&vr_path, None, &vr_updates)?;
@@ -1124,11 +1182,15 @@ impl LauncherConfig {
             .copied()
             .unwrap_or("default")
             .to_string();
-        let frame_rate = FRAME_RATES
-            .get(self.frame_rate as usize)
-            .copied()
-            .unwrap_or("60")
-            .to_string();
+        let frame_rate = if vr_mode {
+            "60".to_string()
+        } else {
+            FRAME_RATES
+                .get(self.frame_rate as usize)
+                .copied()
+                .unwrap_or("60")
+                .to_string()
+        };
         let active_res = if vr_mode {
             &self.vr_resolution
         } else {
@@ -1241,6 +1303,7 @@ impl LauncherConfig {
                     else { prev_env.get("nonlinear_lock").cloned().unwrap_or_else(|| "1".into()) }),
                 ("nonlinear_renderer", i32::from(self.stereo_mode == 8).to_string()),
                 ("darner_native", i32::from(self.stereo_mode == DARNER_NATIVE).to_string()),
+                ("engine_hook", i32::from(self.stereo_mode == ENGINE_HOOK).to_string()),
                 ("roomstep", if self.roomstep { "1" } else { "0" }.to_string()),
                 ("veh_tilt_pct", self.veh_tilt_pct.to_string()),
                 ("cpu_cores", (1 + self.cpu_cores).to_string()),
