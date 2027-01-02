@@ -3,6 +3,8 @@
 //! the prompt shows that hand's grip in the place of Y, and closing it holds the button. Out of a
 //! list ("A: a chocolate bar, B: back") the grip takes what is chosen. Y and A do so as ever.
 //! A hand on a radio that can be turned on opens its stations, the title's left of the direction pad.
+//! A machine as high as the player, such as one that sells drinks, is pressed: fingers pushed into its
+//! front hold Y until they leave it.
 //! And of the weapons on the ground the hand takes the one it reaches for: the title's own button only
 //! takes the one that lies nearest to the player, so that is where it is put first.
 use super::*;
@@ -23,6 +25,17 @@ pub(super) fn like_a_radio(size: [f32; 3]) -> bool {
     (0.07..0.6).contains(&least) && most < 0.6 && most > 1.4 * least
 }
 pub(super) const RADIO_AT: f32 = 0.12;
+/// A machine to press by its box: about as high as a person, neither a board nor as long as a shelf.
+pub(super) fn like_a_machine(size: [f32; 3]) -> bool {
+    (1.2..LARGE).contains(&size[2]) && size[0].min(size[1]) > 0.35 && size[0].max(size[1]) < 1.6
+}
+/// From the wrist to the fingertips, in lengths to the palm.
+pub(super) const FINGERS: f32 = 1.9;
+/// The fingertips are in the front of a machine, and away from it again (m). The hand came that much
+/// further from the body for it: who walks up to one with a hand out does not press.
+const PRESSED_IN: f32 = 0.01;
+const AWAY: f32 = 0.05;
+const REACHED: f32 = 0.015;
 /// The title's buttons as [`larp_game::prompts`] numbers them.
 pub(super) const LEFT: u8 = 3;
 pub(super) const Y: u8 = 4;
@@ -57,6 +70,28 @@ pub(super) struct Take {
     pub reaches: [bool; 2],
     /// Which hand is on a radio.
     pub plays: [bool; 2],
+}
+
+/// A hand at a machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Touch {
+    /// How far from the body it was before it got there.
+    before: Option<f32>,
+    pub on: bool,
+    /// Only just.
+    pub new: bool,
+}
+impl Touch {
+    /// `far`: the fingertips from the machine's box, if there is one. `reach`: the hand from the body.
+    pub(super) fn step(&mut self, far: Option<f32>, reach: f32) {
+        let was = self.on;
+        match far {
+            None => *self = Self::default(),
+            Some(far) if far > AWAY => (self.before, self.on) = (Some(reach), false),
+            Some(far) => self.on |= far < PRESSED_IN && self.before.is_some_and(|b| reach > b + REACHED),
+        }
+        self.new = self.on && !was;
+    }
 }
 
 /// What one moment asks for.
@@ -209,6 +244,25 @@ mod tests {
         assert!(like_a_radio([0.49, 0.24, 0.27]) && like_a_radio([0.25, 0.1, 0.15]));
         // A chair, a magazine, a kettlebell.
         assert!(![[0.55, 0.61, 0.91], [0.23, 0.3, 0.02], [0.27, 0.23, 0.31]].into_iter().any(like_a_radio));
+    }
+
+    #[test]
+    fn fingers_pushed_into_a_machine_press_it() {
+        // One that sells drinks and one that gives money. No shelf, no chair, no door, no wall.
+        assert!(like_a_machine([1.0, 0.85, 1.9]) && like_a_machine([0.6, 0.7, 1.5]));
+        assert!(![[2.2, 0.5, 1.5], [0.55, 0.61, 0.91], [1.0, 0.08, 2.1], [4.0, 0.4, 2.4]].into_iter().any(like_a_machine));
+        let mut t = Touch::default();
+        let mut pressed = |far: Option<f32>, reach: f32| { t.step(far, reach); (t.on, t.new) };
+        assert_eq!(pressed(Some(0.1), 0.40), (false, false));
+        assert_eq!(pressed(Some(0.03), 0.46), (false, false));
+        assert_eq!(pressed(Some(0.0), 0.49), (true, true));
+        // Held until they are away from it.
+        assert_eq!(pressed(Some(0.03), 0.46), (true, false));
+        assert_eq!(pressed(Some(0.07), 0.42), (false, false));
+        // Walked into it, or it was there from the start.
+        assert_eq!(pressed(Some(0.0), 0.42), (false, false));
+        assert_eq!(pressed(None, 0.4), (false, false));
+        assert_eq!(pressed(Some(0.0), 0.6), (false, false));
     }
 
     #[test]

@@ -157,6 +157,8 @@ struct Store {
     offers: [Option<f32>; 2],
     /// And how far from a radio, while the title offers to turn one on.
     radio: [Option<f32>; 2],
+    /// Fingers in the front of a machine, while the title offers to use it.
+    touch: [take::Touch; 2],
     throw: hurl::Throw,
     fish: fish::Fishing,
     ticked: Option<Instant>,
@@ -193,6 +195,7 @@ impl Store {
             picks: take::Picks::NONE,
             offers: [None; 2],
             radio: [None; 2],
+            touch: [take::Touch { before: None, on: false, new: false }; 2],
             throw: hurl::Throw::NONE,
             fish: fish::Fishing::NONE,
             ticked: None,
@@ -662,6 +665,9 @@ impl Pose {
     pub(super) fn palm(&self, side: usize) -> V {
         add(self.origin, self.out(PALM[side]))
     }
+    fn fingers(&self, side: usize) -> V {
+        add(self.origin, scale(self.out(PALM[side]), take::FINGERS))
+    }
     /// How a thing at `rows` sits, once its surface is at the palm.
     fn sits(&self, side: usize, rows: &Matrix, lo: V, hi: V) -> Option<Sits> {
         let axes = basis(*rows)?;
@@ -945,11 +951,12 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     let empty = |k: usize| matches!(s.hand[k], Hand::Empty) && s.guns[k].is_none() && !food::full(k) && !s.food.reaches[k] && !s.food.pages[k] && !s.people.busy(k);
     let offers = std::array::from_fn(|k| s.offers[k].filter(|_| empty(k)));
     // What lies loose the hand itself takes.
-    let takes = std::array::from_fn(|k| presses[k] && s.near[k].is_none());
+    let takes = std::array::from_fn(|k| presses[k] && s.near[k].is_none() || std::mem::take(&mut s.touch[k].new) && empty(k));
+    let holds = std::array::from_fn(|k| closed[k] || s.touch[k].on);
     let radio = std::array::from_fn(|k| s.radio[k].filter(|_| empty(k)));
     // A door the hand moves itself: the title's button would have the player walk through it.
     let doorway = std::array::from_fn(|k| empty(k) && (s.door_near[k] || s.door_hands.holds(k)));
-    s.take.tick(offers, doorway, radio, takes, closed, s.food.packs(), now);
+    s.take.tick(offers, doorway, radio, takes, holds, s.food.packs(), now);
     let dt = s.ticked.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
     let feet = frame.and_then(|_| read::<[f32; 4]>(player + 0x70)).map(world);
     let mut hands: [door::Palm; 2] = std::array::from_fn(|k| door::Palm {
@@ -1066,6 +1073,19 @@ fn look(base: usize, s: &mut Store, pool: &Pool, things: Vec<Thing>, poses: [Opt
         s.radio[k] = next.iter().filter(|_| larp_game::prompts::shown(take::LEFT)).find(|&&(far, at)| {
             far < take::RADIO_AT && boxes.iter().any(|(t, (_, lo, hi), _)| t.at == at && take::like_a_radio(sub(*hi, *lo)))
         }).map(|n| n.0);
+        // Fingers in the front of a machine press it. In a fridge or on a shelf the hand is after the goods.
+        let size = |at: usize| boxes.iter().find(|(t, _, _)| t.at == at).map(|(_, (_, lo, hi), _)| sub(*hi, *lo));
+        let goods = next.iter().any(|n| size(n.1).is_some_and(|s| s.iter().all(|s| *s < take::SMALL)) && !hangs(base, n.1));
+        let front = poses[k].filter(|_| larp_game::prompts::shown(take::Y) && !goods).and_then(|pose| {
+            let tip = pose.fingers(k);
+            boxes.iter().filter(|(t, (_, lo, hi), _)| next.iter().any(|n| n.1 == t.at) && take::like_a_machine(sub(*hi, *lo))).filter_map(|(_, (_, lo, hi), rows)| {
+                let axes = basis(*rows)?;
+                let p = axes.map(|a| dot(a, sub(tip, world(rows[3]))));
+                Some(length(sub(p, nearest(*lo, *hi, p))))
+            }).min_by(f32::total_cmp)
+        });
+        let body = read::<[f32; 4]>(s.player.0 + 0x70).map(world);
+        s.touch[k].step(front, poses[k].zip(body).map_or(0.0, |(p, b)| { let d = sub(p.palm(k), b); d[0].hypot(d[1]) }));
         s.offers[k] = next.into_iter().take(6).find(|n| !hangs(base, n.1)).map(|n| n.0);
         let had = s.near[k];
         s.near[k] = poses[k].filter(|_| seeks[k]).and_then(|pose| {

@@ -35,7 +35,7 @@ It replaces one file, `larp.exe`, and the first time it sets the picture mode an
 
 **Hands and body**
 - **Reload by hand:** take a magazine from your left pocket and bring it to the gun, it goes in by itself. B drops one that is not empty. *Manual Reload* chooses how much helps your hand.
-- **Loose things** can be picked up, carried and thrown with either hand. So can the goods on shop shelves; what stands on them comes down with them. A small hand marks what is near, and turns pink when you can take it. Whatever the game lets you pick up with Y can be taken by closing the grip next to it, and a gun on the ground the same way.
+- **Loose things** can be picked up, carried and thrown with either hand. So can the goods on shop shelves; what stands on them comes down with them. A small hand marks what is near, and turns pink when you can take it. Whatever the game lets you pick up with Y can be taken by closing the grip next to it, and a gun on the ground the same way. A vending machine is pressed with your fingers.
 - **Doors** follow the hand that holds them, and open for one that pushes.
 - **Radios:** close the grip on one and its stations stay open. Point at one and pull the trigger, and once more to turn it on. B closes them.
 - **People:** with empty hands, close a grip on someone to grab them. Someone knocked out is searched with a short squeeze. Keep the grip closed and that arm, leg or shirt stays in your hand: the limp body hangs from it, drags along behind you, and flies when you swing it and let go. *People by Hand* can also carry them on the shoulder instead, the way the game does.
@@ -71,6 +71,7 @@ It replaces one file, `larp.exe`, and the first time it sets the picture mode an
 - *Late Hands* does the same for your hands, what they hold and the crosshair: at every refresh of the headset they are where your controllers are now. Without it a hand trails behind by several pictures, and looks doubled while it moves. On at first, works with *Late Head Warp*.
 - *View Tilt* leaves out sky you cannot see in the headset.
 - *Pictures In Between* belongs to *Native Output: Hybrid* and is on at first. The pictures between two drawn ones follow the motion the game itself knows of every pixel, instead of a search for what looks alike: nothing smears beside a roof or a pillar while you drive, and the card has more time to draw. *Ahead, Less Delay* shows each drawn picture at once and carries on from there.
+- *Moving Edges* keeps the outlines of moving things clean in those pictures. What comes out from behind something near is taken from your other eye, where that one sees it already, instead of guessed.
 
 **The picture in both eyes**, Native Stereo only
 - **Water has depth:** waves, foam and the ground under water used to be the same flat picture in both eyes (*Water and Marks*).
