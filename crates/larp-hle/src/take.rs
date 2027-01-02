@@ -82,6 +82,8 @@ pub(super) struct Touch {
     pub new: bool,
 }
 impl Touch {
+    pub(super) const NONE: Self = Self { before: None, on: false, new: false };
+
     /// `far`: the fingertips from the machine's box, if there is one. `reach`: the hand from the body.
     pub(super) fn step(&mut self, far: Option<f32>, reach: f32) {
         let was = self.on;

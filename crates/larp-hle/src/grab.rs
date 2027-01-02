@@ -195,7 +195,7 @@ impl Store {
             picks: take::Picks::NONE,
             offers: [None; 2],
             radio: [None; 2],
-            touch: [take::Touch { before: None, on: false, new: false }; 2],
+            touch: [take::Touch::NONE; 2],
             throw: hurl::Throw::NONE,
             fish: fish::Fishing::NONE,
             ticked: None,
