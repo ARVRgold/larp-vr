@@ -27,6 +27,8 @@ pub struct View {
     /// Vertical field of view (degrees).
     pub fov: f32,
     pub lens: vr::ScopeLens,
+    /// Through binoculars, which a vehicle does not shut.
+    pub glasses: bool,
 }
 
 /// What the left hand does for the scope: its grip, with the stick, and the trigger.
@@ -263,7 +265,7 @@ pub(super) fn look(cam: Matrix, held: bool) {
                 let far = beside[0].hypot(beside[1]);
                 let dark = if s.raised && !s.ahead { ((far - 0.025) / 0.075).clamp(0.0, 1.0) / far.max(1e-4) } else { 0.0 };
                 let lens = vr::ScopeLens { half: window, zoom, beside: beside.map(|v| v * dark), ahead: s.ahead, tilt };
-                s.view = Some(View { at, axes: [right, ahead, up], fov: 2.0 * (window / zoom).atan().to_degrees(), lens });
+                s.view = Some(View { at, axes: [right, ahead, up], fov: 2.0 * (window / zoom).atan().to_degrees(), lens, glasses: false });
                 s.line = Some((at, [ahead, scale(right, -1.0), up], now));
             }
         } else {
@@ -275,6 +277,7 @@ pub(super) fn look(cam: Matrix, held: bool) {
         }
     } else {
         s.shut();
+        s.view = from_the_seat(cam);
     }
     mark(&OPEN, s.open);
     vr::set_scope_open(s.open);
@@ -320,6 +323,31 @@ pub fn binoculars(zoomed: bool) -> Option<vr::ScopeLens> {
     }
     through.then_some(vr::ScopeLens { half: 1.0, zoom: 0.0, beside: [0.0; 2], ahead: true, tilt: 0.0 })
 }
+/// How much they enlarge where the title does not look through them, and after the right stick was
+/// pushed ahead.
+const SEATED: [f32; 2] = [5.0, 10.0];
+/// The view starts this far before the eyes (m), past the binoculars themselves and the hands.
+const PAST_THEM: f32 = 0.35;
+/// Since when they are at the eyes of somebody in a vehicle. The title opens no view for them there.
+static SEATED_UP: AtomicU64 = AtomicU64::new(0);
+/// The view through them from a seat: what the head looks at, its horizon level.
+fn from_the_seat(cam: Matrix) -> Option<View> {
+    static CLOSER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !is(&SEATED_UP) || !vr::native_stereo() {
+        CLOSER.store(false, Release);
+        return None;
+    }
+    let stick = vr::playing_state().right_y;
+    if stick.abs() > STICK[0] {
+        CLOSER.store(stick > 0.0, Release);
+    }
+    let [_, ahead, up] = basis(cam)?;
+    let level = if ahead[2].abs() < 0.98 { [0.0, 0.0, 1.0] } else { up };
+    let right = unit(cross(ahead, level))?;
+    let zoom = SEATED[usize::from(CLOSER.load(Acquire))];
+    let lens = vr::ScopeLens { half: 1.0, zoom: 0.0, beside: [0.0; 2], ahead: true, tilt: 0.0 };
+    Some(View { at: add(world(cam[3]), scale(ahead, PAST_THEM)), axes: [right, ahead, cross(right, ahead)], fov: 2.0 * (1.0 / zoom).atan().to_degrees(), lens, glasses: true })
+}
 static GLASSES: Mutex<Glasses> = Mutex::new(Glasses { near: None, up: false });
 static IN_HAND: AtomicU64 = AtomicU64::new(0);
 pub(super) fn note_glasses(held: bool) {
@@ -327,15 +355,16 @@ pub(super) fn note_glasses(held: bool) {
 }
 /// For each sample of the controllers: whether the title's view is to be open.
 pub fn glasses() -> bool {
-    let on = !matches!(vr::rifle_scope(), 0 | 2) && vr::one_job_per_hand() && !vr::in_vehicle() && !phone_out();
+    let on = !matches!(vr::rifle_scope(), 0 | 2) && vr::one_job_per_hand() && !phone_out();
     let hand = vr::grip_samples().filter(|_| on).and_then(|h| h[1]).map(|h| scale(h.offset, 1.0 / vr::world_scale().max(0.1)));
     let mut g = GLASSES.lock().unwrap_or_else(|e| e.into_inner());
     let was = g.up;
     let up = g.step(is(&IN_HAND), hand, Instant::now());
     if up != was {
-        vr::log_msg(&format!("vr: binoculars at the eyes: {up}, hand {hand:.2?}"));
+        vr::log_msg(&format!("vr: binoculars at the eyes: {up}, hand {hand:.2?}, in a vehicle {}", vr::in_vehicle()));
     }
-    up
+    mark(&SEATED_UP, up && vr::in_vehicle());
+    up && !vr::in_vehicle()
 }
 
 /// The camera for the picture that is about to be drawn, if it is one through the scope.

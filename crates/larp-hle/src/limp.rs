@@ -10,8 +10,8 @@ use super::*;
 
 /// Entity, kind, the push (N s), where it acts from the entity's own point (both along the world's
 /// axes), the part, and five switches.
-const PUSH: (u64, usize) = (0xCCC0_F63B_0EA1_70A2, 0x03C0_5850);
-const AT_ONCE: u64 = 1;
+pub(super) const PUSH: (u64, usize) = (0xCCC0_F63B_0EA1_70A2, 0x03C0_5850);
+pub(super) const AT_ONCE: u64 = 1;
 /// A person's limp body by their number; and what makes it the one that counts.
 const LIMP_OF: ([u8; 8], usize) = ([0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d], 0x050F_21C0);
 const GO_LIMP: ([u8; 8], usize) = ([0x56, 0x57, 0x48, 0x83, 0xec, 0x78, 0xc5, 0xf8], 0x01C5_4CA0);

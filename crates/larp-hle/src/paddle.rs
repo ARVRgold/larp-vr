@@ -2,7 +2,8 @@
 //! there, and with both it lies from one hand to the other, whatever the title's own arms do. A blade that
 //! goes back through the water drives the boat ahead and turns it away from that side; forward through it
 //! brakes. The title does the driving: it gets the triggers and the stick, and a fast stroke is the A it
-//! wants for more speed. Whoever pulls a trigger or pushes the stick paddles the title's way.
+//! wants for more speed. That alone goes slowly and turns in a wide bow, so the blade pushes the boat as
+//! well where it is in the water. Whoever pulls a trigger or pushes the stick paddles the title's way.
 use super::*;
 use std::sync::atomic::AtomicBool;
 
@@ -30,6 +31,13 @@ const STILL: f32 = 0.06;
 const FROM: f32 = 0.2;
 /// From here on a stroke also presses A.
 const FAST: f32 = 0.8;
+/// What a metre of a stroke gives the boat besides, at the blade (m/s), and how much more one that
+/// pushes ahead: that is for turning and to stop. Faster than this (m/s) it is pushed no more.
+const PUSHES: f32 = 0.9;
+const BACKS: f32 = 1.7;
+const TOP: f32 = 7.0;
+/// So far from the boat's middle the blade is in the water (m).
+const BESIDE: f32 = 0.85;
 /// How long the speed of a blade is taken over (s).
 const SMOOTH: f32 = 0.05;
 /// How often one is looked for (the title makes it when somebody gets in).
@@ -74,11 +82,13 @@ struct Paddle {
     /// -1 to 1: astern or ahead, to the left or to the right.
     speed: f32,
     turn: f32,
+    /// How far each side's blade went back through the water since the title's last tick (m).
+    went: [f32; 2],
     last: Option<Instant>,
 }
 
 impl Paddle {
-    const NONE: Self = Self { at: [None; 2], shaft: None, blades: [Blade { at: None, back: 0.0, strokes: false }; 2], speed: 0.0, turn: 0.0, last: None };
+    const NONE: Self = Self { at: [None; 2], shaft: None, blades: [Blade { at: None, back: 0.0, strokes: false }; 2], speed: 0.0, turn: 0.0, went: [0.0; 2], last: None };
 
     /// `title`: where the title has it; `palms`: of the hands that hold it.
     fn hold(&mut self, title: Shaft, palms: [Option<V>; 2]) {
@@ -139,6 +149,7 @@ impl Paddle {
             blade.strokes = strokes;
             if strokes {
                 let way = blade.back * dt;
+                self.went[side] += way;
                 self.speed = (self.speed + way * GAIN).clamp(-1.0, 1.0);
                 self.turn = (self.turn + if side == 1 { -way } else { way } * TURNS).clamp(-1.0, 1.0);
             }
@@ -202,6 +213,9 @@ pub(super) fn tick(base: usize, boat: Option<usize>) {
     if found.0 != boat || found.1.is_some_and(|t| !pool.alive(t)) {
         *found = (boat, None, None);
     }
+    if found.1.is_some() {
+        push(base, boat);
+    }
     if found.1.is_some() || found.2.is_some_and(|at| at.elapsed() < LOOKS) {
         return;
     }
@@ -213,6 +227,45 @@ pub(super) fn tick(base: usize, boat: Option<usize>) {
     if found.1.is_some() {
         vr::log_msg("vr: paddle: found");
     }
+}
+
+/// Gives the boat what the blades did since the last time.
+fn push(base: usize, boat: usize) {
+    static WAS: Mutex<Option<(Instant, V, V)>> = Mutex::new(None);
+    let Some(rows) = read::<Matrix>(boat + 0x40) else { return };
+    let Some([right, ahead, _]) = basis(rows) else { return };
+    let (now, at) = (Instant::now(), world(rows[3]));
+    // Where it is changes with the title's steps, not with each of its pictures.
+    let v = {
+        let mut was = WAS.lock().unwrap_or_else(|e| e.into_inner());
+        let (since, from, v) = was.unwrap_or((now, at, [0.0; 3]));
+        let dt = now.saturating_duration_since(since).as_secs_f32();
+        let v = if dt > 0.08 { Some(scale(sub(at, from), 1.0 / dt)).filter(|v| dt < 0.5 && length(*v) < 40.0).unwrap_or([0.0; 3]) } else { v };
+        *was = Some(if dt > 0.08 { (now, at, v) } else { (since, from, v) });
+        v
+    };
+    let went = std::mem::take(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()).went);
+    if went.iter().all(|w| w.abs() < 0.001) || !grab::there(base, &[limp::PUSH]) {
+        return;
+    }
+    let goes = dot(v, ahead);
+    for (side, way) in went.into_iter().enumerate().filter(|(_, w)| w.abs() >= 0.001) {
+        let give = given(way, goes);
+        let at = scale(right, if side == 1 { BESIDE } else { -BESIDE });
+        // The third switch: by its weight, so that this is a speed.
+        let args = grab::Args::default().entity(grab::handle(base, boat)).slot(limp::AT_ONCE).vector(scale(ahead, give)).vector(at);
+        let args = args.slot(0).yes(false).yes(false).yes(true).yes(false).yes(false);
+        // SAFETY: the command's own arguments, on the title's thread with a live boat.
+        unsafe { grab::run(base, limp::PUSH, args, 0) };
+    }
+    #[cfg(feature = "lab")]
+    vr::log_msg(&format!("vr: lab: paddle pushes {went:.3?} at {goes:.2} m/s"));
+}
+
+/// The push of a blade that went so far back (m), for a boat that goes ahead this fast (m/s).
+fn given(way: f32, goes: f32) -> f32 {
+    let way = if way < 0.0 { way * BACKS } else { way };
+    way * PUSHES * (1.0 - goes * way.signum() / TOP).clamp(0.0, 1.0)
 }
 
 /// Moves it with the hands that have it. `palms` as the player's `body` sees them.
@@ -334,6 +387,17 @@ mod tests {
         // Pushed ahead through the water it goes astern.
         let back = strokes(&[1.0, -1.0, 1.0], -1.0).gives();
         assert!(back[0] > 0.3 && back[1] == 0.0, "{back:?}");
+    }
+
+    #[test]
+    fn a_blade_pushes_where_it_is() {
+        let right = strokes(&[1.0; 3], 1.0);
+        assert!(right.went[1] > 0.5 && right.went[0] == 0.0, "{:?}", right.went);
+        let left = strokes(&[-1.0; 3], -1.0);
+        assert!(left.went[0] < -0.5 && left.went[1] == 0.0, "{:?}", left.went);
+        // Less and less the faster it goes, and against its way in full.
+        assert!(given(0.5, 0.0) > given(0.5, 3.0) && given(0.5, 7.5) == 0.0);
+        assert!(given(-0.5, 3.0) < -given(0.5, 0.0));
     }
 
     #[test]

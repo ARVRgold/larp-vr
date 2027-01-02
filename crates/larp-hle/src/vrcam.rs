@@ -915,7 +915,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         }
         look_from_outside(f);
         // Through a rifle's scope the camera goes to its muzzle and looks along it, for both eyes.
-        let scope = crate::arm_ik::scope::view().filter(|_| !is_third_person && !in_vehicle && !in_cutscene && shot == Shot::Eyes);
+        let scope = crate::arm_ik::scope::view().filter(|s| !is_third_person && (!in_vehicle || s.glasses) && !in_cutscene && shot == Shot::Eyes);
         // The title's own view through binoculars stays as it is, in a round window as well.
         let glasses = crate::arm_ik::scope::binoculars(aim_zoom && scope.is_none() && walks && !is_third_person && !in_vehicle && !in_cutscene && shot == Shot::Eyes);
         let glasses = glasses.and_then(|lens| {

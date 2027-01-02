@@ -228,10 +228,12 @@ struct Reload {
     when: Option<Instant>,
     /// For how long the weapon has been turning fast enough to fall shut (s).
     flicked: f32,
+    /// The rounds the title still has in it while the pump or the bolt waits for a hand.
+    owed: Option<i32>,
 }
 impl Default for Reload {
     fn default() -> Self {
-        Self { mag: Mag::Seated, rack: false, on_slide: None, touched: false, was_trigger: false, was_button: false, out: false, open: 0.0, loaded: 0, carry: 1, home: None, came: None, took: None, flies: None, dry: None, seen: 0, emptied: false, when: None, flicked: 0.0 }
+        Self { mag: Mag::Seated, rack: false, on_slide: None, touched: false, was_trigger: false, was_button: false, out: false, open: 0.0, loaded: 0, carry: 1, home: None, came: None, took: None, flies: None, dry: None, seen: 0, emptied: false, when: None, flicked: 0.0, owed: None }
     }
 }
 
@@ -1617,14 +1619,12 @@ pub(super) fn recoil(targets: &mut [Option<Target>; 2], turn: Q, both: bool) {
     }
 }
 
-/// The title works its pump and bolt for so long after a shot (ms), heard, felt and seen nowhere while a
-/// hand does it. The rounds are taken from it only then: before, it would do that once it has them again.
-const WORKS: u64 = 1150;
-/// Of that weapon they are to be taken.
-static OWED: AtomicUsize = AtomicUsize::new(0);
-/// Until then it fires nothing either.
+/// When the weapon in the hand last waited for its pump or bolt (ms). Until a hand works that it fires
+/// nothing. Its rounds stay where they are: with none the title would begin to reload, and would be at
+/// it still when the bolt is shut.
+static OWED: AtomicU64 = AtomicU64::new(0);
 pub fn waits_for_hand() -> bool {
-    OWED.load(Relaxed) != 0 && since_shot() < WORKS + 200
+    super::now_ms().saturating_sub(OWED.load(Relaxed)) < 200
 }
 
 /// How often the player has fired, each pellet for one, and when the last time (ms).
@@ -2009,6 +2009,10 @@ fn squeezed(cs: &VrControllerState) -> f32 {
     if super::phone_out() && vr::phone_in_left_hand() {
         return 0.0;
     }
+    // That trigger is the brake.
+    if vr::in_vehicle() {
+        return if cs.left_grip && !super::atwheel::holding(0) { 1.0 } else { 0.0 };
+    }
     if vr::one_job_per_hand() && cs.left_grip && !cs.right_grip { 1.0 } else { cs.left_trigger }
 }
 
@@ -2063,6 +2067,86 @@ fn resized(p: V, q: Q, by: f32) -> V {
     sub(scale(add(p, palm), by), palm)
 }
 
+/// A magazine that was let go of. It falls to the ground and lies there on its side, until its model is
+/// needed for the next one.
+#[derive(Clone, Copy, Debug)]
+struct Fallen {
+    handle: u32,
+    since: Instant,
+    /// How it was in the weapon's axes at first.
+    drops: (Q, V),
+    from: Option<Drop>,
+}
+/// The same in the world: its seat, along it, across it, and how high the ground is.
+#[derive(Clone, Copy, Debug)]
+struct Drop {
+    at: V,
+    up: V,
+    side: V,
+    ground: f32,
+}
+static FALLEN: Mutex<Option<Fallen>> = Mutex::new(None);
+/// The player's own point is so far above the ground, and a magazine's middle when it lies (m).
+const STANDS: f32 = 1.0;
+const LIES: f32 = 0.014;
+/// It is left there for so long, and so far away (m).
+const LEFT_THERE: Duration = Duration::from_secs(20);
+const LEFT_BEHIND: f32 = 6.0;
+
+impl Drop {
+    /// Its seat, along it and across it after so many seconds.
+    fn after(&self, t: f32) -> (V, V, V) {
+        const G: f32 = 9.81;
+        let floor = self.ground + LIES;
+        let high = (self.at[2] - floor).max(0.0);
+        let lands = (2.0 * high / G).sqrt();
+        // It jumps once, a little.
+        let z = if t < lands {
+            floor + high - 0.5 * G * t * t
+        } else {
+            floor + (0.2 * G * lands * (t - lands) - 0.5 * G * (t - lands).powi(2)).max(0.0)
+        };
+        let much = (t / lands.max(0.05)).min(1.0).powi(2);
+        let flat = unit([self.up[0], self.up[1], 0.0]).unwrap_or([1.0, 0.0, 0.0]);
+        let over = [0.0, 0.0, if self.side[2] < 0.0 { -1.0 } else { 1.0 }];
+        let to = |a: V, b: V| add(scale(a, 1.0 - much), scale(b, much));
+        ([self.at[0], self.at[1], z], to(self.up, flat), to(self.side, over))
+    }
+}
+
+/// Puts the magazine that fell where it is in the world, whatever the weapon does: after everything that
+/// moves that in the hand.
+pub(super) fn fallen(right: Option<Target>, carried: Option<&Carried>, body: Matrix) {
+    let mut fallen = FALLEN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = fallen.as_mut() else { return };
+    let known = GUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|g| Some((g.handle, g.mech?, g.parts.as_ref()?.skeleton)));
+    let (Some(c), Some(right), Some((handle, mech, skeleton)), Some(axes)) = (carried, right, known, basis(body)) else { return };
+    let passed = f.since.elapsed();
+    if handle != f.handle || c.handle != handle || passed > LEFT_THERE {
+        *fallen = None;
+        return;
+    }
+    let (turn, size, middle) = (qnorm(qmul(right.rotation, c.hold.turn)), c.hold.size, world(body[3]));
+    let origin = add(right.wrist, qrot(right.rotation, c.hold.origin));
+    let across = [0.0, 1.0, 0.0];
+    let out = |v: V| -> V { std::array::from_fn(|i| (0..3).map(|k| axes[k][i] * v[k]).sum()) };
+    let drop = *f.from.get_or_insert_with(|| {
+        let (q, p) = f.drops;
+        let way = |v: V| out(qrot(turn, qrot(q, v)));
+        Drop { at: add(middle, out(add(origin, qrot(turn, scale(p, size))))), up: way(mech.up), side: way(across), ground: middle[2] - STANDS }
+    });
+    let (at, up, side) = drop.after(passed.as_secs_f32());
+    let inward = |v: V| qrot(conj(turn), axes.map(|a| dot(a, v)));
+    let place = scale(sub(inward(sub(at, middle)), qrot(conj(turn), origin)), 1.0 / size);
+    if length(place) > LEFT_BEHIND {
+        *fallen = None;
+        return;
+    }
+    if let Some(s) = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|s| s.skeleton == skeleton) {
+        s.mag = Some((qmul(frame(inward(up), inward(side)), conj(frame(mech.up, across))), place, 1.0));
+    }
+}
+
 /// One step per camera: reload, magazine in hand and finger poses. Returns whether the left
 /// hand is taken by the reload.
 pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Option<&Carried>, head: Option<V>, down: V) -> bool {
@@ -2079,7 +2163,9 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
     let (Some(carried), Some(right), Some((handle, model, Some(mech), Some(skeleton)))) = (carried, targets[1], known) else {
         return quiet();
     };
-    let Some(ammo) = (vr::manual_reload() != 0 && !vr::in_vehicle() && !NO_RELOAD.load(Acquire)).then(|| ammo(handle)).flatten() else {
+    // In a vehicle the left hand has to let go of the wheel for it.
+    let seated = vr::in_vehicle() && vr::one_job_per_hand() && super::atwheel::on() && super::weapon_out_in_vehicle();
+    let Some(ammo) = (vr::manual_reload() != 0 && (!vr::in_vehicle() || seated) && !NO_RELOAD.load(Acquire)).then(|| ammo(handle)).flatten() else {
         SHOWN_ON.store(0, Release);
         *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return quiet();
@@ -2107,20 +2193,23 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         last.filter(|l| l.1 == model).map_or([0.0; 3], |(at, _, was)| turned_by(was, turn, now.saturating_duration_since(at).as_secs_f32()))
     };
     let by_hand = mech.pump && vr::shotgun_pump() != 0 || mech.bolt && vr::bolt_by_hand() > 1;
-    let owed = OWED.load(Relaxed) == ammo.weapon && ammo.clip > 0;
-    if owed && since_shot() > WORKS {
-        OWED.store(0, Relaxed);
-        set_clip(&ammo, 0);
-    } else if !owed {
-        OWED.store(0, Relaxed);
-    }
+    let mut states = STATES.lock().unwrap_or_else(|e| e.into_inner());
+    let i = states.iter().position(|(m, _)| *m == model).unwrap_or_else(|| {
+        states.push((model, Reload::default()));
+        states.len() - 1
+    });
+    let state = &mut states[i].1;
+    // Also when it was put away meanwhile.
+    state.owed = state.owed.filter(|clip| by_hand && ammo.clip > 0 && *clip == ammo.clip);
+    OWED.store(if state.owed.is_some() { super::now_ms() } else { 0 }, Relaxed);
     let input = Input {
         now,
         left,
         at_belt,
         trigger: squeezed(&cs),
-        button: clicked(&cs),
-        clip: if owed { 0 } else { ammo.clip },
+        // B is for the lights there, and the left hand goes back to the wheel: the slide closes by itself.
+        button: if seated { state.rack && state.mag == Mag::Seated && state.on_slide.is_none() && !mech.bolt } else { clicked(&cs) },
+        clip: if state.owed.is_some() { 0 } else { ammo.clip },
         total: ammo.total,
         max: ammo.max,
         down: inward(down),
@@ -2132,12 +2221,6 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         guided: vr::manual_reload() != 2,
         eager: vr::manual_reload() != 2,
     };
-    let mut states = STATES.lock().unwrap_or_else(|e| e.into_inner());
-    let i = states.iter().position(|(m, _)| *m == model).unwrap_or_else(|| {
-        states.push((model, Reload::default()));
-        states.len() - 1
-    });
-    let state = &mut states[i].1;
     WORKED.0.store(if by_hand { ammo.weapon + 848 } else { 0 }, Release);
     WORKED.1.store(super::now_ms() + 500, Release);
     let out = state.step(&mech, &input);
@@ -2167,13 +2250,30 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         match event {
             // A magazine leaves the round in the chamber; a cylinder is emptied.
             Event::Eject => set_clip(&ammo, if mech.drum.is_some() { 0 } else { ammo.clip.min(1) }),
-            Event::Hold if by_hand && since_shot() < WORKS => OWED.store(ammo.weapon, Relaxed),
+            Event::Hold if by_hand => {
+                state.owed = Some(ammo.clip);
+                OWED.store(super::now_ms(), Relaxed);
+            }
             Event::Hold => set_clip(&ammo, 0),
             Event::Fill => {
+                state.owed = None;
                 OWED.store(0, Relaxed);
-                set_clip(&ammo, if mech.drum.is_some() || mech.tube || state.loaded > 0 { state.loaded } else { ammo.max });
+                let rounds = if mech.drum.is_some() || mech.tube || state.loaded > 0 { state.loaded } else { ammo.max };
+                // The title does not shoot for a moment after it is told, also the same number again.
+                if ammo.clip <= 0 || rounds.min(ammo.total) != ammo.clip {
+                    set_clip(&ammo, rounds);
+                }
             }
             _ => {}
+        }
+    }
+    // One like it is needed for the next, in the hand.
+    if seated || state.mag == Mag::Seated || matches!(state.mag, Mag::Hand | Mag::Rail(_)) || mech.drum.is_some() || mech.tube || mech.single {
+        *FALLEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    } else if let Mag::Falling(since, q, p) = state.mag {
+        let mut fallen = FALLEN.lock().unwrap_or_else(|e| e.into_inner());
+        if fallen.is_none_or(|f| f.since != since) {
+            *fallen = Some(Fallen { handle, since, drops: (q, p), from: None });
         }
     }
     let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -2664,6 +2764,21 @@ mod tests {
         let (turn, off) = in_hand(m, &USUAL_HOLDS);
         let q = conj(turn);
         (sub(add(sub(m.seat, scale(m.up, below)), [0.0, aside, 0.0]), qrot(q, off)), q)
+    }
+
+    #[test]
+    fn a_magazine_falls_to_the_ground_and_stays_there() {
+        let drop = Drop { at: [5.0, 6.0, 11.2], up: [0.2, 0.1, 0.97], side: [0.1, 0.9, -0.1], ground: 10.0 };
+        let (at, up, side) = drop.after(0.0);
+        assert!(length(sub(at, drop.at)) < 1e-4 && up == drop.up && side == drop.side);
+        assert!(drop.after(0.3).0[2] > 10.6);
+        for t in [0.5, 0.55, 0.7, 3.0, 19.0] {
+            let (at, up, side) = drop.after(t);
+            assert!((10.0..10.1).contains(&at[2]), "{t} {at:?}");
+            // On its side.
+            assert!(up[2].abs() < 1e-3 && side[2] < -0.999, "{up:?} {side:?}");
+        }
+        assert_eq!(drop.after(5.0), drop.after(9.0));
     }
 
     #[test]

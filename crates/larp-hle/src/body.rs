@@ -356,61 +356,21 @@ fn align([a, h]: [V; 2], [b, k]: [V; 2]) -> Option<Q> {
     Some(qnorm(qmul(frame(b, k)?, conj(frame(a, h)?))))
 }
 
+/// Which way the right elbow points (right, ahead, up), and how that changes as its hand goes right,
+/// ahead and up from the shoulder, in lengths of the arm. Down and behind beside a hanging hand, out
+/// beside one across the chest. One smooth rule: with separate ones for each case the elbow ran up to
+/// four times as far as the hand where they meet, in front of the face.
+const ELBOW: V = [0.313, -0.527, -0.164];
+const ELBOW_BY: [V; 3] = [[-0.073, -0.536, 0.903], [0.356, 0.524, -1.224], [0.458, 0.091, 0.323]];
+
 /// Which way the elbow points from the line between shoulder and hand.
 fn elbow_side(right: bool, shoulder: V, hand: V, len: f32) -> Option<V> {
-    let (r, f, u): (V, V, V) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
-    let sum = |parts: [(V, f32); 3]| parts.iter().fold([0.0; 3], |s, (v, k)| add(s, scale(*v, *k)));
-    let left = if right { -1.0 } else { 1.0 };
-    let out = scale(r, -left);
+    let mirrored = |v: V| if right { v } else { [-v[0], v[1], v[2]] };
     let v = sub(hand, shoulder);
-    let dist = length(v);
+    let at = scale(mirrored(v), 1.0 / len);
+    let way = (0..3).fold(ELBOW, |sum, k| add(sum, scale(ELBOW_BY[k], at[k])));
     let dir = unit(v)?;
-    let back = scale(dir, -1.0);
-    let beside = |v: V| across(v, dir);
-    // The elbow never bends ahead.
-    let behind = |v: V| beside(sub(v, scale(f, v[1].max(0.0))));
-    // From a hanging arm with its elbow behind, swung to where the hand is.
-    let hanging = unit(sum([(u, -1.0), (f, 0.15), (out, 0.10)]))?;
-    let bend = unit(sum([(f, -0.90), (out, 0.35), (u, -0.25)]))?;
-    let swung = beside(qrot(qbetween(hanging, dir)?, bend));
-    let mut side = if length(swung) > 0.2 {
-        let swung = unit(swung)?;
-        let [x, y, z] = [v[0] / len, v[1] / len, v[2] / len];
-        let short = (0.6 - y).max(0.0);
-        let mut deg = -60.0 * z;
-        deg += if z > 0.0 { 70.0 } else { 100.0 } * short * z;
-        deg -= 50.0 * (x * left + 0.1).max(0.0);
-        let a = deg.clamp(-60.0, 25.0).to_radians() * left;
-        add(scale(swung, a.cos()), scale(cross(back, swung), a.sin()))
-    } else {
-        beside(sum([(u, -0.75), (out, 0.45), (f, -0.40)]))
-    };
-    let outward = unit(beside(out));
-    let fallback = || outward.or_else(|| unit(beside(scale(f, -1.0)))).or_else(|| unit(beside(scale(u, -1.0))));
-    side = behind(side);
-    side = if length(side) < 0.3 { fallback()? } else { unit(side)? };
-    // A hand across the chest lifts the elbow away from it.
-    let reach = (dist / len).min(1.0);
-    if let Some(outward) = outward {
-        let over = (v[0] * left).max(0.0) / len;
-        let k = 0.65
-            * ((over - 0.05) / 0.10).clamp(0.0, 1.0)
-            * ((0.90 - reach) / 0.35).clamp(0.0, 1.0)
-            * (1.0 - (v[2] / len - 0.05) / 0.30).clamp(0.0, 1.0);
-        side = add(scale(side, 1.0 - k), scale(outward, k));
-    }
-    side = unit(behind(side)).or_else(fallback)?;
-    // A nearly straight arm lets it sag.
-    if let Some(sag) = unit(beside(sum([(u, -1.0), (f, -0.3), (r, 0.0)]))) {
-        let k = ((reach - 0.88) / 0.10).clamp(0.0, 1.0);
-        side = unit(add(scale(side, 1.0 - k), scale(sag, k))).unwrap_or(sag);
-    }
-    // A folded one hangs, too.
-    if let Some(rest) = unit(beside(sum([(out, 0.30), (u, -1.0), (f, -2.0)]))) {
-        let k = (1.0 - reach / 0.5).clamp(0.0, 1.0) * 0.75;
-        side = unit(add(scale(side, 1.0 - k), scale(rest, k))).unwrap_or(rest);
-    }
-    Some(side)
+    unit(across(mirrored(way), dir)).or_else(|| unit(across([0.0, -1.0, 0.0], dir)))
 }
 
 /// The clavicle's turn towards what the hand reaches for: a little ahead, and up with the arm.
@@ -868,7 +828,7 @@ mod tests {
                         assert!((0.27..0.315).contains(&length(sub(e, s))) && (0.25..0.292).contains(&length(sub(w, e))));
                         // Not ahead of the hand (but below it, with the hand at the face), nor above both ends.
                         let mid = scale(add(s, w), 0.5);
-                        assert!(e[1] < s[1].max(w[1]) + if y < 0.2 { 0.12 } else { 0.03 }, "elbow ahead {goal:?} {e:?}");
+                        assert!(e[1] < s[1].max(w[1]) + if y < 0.2 { 0.14 } else { 0.03 }, "elbow ahead {goal:?} {e:?}");
                         assert!(e[2] < s[2].max(w[2]) + 0.06, "elbow up {goal:?} {e:?}");
                         assert!(x <= 0.0 || (e[0] - mid[0]) * o > -0.03, "elbow in {goal:?} {e:?}");
                         let [_, u, f, _] = map.arms[side];

@@ -270,6 +270,7 @@ fn capture(base: usize, cam: Matrix, moved: V) -> Option<Frame> {
     if let Some(c) = &carried {
         gunplay::recoil(&mut targets, c.hold.turn, supported);
     }
+    gunplay::fallen(targets[1], carried.as_ref(), body);
     gunplay::note_muzzle(player, carried.as_ref(), targets[1], body, cam, moved);
     gunplay::cue(body, cam);
     scope::look(cam, supported);

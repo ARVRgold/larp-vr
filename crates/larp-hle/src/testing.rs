@@ -137,7 +137,7 @@ impl Tool {
         match self {
             Car => &[(0x4892_BE1F_9E76_DE37, "Bravado Banshee"), (0x5416_13F9_417C_82BA, "Pegassi Infernus"), (0xAC66_DA55_BED1_EB5F, "Gallivanter Baller"), (0x42DC_813E_B4C3_3611, "Canis Kamacho"), (0x9F17_4535_F077_6A5B, "Fire Engine"), (0x3E44_C05A_19E2_EBBD, "APC"), (0x833F_7939_ECB6_A4E3, "Rhino Tank, Shoots")],
             Motorcycle => &[(0xBBE5_73F0_B7DA_49A8, "Dinka Double-T"), (0x10D3_23D5_55AC_74DB, "Maibatsu Sanchez"), (0xA31E_FFE4_28B7_274C, "Western Nightblade"), (0x70D5_4E4D_4361_6BCB, "BMX")],
-            Boat => &[(0x1894_B0C6_83E7_E218, "Shitzu Squalo"), (0x22E9_AE3C_D4DC_5EFF, "Jet Ski"), (0x1088_0FEC_5B24_5C35, "Airboat"), (0xBACE_FD45_7E06_5833, "Marquis Sailing Boat")],
+            Boat => &[(0x1894_B0C6_83E7_E218, "Shitzu Squalo"), (0x22E9_AE3C_D4DC_5EFF, "Jet Ski"), (0x1088_0FEC_5B24_5C35, "Airboat"), (0xBACE_FD45_7E06_5833, "Marquis Sailing Boat"), (0x5904_17B3_0B28_3C70, "Kayak")],
             Plane => &[(0xF9C6_1F0E_9075_2BED, "Lapwing Mallard"), (0x67A1_CBFE_0ADD_FD54, "Lapwing Mammatus"), (0xAFBE_2516_20DA_F34D, "Dodo, Lands on Water"), (0xA445_99A2_25B9_44EE, "Bottcher Duster"), (0xA12D_0ADF_B58E_0BC1, "Shamal Jet"), (0x6C00_88BE_0B14_40A1, "P-996 LAZER, Shoots")],
             Helicopter => &[(0x7261_F9EA_A39B_720E, "Maverick"), (0x82DB_2B6C_2C21_A79A, "Swift"), (0x964E_35F7_7D2E_6F77, "Buzzard"), (0xA71A_14DE_62AB_C578, "Sea Sparrow"), (0x8BE7_2B31_90F3_264E, "Valkyrie"), (0x2716_9B29_EB40_B641, "Cargobob")],
             _ => &[],

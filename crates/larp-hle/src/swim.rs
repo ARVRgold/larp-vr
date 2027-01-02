@@ -75,6 +75,14 @@ impl Swim {
     }
 }
 
+/// How high the water stands over somebody who swims.
+static STANDS: AtomicU32 = AtomicU32::new(f32::NEG_INFINITY.to_bits());
+/// Whether the eyes at `height` are under it. All is seen through a haze there that the hands light up,
+/// and what is behind a hand that moved on is not known.
+pub(super) fn dives(height: f32) -> bool {
+    height < f32::from_bits(STANDS.load(Relaxed))
+}
+
 /// Whether the player is in the water there and not over it.
 fn in_water(base: usize, player: usize) -> bool {
     static KNOWN: OnceLock<bool> = OnceLock::new();
@@ -82,7 +90,9 @@ fn in_water(base: usize, player: usize) -> bool {
     let mut height = [f32::NAN; 4];
     // SAFETY: on the title's own thread, the command was checked and writes one number.
     let found = unsafe { grab::run(base, WATER, grab::Args::default().vector(at).slot(height.as_mut_ptr() as u64), 1) } & 0xff != 0;
-    found && at[2] < height[0] + ABOVE
+    let there = found && at[2] < height[0] + ABOVE;
+    STANDS.store(if there { height[0] } else { f32::NEG_INFINITY }.to_bits(), Relaxed);
+    there
 }
 
 static PUSH: AtomicU32 = AtomicU32::new(0);
@@ -93,10 +103,16 @@ pub(super) fn tick(swim: &mut Swim, base: usize, player: usize, now: Instant) ->
     let may = vr::hand_swim() != 0 && !vr::in_vehicle() && !vr::in_cutscene();
     if may && swim.asked.is_none_or(|at| now.saturating_duration_since(at) >= ASKS) {
         let swims = people::does(base, player, AFLOAT) && in_water(base, player);
+        if !swims {
+            STANDS.store(f32::NEG_INFINITY.to_bits(), Relaxed);
+        }
         if swims != swim.swims {
             vr::log_msg(&format!("vr: swimming: {swims}"));
         }
         (swim.asked, swim.swims) = (Some(now), swims);
+    }
+    if !may {
+        STANDS.store(f32::NEG_INFINITY.to_bits(), Relaxed);
     }
     if !may || !swim.swims {
         *swim = Swim { asked: swim.asked.filter(|_| may), ..Swim::NONE };

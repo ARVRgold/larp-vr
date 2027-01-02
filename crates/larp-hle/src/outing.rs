@@ -215,6 +215,8 @@ const LOADS: usize = 0x09DF_77C0;
 const SAVES_WITHIN: Duration = Duration::from_secs(20);
 const LOADS_WITHIN: Duration = Duration::from_secs(6);
 const ONE_GUN: Duration = Duration::from_secs(4);
+/// Who is this near to where they were is left there (m).
+const NEAR_ENOUGH: f32 = 3.0;
 const CRAFT_WITHIN: Duration = Duration::from_secs(25);
 /// So many dollars are in the purse in a store at least.
 const PURSE: i32 = 200;
@@ -244,6 +246,8 @@ struct State {
     lays: Lays,
     /// The title has begun to load.
     loading: bool,
+    /// Where the player was: the title itself puts who loads to bed in their home.
+    from: Option<V>,
     /// The lessons at the store and in the street begin with empty hands.
     tidies: Option<Instant>,
 }
@@ -284,7 +288,8 @@ pub fn tick() {
             return;
         }
         shows(Status::Saves);
-        *state = Some(State { stage: Status::Saves, since: now, tools: TOOLS.map(testing::is_on), worn: vr::holster_kept(), left: VecDeque::new(), lays: Lays::Next, loading: false, tidies: None });
+        let from = player().and_then(|p| read::<[f32; 4]>(p + 0x70)).map(world);
+        *state = Some(State { stage: Status::Saves, since: now, from, tools: TOOLS.map(testing::is_on), worn: vr::holster_kept(), left: VecDeque::new(), lays: Lays::Next, loading: false, tidies: None });
         return;
     }
     let Some(s) = state.as_mut() else { return };
@@ -303,6 +308,8 @@ pub fn tick() {
         }
         vr::log_msg(&format!("vr: practice: back, by the player={loads}"));
         (s.stage, s.since, s.loading) = (Status::Returns, now, loads);
+        // Who loaded or began another game is where that begins.
+        s.from = s.from.filter(|_| !loads);
         (AT.store(0, Release), WANTED.store(0, Release));
         testing::stay();
     }
@@ -332,7 +339,10 @@ pub fn tick() {
                     vr::set_holster_kept(std::mem::take(&mut s.worn));
                     std::thread::spawn(vr::save_settings);
                 }
-                vr::log_msg(&format!("vr: practice: everything is as it was, after {passed:.1?}"));
+                let home = player().and_then(|p| read::<[f32; 4]>(p + 0x70)).map(world);
+                let from = s.from.filter(|from| home.is_none_or(|at| length(sub(at, *from)) > NEAR_ENOUGH));
+                from.into_iter().for_each(testing::travel);
+                vr::log_msg(&format!("vr: practice: everything is as it was, after {passed:.1?}, back from {home:.1?} to {from:.1?}"));
                 IN_HAND.store(0, Release);
                 *state = None;
                 shows(Status::Off);

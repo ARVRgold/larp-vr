@@ -1487,7 +1487,7 @@ pub(super) fn poll(s: &mut State, now: Instant) {
     if s.menu.lesson.fishes.is_some() && !fishes() {
         s.menu.lesson.fishes = None;
     }
-    let hint = (vr::vehicle_hint() < HINTS || vr::flight_hint() < HINTS) && vr::in_vehicle() || vr::fishing_hint() < HINTS && fishes();
+    let hint = (vr::vehicle_hint() < HINTS || vr::flight_hint() < HINTS) && vr::in_vehicle() || vr::fishing_hint() < 1 && fishes();
     let idle = s.menu.lesson.practice.is_none() && back(outing::status()).is_none() && s.menu.lesson.drawn.is_none() && vr::controls_learned() != 0 && !hint;
     if idle || !vr::active() || s.menu.lesson.next.is_some_and(|at| now < at) {
         return;
@@ -1553,10 +1553,10 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
             vr::set_flight_hint(vr::flight_hint() + 1);
             vr::save_settings();
         }
-    } else if vr::fishing_hint() < HINTS && fishes() {
-        // The first times the rod is out.
+    } else if vr::fishing_hint() < 1 && fishes() {
+        // The first time the rod is out, until a line is.
         let since = lesson.fishes.get_or_insert(now);
-        if now.saturating_duration_since(*since) < FISHING {
+        if now.saturating_duration_since(*since) < FISHING && crate::arm_ik::fish::casts() {
             want = (n.play && !n.menu && n.pad.active).then_some((usize::MAX - 4, false, None, BOARD_AT));
             panel = (want.is_some() && want != lesson.drawn).then(with_the_rod);
         } else if lesson.drawn.is_some() {

@@ -25,6 +25,10 @@ const WRISTS: f32 = 0.28;
 /// How large a wheel is (m), until the title's hands were seen on it, and what it can be.
 const RIM: f32 = 0.185;
 const RIMS: std::ops::Range<f32> = 0.14..0.25;
+/// A sailing boat's is larger. One hand that far out may as well be at something else, so both have to
+/// say the same, this near to each other.
+const LARGE: std::ops::Range<f32> = 0.25..0.70;
+const AGREE: f32 = 0.05;
 /// A grip closed for less than this at the wheel does not take it: it draws, as elsewhere.
 const TAP: Duration = Duration::from_millis(180);
 /// How long the hand takes to the rim, and away from it (s).
@@ -57,8 +61,10 @@ struct Seen {
     at: [Option<Target>; 2],
     /// How large its wheel is, from the hands seen on it, and how many that were.
     rim: (f32, u32),
+    /// How often they were looked at for it.
+    looked: u32,
 }
-static SEEN: Mutex<Seen> = Mutex::new(Seen { player: 0, vehicle: 0, at: [None; 2], rim: (0.0, 0) });
+static SEEN: Mutex<Seen> = Mutex::new(Seen { player: 0, vehicle: 0, at: [None; 2], rim: (0.0, 0), looked: 0 });
 /// That hand is there; its grip closed there.
 static NEAR: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static HOLDS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
@@ -175,7 +181,7 @@ pub(super) fn note(player: usize, wrists: [Option<Target>; 2]) {
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let vehicle = crate::vehicle::vehicle().unwrap_or(0);
     if (seen.player, seen.vehicle) != (player, vehicle) {
-        *seen = Seen { player, vehicle, at: [None; 2], rim: (0.0, 0) };
+        *seen = Seen { player, vehicle, at: [None; 2], rim: (0.0, 0), looked: 0 };
     }
     for ((at, now), elsewhere) in seen.at.iter_mut().zip(wrists).zip(elsewhere()) {
         if let Some(now) = now.filter(|_| !elsewhere) {
@@ -339,11 +345,15 @@ pub(super) fn hands(targets: &mut [Option<Target>; 2], player: usize, size: f32,
     let busy = [phone == Some(0), phone == Some(1) || weapon_out_in_vehicle()];
     let helm = helm::from(body);
     if let Some(helm) = helm.filter(|h| h.shape == Shape::Wheel && seen.rim.1 < 60) {
-        for (side, at) in at.iter().enumerate().filter(|(side, _)| !elsewhere[*side]) {
-            let Some([x, along, z]) = at.map(|t| on_wheel(&helm, add(t.wrist, qrot(t.rotation, TITLES[side])))) else { continue };
-            if along.abs() < 0.06 && RIMS.contains(&x.hypot(z)) {
-                seen.rim = (seen.rim.0 + x.hypot(z), seen.rim.1 + 1);
-            }
+        let there: [Option<V>; 2] = std::array::from_fn(|side| {
+            at[side].filter(|_| !elsewhere[side]).map(|t| on_wheel(&helm, add(t.wrist, qrot(t.rotation, TITLES[side]))))
+        });
+        for out in rims(there) {
+            seen.rim = (seen.rim.0 + out, seen.rim.1 + 1);
+        }
+        seen.looked = seen.looked.saturating_add(1);
+        if seen.looked == 300 && seen.rim.1 == 0 {
+            vr::log_msg(&format!("vr: at the wheel: the title's hands are not on it: {there:.2?}"));
         }
         if seen.rim.1 >= 60 {
             vr::log_msg(&format!("vr: at the wheel: {:.3} m to the title's hands on it, wheel at {:.2?}", seen.rim.0 / seen.rim.1 as f32, helm.at));
@@ -409,6 +419,13 @@ pub(super) fn hands(targets: &mut [Option<Target>; 2], player: usize, size: f32,
     if LAST.swap(bits, Relaxed) != bits {
         vr::log_msg(&format!("vr: at the wheel holds={} near={} spots={:.2?} hands={:.2?}", bits & 3, bits >> 2, state.0.each_ref().map(|h| h.spot), targets.map(|t| t.map(|t| t.wrist))));
     }
+}
+
+/// How far out the title's hands hold the rim, of those that do.
+fn rims(there: [Option<V>; 2]) -> impl Iterator<Item = f32> {
+    let out = there.map(|at| at.filter(|[_, along, _]| along.abs() < 0.06).map(|[x, _, z]| x.hypot(z)));
+    let large = matches!(out, [Some(a), Some(b)] if (a - b).abs() < AGREE && LARGE.contains(&a) && LARGE.contains(&b));
+    out.into_iter().flatten().filter(move |out| large || RIMS.contains(out))
 }
 
 /// Either hand takes either side of the wheel.
@@ -545,6 +562,16 @@ mod tests {
         assert!(on.wrist[1] < 0.60 && on.wrist[2] > 0.18, "{on:?}");
         let left = Spot::Grip(0).hold(&MOTORCYCLE, RIM, 0, None).unwrap();
         assert!(qrot(left.rotation, [0.0, 1.0, 0.0])[0] > 0.99 && qrot(left.rotation, [0.0, 0.0, 1.0])[2] < -0.8, "{left:?}");
+    }
+
+    #[test]
+    fn a_large_wheel_needs_both_hands_to_say_so() {
+        let all = |there| rims(there).collect::<Vec<_>>();
+        assert_eq!(all([Some([-0.18, 0.02, 0.0]), None]), [0.18]);
+        // One hand far out is at the gear lever; two that agree hold a sailing boat's.
+        assert!(all([None, Some([0.42, 0.0, 0.0])]).is_empty());
+        assert_eq!(all([Some([-0.18, 0.02, 0.0]), Some([0.42, 0.0, 0.0])]), [0.18]);
+        assert_eq!(all([Some([-0.43, 0.02, 0.0]), Some([0.42, 0.0, 0.0])]), [0.43, 0.42]);
     }
 
     #[test]
