@@ -15,6 +15,7 @@ cbuffer Constants : register(b0) {
     float2 other_jitter;
     float apart;        // how much further to the right something a metre away is for the other eye, in shares
                         // of the picture. Nothing is asked of the other eye with 0.
+    int fringe;         // so many texels beside something nearer still have some of its colour
 };
 Texture2D<float4> real : register(t0);
 Texture2D<float4> before : register(t1);
@@ -59,6 +60,19 @@ float unlike(int2 texel) {
 void CS_Clear(uint3 id : SV_DispatchThreadID) {
     [branch] if (unlike(int2(id.xy)) >= NEXT_TO) lands[id.xy] = 0u;
 }
+// What is beside something nearer has some of its colour: the title's pictures are soft there, and its
+// depth is not. Where the near thing goes on by itself that would stay behind as a line beside it.
+static const int2 ROUND[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
+static const float BESIDE = 0.85;
+bool left_behind(int2 p, int2 last, float near) {
+    [loop] for (int r = 1; r <= fringe; ++r) {
+        [unroll] for (int k = 0; k < 8; ++k) {
+            int2 q = clamp(p + ROUND[k] * r, 0, last);
+            [branch] if (nearness(depth.Load(int3(q, 0)).xxxx).x * BESIDE > near && any(abs((moves(q) - moves(p)) * left) * render > 0.5)) return true;
+        }
+    }
+    return false;
+}
 [numthreads(8, 8, 1)]
 void CS_Land(uint3 id : SV_DispatchThreadID) {
     int2 p = int2(id.xy), last = int2(render) - 1;
@@ -72,6 +86,7 @@ void CS_Land(uint3 id : SV_DispatchThreadID) {
     int2 to = int2(floor(float2(p) + 0.5 + jitter + moves(p) * left * render)), by = to - p;
     if (any(abs(by) > FURTHEST) || any(to < 0) || any(to > last)) return;
     float near = nearness(depth.Load(int3(p, 0)).xxxx).x;
+    [branch] if (fringe > 0 && left_behind(p, last, near)) return;
     uint steps = uint(saturate((log2(max(near, 1e-5)) + 14.0) / 19.0) * STEPS) + 1u;
     InterlockedMax(lands[to], steps << 18 | uint(by.x + 256) << 9 | uint(by.y + 256));
 }
@@ -245,6 +260,26 @@ float2 clear_of(Texture2D<float> from, float2 at, out bool edge) {
     }
     return at;
 }
+// The same for what fills in where something near went away: clear of all it may have left there.
+float2 far_from(Texture2D<float> from, float2 at) {
+    bool edge;
+    [branch] if (fringe <= 0) return clear_of(from, at, edge);
+    int2 p = int2(floor(at));
+    float near = one(from, p);
+    float2 to = 0.0;
+    int closest = 9;
+    [loop] for (int r = 1; r <= fringe; ++r) {
+        [unroll] for (int k = 0; k < 8; ++k) {
+            if (one(from, p + ROUND[k] * r) * ALIKE > near) { to -= float2(ROUND[k]) / float(r); closest = min(closest, r); }
+        }
+    }
+    [branch] if (any(to != 0.0)) {
+        float2 aside = at + to / max(abs(to.x), abs(to.y)) * (float(fringe - closest) + ASIDE);
+        float n = one(from, int2(floor(aside)));
+        if (n * ALIKE <= near && n >= ALIKE * near) return aside;
+    }
+    return at;
+}
 
 // What of the real picture lies over `uv` now, the nearest first: where it is there, and how much of the
 // pixel it covers. At its outline something else is seen beside it: `rest`, if `behind`.
@@ -348,7 +383,6 @@ float2 beyond(float2 uv, out uint from_which) {
     float2 at = uv * render, then = 0.0, there = 0.0;
     float near = 1e9, away = 1e9, seen = -1.0, seen_there = -1.0;
     int2 from = 0;
-    bool edge;
     [unroll] for (int k = 0; k < 8; ++k) {
         int2 p;
         int r = 1;
@@ -389,16 +423,16 @@ float2 beyond(float2 uv, out uint from_which) {
     }
     [branch] if (seen >= 0.0 && seen >= ALIKE * seen_there) {
         from_which = BEFORE;
-        return (clear_of(before_depth, then, edge) + before_jitter) / render;
+        return (far_from(before_depth, then) + before_jitter) / render;
     }
     [branch] if (seen_there >= 0.0) {
         from_which = OTHER;
-        return (clear_of(other_depth, there, edge) + other_jitter) / render;
+        return (far_from(other_depth, there) + other_jitter) / render;
     }
     // As far behind the edge as this is before it.
     float2 middle = float2(from) + 0.5, e = at - (middle + jitter + m * left * render), mirrored = middle - e;
     bool good = inside(mirrored / render) && ALIKE * one(depth, int2(floor(mirrored))) <= near;
-    return (clear_of(depth, good ? mirrored : middle, edge) + jitter) / render;
+    return (far_from(depth, good ? mirrored : middle) + jitter) / render;
 }
 
 // Soft between pixels, but as sharp as they are.

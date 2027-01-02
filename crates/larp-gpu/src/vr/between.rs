@@ -85,6 +85,7 @@ struct Constants {
     clean: u32,
     other_jitter: [f32; 2],
     apart: f32,
+    fringe: i32,
 }
 const WORDS: u32 = (size_of::<Constants>() / 4) as u32;
 /// Real, before, motion, depth, depth before, tiles in front and behind, what landed where, and
@@ -214,6 +215,18 @@ fn written_to(texture: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
         },
         ..Default::default()
     }
+}
+
+/// So many texels beside something nearer still have some of its colour in the title's pictures.
+const FRINGE: i32 = 2;
+#[cfg(not(any(test, feature = "lab")))]
+fn fringe() -> i32 {
+    FRINGE
+}
+/// To be tried out while it runs: the number in the file that `LARP_LAB_FRINGE` names.
+#[cfg(any(test, feature = "lab"))]
+fn fringe() -> i32 {
+    std::env::var("LARP_LAB_FRINGE").ok().and_then(|f| std::fs::read_to_string(f).ok()?.trim().parse().ok()).unwrap_or(FRINGE)
 }
 
 /// Says why there is no such picture, each reason once.
@@ -414,6 +427,7 @@ impl Between {
                 other_jitter: others[e].2,
                 // Further to the left for the right eye.
                 apart: if e == 0 { -picture.apart } else { picture.apart },
+                fringe: fringe(),
             };
             let place = round % (ROUNDS * 2);
             round = round.wrapping_add(1);
