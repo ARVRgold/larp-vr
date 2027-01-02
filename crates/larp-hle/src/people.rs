@@ -1,6 +1,8 @@
 //! People held by hand (LarpCity VR, `hand_people`). A grip closed with nothing in the hands
 //!
-//! * on somebody is the title's own grapple, for as long as it stays closed and they do not get away;
+//! * on somebody is the title's own grapple, for as long as it stays closed and they do not get away.
+//!   The title has both arms then, and a swing of the free hand is its own blow in it, which also
+//!   keeps them longer;
 //! * on somebody knocked out: a squeeze is the title's button for them and searches them. Holding on
 //!   takes that part of them into the hand ([`limp`]), or with `hand_people` 2 it is the title's
 //!   button again, which lifts them to the shoulder;
@@ -52,6 +54,11 @@ const DOES: ([u8; 8], usize) = ([0x56, 0x57, 0x48, 0x83, 0xec, 0x38, 0x83, 0x79]
 const GRAPPLING: u64 = 288;
 /// How long the title may take to begin.
 const BEGINS: Duration = Duration::from_millis(600);
+/// A swing of the free hand this fast hits who is held (m/s), this often, and how long the button for
+/// it is pressed.
+const HITS: f32 = 2.0;
+const HITS_AGAIN: Duration = Duration::from_millis(450);
+const HIT_MS: u64 = 120;
 /// Somebody's state is a byte by their number: from the first of these on they are knocked out,
 /// dying or dead. The function that reads it is VIPER's `PED_DEATH_STATE` (GPL-3.0-or-later).
 const STATE: ([u8; 8], usize) = ([0x81, 0xe1, 0xff, 0xff, 0x01, 0x00, 0x81, 0xf9], 0x04E2_3950);
@@ -262,12 +269,22 @@ impl Names {
 struct Hold {
     since: Instant,
     held: bool,
+    hit: Option<Instant>,
 }
 impl Hold {
     /// Whether it goes on, given whether the title holds somebody.
     fn goes_on(&mut self, holds: bool, now: Instant) -> bool {
         self.held |= holds;
         if self.held { holds } else { now.saturating_duration_since(self.since) < BEGINS }
+    }
+
+    /// Whether the free hand hits them now, by how fast it was lately. Not by what it did before.
+    fn hits(&mut self, speed: f32, now: Instant) -> bool {
+        let hits = self.held && speed >= HITS && now.saturating_duration_since(self.hit.unwrap_or(self.since)) >= HITS_AGAIN;
+        if hits {
+            self.hit = Some(now);
+        }
+        hits
     }
 }
 
@@ -332,6 +349,11 @@ impl Hands {
     /// That hand is closed on them.
     pub(super) fn holds_on(&self, k: usize) -> bool {
         self.grips[k] != Grip::Open
+    }
+
+    /// The title holds somebody, with both arms.
+    pub(super) fn grapples(&self) -> bool {
+        self.hold.is_some_and(|h| h.held)
     }
 
     /// Who is near.
@@ -447,6 +469,13 @@ impl Hands {
             let goes_on = able && grips != [false; 2] && hold.goes_on(does(base, player, GRAPPLING), now);
             if goes_on {
                 vr::press(Presses::Trigger, KEEP_MS);
+                if let Some(k) = (0..2).find(|k| !grips[*k] && !food::full(*k)).filter(|_| strike::on())
+                    && hold.hits(vr::hand_rush(k).unwrap_or(0.0), now)
+                {
+                    vr::press(Presses::X, HIT_MS);
+                    vr::log_msg(&format!("vr: people: side={k} hits who is held"));
+                    felt[k] = Some((0.7, 70));
+                }
             } else {
                 vr::press(Presses::Trigger, 0);
                 vr::log_msg(&format!("vr: people: over, held={} grips={grips:?} able={able}", hold.held));
@@ -516,7 +545,7 @@ impl Hands {
             if h.pressed && let (true, Some((_, is)), Some(palm)) = (self.near[k], nearest, h.palm) {
                 self.grips[k] = match is {
                     Is::Up => {
-                        self.hold.get_or_insert(Hold { since: now, held: false });
+                        self.hold.get_or_insert(Hold { since: now, held: false, hit: None });
                         Grip::Grapples
                     }
                     Is::Lying if vr::hand_people() == 2 => Grip::Lifts { since: now, done: false },
@@ -554,11 +583,22 @@ mod tests {
     #[test]
     fn a_hold_ends_when_they_get_away_or_never_were_held() {
         let t = Instant::now();
-        let mut h = Hold { since: t, held: false };
+        let mut h = Hold { since: t, held: false, hit: None };
         assert!(h.goes_on(false, after(t, 300)) && h.goes_on(true, after(t, 400)) && h.goes_on(true, after(t, 5000)));
         assert!(!h.goes_on(false, after(t, 5010)));
-        let mut h = Hold { since: t, held: false };
+        let mut h = Hold { since: t, held: false, hit: None };
         assert!(h.goes_on(false, after(t, 500)) && !h.goes_on(false, after(t, 700)));
+    }
+
+    #[test]
+    fn a_swing_of_the_free_hand_hits_who_is_held() {
+        let t = Instant::now();
+        let mut h = Hold { since: t, held: false, hit: None };
+        // Not before they are held, and not with the swing that came before that.
+        assert!(!h.hits(4.0, after(t, 100)) && h.goes_on(true, after(t, 200)) && !h.hits(4.0, after(t, 210)));
+        assert!(!h.hits(1.5, after(t, 600)) && h.hits(2.5, after(t, 610)));
+        // The same swing is fast for a moment longer; the next one counts.
+        assert!(!h.hits(4.0, after(t, 700)) && !h.hits(4.0, after(t, 1000)) && h.hits(4.0, after(t, 1100)));
     }
 
     /// Hips, neck and head, and a right arm hanging down or held out.

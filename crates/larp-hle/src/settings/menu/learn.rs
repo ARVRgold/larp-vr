@@ -230,7 +230,7 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         } else {
             "Reach down to someone who is knocked out. A short squeeze searches their pockets. Keep the grip squeezed to hold them by that arm or leg: lift it, drag them along, take the other hand as well. Let go to drop them, or swing and let go to throw them."
         }));
-        foot.insert(9, key("Either grip on a person", "Grab them", BOTH, "With empty hands, reach out until you touch someone. When the controller buzzes, squeeze that grip to hold them. Open your hand to let go. This starts a fight."));
+        foot.insert(9, key("Either grip on a person", "Grab them", BOTH, "With empty hands, reach out until you touch someone. When the controller buzzes, squeeze that grip to hold them, and swing the other hand to hit them. Open your hand to let go. This starts a fight."));
     }
     if vr::hand_gestures() != 0 {
         foot.insert(9, key("Wave", "Greet people", pad::FACE, "With empty hands, look at someone, hold an open hand up and wave. It also calms down someone you have made angry."));

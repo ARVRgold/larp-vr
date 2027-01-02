@@ -971,7 +971,7 @@ pub fn tick(lookup: extern "system" fn(u32) -> usize) {
     // Then somebody, then a door.
     let felt = s.people.step(base, player, feet, hands, now);
     let hits = if let Some((feet, frame)) = feet.zip(frame) {
-        let hand = |k: usize| palms[k].filter(|_| matches!(s.hand[k], Hand::Empty) && !s.people.holds_on(k) && !s.door_hands.holds(k) );
+        let hand = |k: usize| palms[k].filter(|_| matches!(s.hand[k], Hand::Empty) && !s.people.holds_on(k) && !s.people.grapples() && !s.door_hands.holds(k) );
         s.fists.step(base, player, feet, [hand(0), hand(1)], strike::edge(&frame), &frame.view, s.people.around(), now)
     } else {
         s.fists.rest(base, player, now);
