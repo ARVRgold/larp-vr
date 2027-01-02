@@ -439,6 +439,11 @@ impl StereoResources {
         self.last_warp_key = None;
     }
 
+    #[cfg(test)]
+    pub(super) fn forget_behind(&mut self) {
+        self.backdrop = None;
+    }
+
     pub fn new(
         device: &ID3D12Device,
         eye_w: u32,

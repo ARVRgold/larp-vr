@@ -1824,21 +1824,29 @@ float4 back_color(int e, bool past, float2 at)
 // Nearer than this things go along with the seat in a vehicle (inverse distance).
 static const float ALONG = 0.4;
 
-// Whether the pair shows somebody at a texel near an elbow, close by: the player's upper arm.
-bool upper_arm(int e, float2 at, float3 d)
+// As far around an elbow its skin is the forearm's (`late_hands::ELBOW`).
+static const float CROOK = 0.08;
+// How far the way `d` (1 m ahead) goes past the nearer elbow.
+float past_elbow(int e, float3 d)
 {
-    bool by = false;
+    float least = 1e3;
     [unroll]
     for (uint i = 0u; i < 2u; ++i)
     {
         // The elbows are the first limbs of each hand, in the pair's axes.
         uint first = i == 0u ? 0u : 2u * (uint)skin.w;
         float3 elbow = skin_limbs[first].xyz - eye_seat(e);
-        by = by || (skin.x > 0.5 && skin_wrists[i].w > 0.5 && length(elbow - d * max(dot(elbow, d) / dot(d, d), 0.05)) < 0.20);
+        if (skin.x > 0.5 && skin_wrists[i].w > 0.5)
+            least = min(least, length(elbow - d * max(dot(elbow, d) / dot(d, d), 0.05)));
     }
-    [branch] if (by)
+    return least;
+}
+// Whether the pair shows somebody at a texel near an elbow, close by: the player's upper arm.
+bool upper_arm(int e, float2 at, float3 d)
+{
+    bool by = false;
+    [branch] if (past_elbow(e, d) < 0.20)
     {
-        by = false;
         [loop]
         for (int m = 0; m < 5; ++m)
         {
@@ -1848,6 +1856,86 @@ bool upper_arm(int e, float2 at, float3 d)
         }
     }
     return by;
+}
+
+// Whether the pair shows a hand at this texel, or its soft edge or one of its hairs.
+bool by_hand(int e, int2 at)
+{
+    static const int2 CLOSE[13] = {
+        int2(0, 0), int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2), int2(2, 1), int2(-2, 1), int2(2, -1), int2(-2, -1),
+        int2(1, 2), int2(-1, 2), int2(1, -2), int2(-1, -2)
+    };
+    bool by = false;
+    [loop]
+    for (int i = 0; i < 13 && !by; ++i)
+    {
+        int2 p = clamp(at + CLOSE[i], 0, int2((int)rw, (int)rh) - 1);
+        float2 s = person_tex.Load(int3(p.x + e * (int)rw, p.y, 0));
+        by = s.x > 0.0 || (s.y > 0.0 && kind_at(e, p) == 5u);
+    }
+    return by;
+}
+// Whether what was seen around `q`, a place beside or behind a hand, is still there: in the pair before it was
+// around `from`. 0 if it is, 1 if it has changed. `now`: what is next to the hand there now, and `now_w` how far
+// (inverse distance). If nobody ever saw that place (`known`), that is all there is: 1 close to the hand's edge.
+// `light`: how many times brighter it got there, and in `w` whether that is all that changed: a shadow or the sun
+// went on, and what was seen only needs the new light.
+float back_stale(int e, int2 at, float2 q, bool known, float2 from, out float4 now, out float now_w, out float4 light)
+{
+    static const int2 AROUND[8] = { int2(4, 0), int2(-4, 0), int2(0, 4), int2(0, -4), int2(3, 3), int2(-3, 3), int2(3, -3), int2(-3, -3) };
+    // Texels / 4. Far off much else may have changed: only all of it counts, as when the eyes go under water.
+    static const float FAR[7] = { 1.0, 1.5, 2.25, 4.0, 8.0, 14.0, 24.0 };
+    float2 pixel = float2((float)src_w, (float)src_h) / float2((float)rw, (float)rh);
+    float off = 0.0, all_of = 0.0, least = 1.0, uneven = 0.0;
+    int i = 0, most = known ? 56 : 24;
+    now = 0.0;
+    now_w = 0.0;
+    light = 0.0;
+    // One or two places say little.
+    [loop]
+    for (i = 0; i < most && (all_of < 3.0 || (i & 7) != 0); ++i)
+    {
+        int2 by = (int2)round(float2(AROUND[i & 7]) * FAR[(uint)i >> 3]), p = at + by;
+        if (any(p < 0) || any(p >= int2((int)rw, (int)rh)) || any(person_tex.Load(int3(p.x + e * (int)rw, p.y, 0)) != 0.0))
+            continue;
+        // Nor the player's upper arm or body close by. What nobody saw is the arm there, at its elbow.
+        uint kind = kind_at(e, p);
+        if ((kind == 1u || kind == 5u) && pair_at(e, p) > 1.5)
+        {
+            if (!known) return 0.0;
+            continue;
+        }
+        float2 to = float2(by) * pixel, old = from + to;
+        // A hand was there as well, and nobody knows what is behind it.
+        if (known && (any(old < 0.0) || any(old >= float2((float)src_w, (float)src_h)) || past_inv.Load(int3((int2)old + int2(e * (int)src_w, 0), 0)) <= 0.0))
+            continue;
+        int3 here = int3(clamp((int2)(q + to), 0, int2((int)src_w, (int)src_h) - 1), 0);
+        float4 is = e == 0 ? real_l.Load(here) : real_r.Load(here);
+        [branch] if (known)
+        {
+            float4 was = back_color(e, true, old);
+            float3 apart = abs(is.rgb - was.rgb), high = max(is.rgb, was.rgb);
+            float much = max(max(apart.x, apart.y), apart.z) / (max(max(high.x, high.y), high.z) + 0.1);
+            off += much;
+            float3 more = (is.rgb + 0.02) / (was.rgb + 0.02);
+            float mean = dot(more, 1.0 / 3.0);
+            light.rgb += more;
+            uneven += mean * mean;
+            least = min(least, much);
+        }
+        now += is;
+        now_w += pair_at(e, p);
+        all_of += 1.0;
+    }
+    if (all_of == 0.0)
+        return 0.0;
+    now /= all_of;
+    light.rgb /= all_of;
+    float mean = dot(light.rgb, 1.0 / 3.0);
+    float spread = sqrt(max(uneven / all_of - mean * mean, 0.0)) / max(mean, 0.01);
+    light.w = known && mean < 5.0 ? saturate(0.5 * all_of - 1.0) * (1.0 - smoothstep(0.1, 0.25, spread)) : 0.0;
+    now_w = max(now_w / all_of, 1e-4);
+    return !known ? 1.0 : i <= 24 ? smoothstep(0.08, 0.25, off / all_of) : smoothstep(0.15, 0.35, least);
 }
 
 // The pair without its hands: what it shows beside them, and behind them what was seen there before.
@@ -1862,31 +1950,49 @@ void CS_Backdrop(uint3 tid : SV_DispatchThreadID)
     in_pair = true;
     from_real = true;
     int2 n = (int2)tiles(), tile = clamp((int2)floor(late_texel(d) / (float)TILE), 0, n - 1);
+    int2 texel = (int2)floor(late_texel(d) - hand_jitter(e));
     float4 c = 0.0;
     float w = 0.0;
-    bool hidden = false;
+    bool hidden = false, arm = false;
     [branch] if (dmap_srv.Load(int3(tile.x + e * n.x, tile.y + n.y, 0)) >= 0.65)
-        hidden = hand_inverse(e, d, 1e-4, true, EITHER).x > 0.0 || upper_arm(e, late_texel(d) - hand_jitter(e), d);
+    {
+        arm = upper_arm(e, late_texel(d) - hand_jitter(e), d);
+        hidden = arm || hand_inverse(e, d, 1e-4, true, EITHER).x > 0.0;
+    }
+    float4 real = e == 0 ? real_l.Load(int3((int2)q, 0)) : real_r.Load(int3((int2)q, 0));
+    float there = max(late_inverse(e, d, 1e-4).x, 1e-4);
     [branch] if (!hidden)
     {
-        c = e == 0 ? real_l.Load(int3((int2)q, 0)) : real_r.Load(int3((int2)q, 0));
-        w = max(late_inverse(e, d, 1e-4).x, 1e-4);
+        c = real;
+        w = there;
     }
-    else if (((uint)back_has.x & 2u) != 0u)
+    // In the crook of an arm is the arm, not what is behind it: nothing is known there.
+    else if (past_elbow(e, d) > CROOK)
     {
         float2 at = 0.0;
         uint r = 3u * (uint)e;
-        [branch] if (back_rides())
+        bool older = ((uint)back_has.x & 2u) != 0u;
+        [branch] if (older && back_rides())
         {
             w = back_find(e, true, float3(dot(back_ride[r].xyz, d), dot(back_ride[r + 1u].xyz, d), dot(back_ride[r + 2u].xyz, d)),
                 float3(back_ride[r].w, back_ride[r + 1u].w, back_ride[r + 2u].w), at);
             w = w > ALONG ? w : 0.0;
         }
-        [branch] if (w <= 0.0)
+        [branch] if (older && w <= 0.0)
             w = back_find(e, true, float3(dot(back_past[r].xyz, d), dot(back_past[r + 1u].xyz, d), dot(back_past[r + 2u].xyz, d)),
                 float3(back_past[r].w, back_past[r + 1u].w, back_past[r + 2u].w), at);
-        [branch] if (w > 0.0)
+        bool known = w > 0.0;
+        [branch] if (known)
             c = back_color(e, true, at);
+        float4 now, light;
+        float now_w;
+        float stale = back_stale(e, texel, q, known, at, now, now_w, light);
+        [branch] if (stale > 0.0)
+        {
+            bool clear = !arm && !by_hand(e, texel);
+            c = lerp(c, clear ? real : lerp(now, float4(c.rgb * light.rgb, 1.0), light.w), stale);
+            w = clear && stale > 0.5 ? there : known ? w : now_w;
+        }
     }
     back_uav[tid.xy] = float4(c.rgb, 1.0);
     back_inv_uav[tid.xy] = w;

@@ -1016,6 +1016,95 @@ fn the_hand_is_shown_where_the_controller_is_now() {
     }
 }
 
+/// One eye's picture and its depth.
+type Shot = (Vec<(u32, f32, u8)>, Vec<(u32, f32, u8)>);
+fn shot_of(h: &Head, scene: impl Fn([f32; 3], [f32; 3]) -> (f32, [f32; 3], u8) + Sync + Copy) -> [Shot; 2] {
+    let full = [T[0], T[0], T[1], T[1]];
+    [0, 1].map(|e| (draw_of(h, e, SRC, full, scene), draw_of(h, e, RENDER, full, scene)))
+}
+impl Gpu {
+    /// The pair as the title gives it, 9 being the player.
+    fn given(&self, s: &[Shot; 2]) -> Pair {
+        let depth = s.each_ref().map(|(_, px)| {
+            let kinds: Vec<u8> = px.iter().map(|p| if p.2 == 9 { 0x41 } else { 0 }).collect();
+            self.upload_classes(RENDER, &px.iter().map(|p| (NEAR / p.1).to_bits()).collect::<Vec<_>>(), &kinds)
+        });
+        let color = s.each_ref().map(|s| self.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &s.0.iter().map(|p| p.0).collect::<Vec<_>>()));
+        Pair { color, guides: Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] } }
+    }
+}
+fn cameras(h: &Head) -> [[[f32; 4]; 4]; 2] {
+    [0, 1].map(|e| {
+        let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| q_rotate(h.q, v)).map(|v| [v[0], v[1], v[2], 0.0]);
+        let p = h.eye(e);
+        [x, y, z, [p[0], p[1], p[2], 1.0]]
+    })
+}
+
+/// Beside a hand that hardly moves is what is there now, not what was there when it came: a shadow
+/// went on, or the water did.
+#[test]
+#[ignore = "requires D3D12"]
+fn beside_a_still_hand_is_what_is_there_now() {
+    use late_hands::tests::Wrist;
+    let gpu = Gpu::new();
+    let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let h = head(2.0, -2.0, [0.0; 3]);
+    let hand = |by: f32| Wrist::new([0.10 + by, -0.16 + 0.6 * by, -0.38], [9.0, 6.0, 0.0]);
+    // In the shadow until the hand is there.
+    let lit = |on: Wrist, light: f32| move |o: [f32; 3], d: [f32; 3]| {
+        let (t, c, id) = armed(o, d, &on);
+        (t, if id == 9 { c } else { c.map(|v| v * light) }, id)
+    };
+    let away = Wrist::new([0.34, -0.42, -0.30], [0.0, -20.0, 0.0]);
+    let pairs: Vec<(Wrist, f32)> = vec![(away, 0.3), (hand(0.0), 0.3), (hand(0.002), 1.0), (hand(-0.001), 1.0), (hand(0.001), 1.0)];
+    let mut most = 0.0f64;
+    // The ones in the middle go well aside, so that what was hidden behind the hand comes out. Before the
+    // last ones nobody had seen what is there without it.
+    for (k, (between, by, seen)) in [(false, 0.004, true), (true, 0.004, true), (false, 0.05, true), (true, 0.05, true), (false, 0.004, false), (true, 0.004, false)].into_iter().enumerate() {
+        let mut track = late_hands::Track::default();
+        let now = hand(by);
+        warp.forget_behind();
+        for (n, (on, light)) in pairs.iter().enumerate().skip(if seen { 0 } else { 1 }) {
+            let pair = gpu.given(&shot_of(&h, &lit(*on, *light)));
+            on.worn(&mut track, 1 + n as u64, Vec::new());
+            let t = (between && n + 1 == pairs.len()).then_some(0.5);
+            let mut c = constants();
+            Shift::new((h.q, Some(h.p)), (h.q, h.p), IPD, 1.0).apply(&mut c, &pair.guides, (h.q, Some(h.p)), (h.q, Some(h.p)), t.is_some(), IPD, 1.0);
+            let shown = late_hands::Picture {
+                head: (h.q, h.p), pair: (h.q, h.p), tilt: 0.0, scale: 1.0, spacing: IPD, eyes: [c.asw_l, c.asw_r], view: T,
+                between: t, jitter: [[0.0; 2]; 2], backdrop: true,
+            };
+            let moves = track.moves([None, Some(now.grip())]).unwrap();
+            warp.late_hands = Some(track.late(&moves, &shown).unwrap());
+            warp.pair_drawn = 1 + n as u64 + 10 * k as u64;
+            let scene = backdrop::Scene { cameras: cameras(&h), rides: None, tilt: 0.0, scale: 1.0, spacing: IPD, view: T };
+            warp.behind = Some(backdrop::Shown { scene, between: t });
+            gpu.run(|list| {
+                warp.record(&gpu.device, list, &pair.color[0], Some(&pair.color[1]), Some(&pair.guides.depth[0]), None,
+                    Some(&pair.guides.depth[1]), None, Some([&pair.color[0], &pair.color[1]]), [&targets[0], &targets[1]], c, 0, 0).unwrap()
+            });
+        }
+        for (e, target) in targets.iter().enumerate() {
+            let got = gpu.read(target, EYE);
+            let want = draw_of(&h, e, EYE, eye_view(e), &lit(now, 1.0));
+            let (w, rows) = (EYE[0] as i32, EYE[1] as i32);
+            let is_hand = |x: i32, y: i32| (0..w).contains(&x) && (0..rows).contains(&y) && want[(y * w + x) as usize].2 == 9;
+            let around = |x: i32, y: i32, r: i32| (0..8).any(|k| { let a = k as f32 * 0.785; is_hand(x + (a.cos() * r as f32) as i32, y + (a.sin() * r as f32) as i32) });
+            // Not its soft edge, but all that is close.
+            let places: Vec<i32> = (0..w * rows).filter(|i| { let (x, y) = (i % w, i / w); !is_hand(x, y) && !around(x, y, 2) && !around(x, y, 1) && (3..[16, 60][usize::from(by > 0.02)]).any(|r| around(x, y, r)) }).collect();
+            let light = |px: u32| (0..3).map(|k| (px >> (8 * k)) & 255).sum::<u32>();
+            let wrong = places.iter().filter(|i| { let (g, w) = (light(got[**i as usize]), light(want[**i as usize].0)); 10 * g < 6 * w || 10 * w < 6 * g }).count();
+            most = most.max(wrong as f64 / places.len() as f64);
+            println!("STILL seen {seen:<5} aside {by:<5} between {between:<5} eye {e}: {wrong} of {} pixels beside the hand are old", places.len());
+            save(&format!("still-{k}-{}", ["L", "R"][e]), got.iter().copied());
+            save(&format!("still-{k}-{}-want", ["L", "R"][e]), want.iter().map(|p| p.0));
+        }
+    }
+    assert!(most < 0.01, "{most}");
+}
+
 /// What a hand leaves is what the pair before saw there, and nothing beside a hand goes along with it.
 #[test]
 #[ignore = "requires D3D12"]
@@ -1025,20 +1114,9 @@ fn behind_a_hand_is_what_was_seen_there_before() {
     let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
     let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
     let full = [T[0], T[0], T[1], T[1]];
-    let shot = |h: &Head, on: &Wrist| [0, 1].map(|e| (draw_of(h, e, SRC, full, |o, d| armed(o, d, on)), draw_of(h, e, RENDER, full, |o, d| armed(o, d, on))));
+    let shot = |h: &Head, on: &Wrist| shot_of(h, |o, d| armed(o, d, on));
     let colors = |px: [&[(u32, f32, u8)]; 2]| px.map(|px| gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &px.iter().map(|p| p.0).collect::<Vec<_>>()));
-    let given = |s: &[(Vec<(u32, f32, u8)>, Vec<(u32, f32, u8)>); 2]| {
-        let depth = s.each_ref().map(|(_, px)| {
-            let kinds: Vec<u8> = px.iter().map(|p| if p.2 == 9 { 0x41 } else { 0 }).collect();
-            gpu.upload_classes(RENDER, &px.iter().map(|p| (NEAR / p.1).to_bits()).collect::<Vec<_>>(), &kinds)
-        });
-        Pair { color: colors(s.each_ref().map(|s| &s.0[..])), guides: Guides { depth, render: RENDER, near: NEAR, far: 10_000.0, inverted: true, jitter: [[0.0; 2]; 2] } }
-    };
-    let cameras = |h: &Head| [0, 1].map(|e| {
-        let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| q_rotate(h.q, v)).map(|v| [v[0], v[1], v[2], 0.0]);
-        let p = h.eye(e);
-        [x, y, z, [p[0], p[1], p[2], 1.0]]
-    });
+    let given = |s: &[Shot; 2]| gpu.given(s);
     let (first, second) = (head(1.0, -2.0, [-0.02, 0.0, 0.01]), head(4.0, -3.0, [0.0; 3]));
     let middle = Head { q: q_nlerp(first.q, second.q, 0.5), p: std::array::from_fn(|i| 0.5 * (first.p[i] + second.p[i])) };
     let (before, was) = (Wrist::new([0.02, -0.17, -0.38], [12.0, 3.0, 0.0]), Wrist::new([0.12, -0.16, -0.38], [8.0, 6.0, 0.0]));
@@ -1116,7 +1194,8 @@ fn behind_a_hand_is_what_was_seen_there_before() {
 }
 
 /// An arm stretched out ahead, its elbow in the picture as well. Its flesh is thicker than the lines
-/// along its bones say, most of all before the elbow. All of one color that nothing else has.
+/// along its bones say, most of all before the elbow. Of colors that nothing else has, in rings and with
+/// a side that is lit.
 fn reaching(o: [f32; 3], dir: [f32; 3], on: &late_hands::tests::Wrist, shoulder: [f32; 3]) -> (f32, [f32; 3], u8) {
     let mut best = boxed(o, dir, on, 1..2);
     let off = |p: [f32; 3], a: [f32; 3], b: [f32; 3], thick: &dyn Fn(f32) -> f32| {
@@ -1138,7 +1217,16 @@ fn reaching(o: [f32; 3], dir: [f32; 3], on: &late_hands::tests::Wrist, shoulder:
         t += 0.9 * near / long;
     }
     if t < best.0.min(1.0) { best = (t, [0.95, 0.1, 0.85], 9); }
-    if best.2 == 9 { best.1 = [0.95, 0.1, 0.85]; }
+    if best.2 == 9 {
+        let p: [f32; 3] = std::array::from_fn(|i| o[i] + dir[i] * best.0);
+        let (elbow, wrist) = (on.elbow(), on.at());
+        let way: [f32; 3] = std::array::from_fn(|i| wrist[i] - elbow[i]);
+        let d: [f32; 3] = std::array::from_fn(|i| p[i] - elbow[i]);
+        let s = (0..3).map(|i| d[i] * way[i]).sum::<f32>() / way.iter().map(|v| v * v).sum::<f32>();
+        // From the elbow in steps of a tenth of the forearm, and left of its bone.
+        let (ring, lit) = ((s * 10.0).floor() as i32 & 1 == 0, d[0] < s * way[0]);
+        best.1 = [if lit { 0.95 } else { 0.6 }, 0.1, if ring { 0.85 } else { 0.5 }];
+    }
     best
 }
 
