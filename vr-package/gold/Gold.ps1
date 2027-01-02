@@ -177,6 +177,11 @@ if ($Restore) {
         if (-not (Test-Path -LiteralPath $savedExe)) { throw "The official larp.exe is missing in $backup. Install LARP-VR again to get it back." }
         Copy-Checked $savedExe $exe
     } else { Write-Host 'The official larp.exe is already in place.' }
+    if (-not $KeepSettings -and $was['settings'] -eq 'new' -and (Test-Path -LiteralPath $Settings)) {
+        # There were none before: the official version starts with its own again.
+        Move-Item -LiteralPath $Settings -Destination (Join-Path $backup 'vr_settings.gold.ini') -Force
+        Write-Host 'The VR settings are in gold-backup\vr_settings.gold.ini now. The official version starts with its own.'
+    }
     if (-not $KeepSettings -and $was['settings'] -eq 'changed' -and (Test-Path -LiteralPath $savedIni)) {
         if (Test-Path -LiteralPath $Settings) { Copy-Item -LiteralPath $Settings -Destination (Join-Path $backup 'vr_settings.gold.ini') -Force }
         Copy-Item -LiteralPath $savedIni -Destination $Settings -Force
@@ -225,7 +230,7 @@ if (-not $isGold) {
     Write-Host "Kept the official larp.exe ($text) in gold-backup."
 }
 
-$changed = $was['settings'] -eq 'changed'
+$state = if ($was['settings']) { $was['settings'] } else { 'kept' }
 $prompts = $was['prompts']
 $pictures = [ordered]@{}
 foreach ($key in 'picture', 'game_picture', 'picture_now') { if ($was[$key]) { $pictures[$key] = $was[$key] } }
@@ -234,8 +239,8 @@ if (-not $KeepSettings -and -not $was.Contains('sha256')) {
     if (Test-Path -LiteralPath $Settings) {
         $lines = [IO.File]::ReadAllLines($Settings)
         Copy-Item -LiteralPath $Settings -Destination $savedIni -Force
-        $changed = $true
-    }
+        $state = 'changed'
+    } else { $state = 'new' }
     $values = Read-Ini (Join-Path $PSScriptRoot 'recommended.ini')
     Write-Lines $Settings @(Merge-Ini $lines $values)
     if (Test-Path -LiteralPath $bindings) {
@@ -246,9 +251,10 @@ if (-not $KeepSettings -and -not $was.Contains('sha256')) {
             Write-Lines $bindings @(Merge-Ini $lines ([ordered]@{ Prompts = 'quest' }))
         }
     }
-    Write-Host "Set $($values.Count) recommended VR settings. Your earlier ones are in gold-backup."
+    Write-Host "Set $($values.Count) recommended VR settings.$(if ($state -eq 'changed') { ' Your earlier ones are in gold-backup.' })"
 
-    if (-not $Card) { $Card = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name) }
+    # Screens that only exist in software are listed there too.
+    if (-not $Card) { $Card = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name | Where-Object { $_ -match 'NVIDIA|GeForce|AMD|Radeon|Intel' }) }
     $size = Get-Size $Card
     $launcher = if (Test-Path -LiteralPath $launcherIni) { Read-Ini $launcherIni } else { [ordered]@{} }
     $game = if ($gameIni) { Read-Ini $gameIni } else { [ordered]@{} }
@@ -279,7 +285,6 @@ if (-not $KeepSettings -and -not $was.Contains('sha256')) {
 }
 
 Copy-Checked $new $exe
-$state = if ($changed) { 'changed' } else { 'kept' }
 $about = @("version = $release", "sha256 = $hash", "settings = $state")
 if ($prompts) { $about += "prompts = $prompts" }
 foreach ($key in $pictures.Keys) { $about += "$key = $($pictures[$key])" }
