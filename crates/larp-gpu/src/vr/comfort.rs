@@ -285,6 +285,8 @@ option!(EXACT_DEPTH, exact_depth, set_exact_depth, 1, 1);
 // there was before (0), which left bits of the background in moving outlines. 2: as 1, and what an
 // eye has never seen behind something near is taken from the other eye where that one sees it.
 option!(CLEAN_EDGES, clean_edges, set_clean_edges, 2, 2);
+// The field of view: as large as this headset shows (1, `view_tilt::whole`), or the chosen number (0).
+option!(WHOLE_VIEW, whole_view, set_whole_view, 1, 1);
 // The menu has the test tools: five pulls of the trigger on its name show them or hide them again.
 option!(TEST_TOOLS, test_tools, set_test_tools, 1);
 // The driver's low latency mode (`crate::reflex`) in a headset: 0 paused, 1 as set for the monitor.

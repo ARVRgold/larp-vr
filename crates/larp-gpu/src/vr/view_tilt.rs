@@ -70,6 +70,36 @@ fn middle(fovs: [[f32; 4]; 2]) -> f32 {
     if up.is_finite() { (-up).clamp(-MOST, MOST) } else { 0.0 }
 }
 
+/// The height (degrees) of a picture `aspect` as wide as high, pitched down by `tilt`, that covers
+/// what both eyes of a headset show, by their `[left, right, up, down]` angles.
+/// No more than that: every degree costs sharpness.
+fn whole(fovs: [[f32; 4]; 2], aspect: f32, tilt: f32) -> Option<f32> {
+    if !(0.25..8.0).contains(&aspect) || !fovs.iter().flatten().all(|a| a.is_finite() && a.abs() < 1.5) {
+        return None;
+    }
+    let need = fovs.iter().fold(0.0f32, |most, [l, r, u, d]| {
+        let side = l.abs().max(r.abs()).tan();
+        most.max(u + tilt).max(-d - tilt).max((side / aspect).atan())
+    });
+    // Less than that is no headset.
+    (need > 0.5).then(|| (2.0 * need.to_degrees() + 0.5).clamp(70.0, 115.0))
+}
+
+/// The same for the headset and the picture there are. It stays as it is for less than a degree.
+pub(super) fn whole_now() -> Option<f32> {
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    let (w, h) = crate::dlss::output_size().filter(|s| s.0 > 1 && s.1 > 1)?;
+    let fovs = super::xr_eye_fovs()?;
+    let now = whole(fovs, w as f32 / h as f32, if running() { middle(fovs) } else { 0.0 })?;
+    let last = f32::from_bits(LAST.load(Relaxed));
+    if (now - last).abs() < 1.0 {
+        return Some(last);
+    }
+    LAST.store(now.to_bits(), Relaxed);
+    super::vr_log(&format!("vr: the whole view is {now:.1} degrees high at {w}x{h}"));
+    Some(now)
+}
+
 /// How far to pitch the next picture's camera down (radians). Zero wherever the picture is a
 /// window or a screen instead of the view.
 pub fn view_tilt_rad() -> f32 {
@@ -123,6 +153,22 @@ mod tests {
         // Even: the title halves its targets. And never so narrow that the camera hook lets go.
         assert_eq!(lower((2856, 2440)).1 % 8, 0);
         assert_eq!((narrowed(60.0, 0.75), narrowed(0.0, 0.75)), (55.0, 0.0));
+    }
+
+    #[test]
+    fn the_whole_view_is_as_large_as_the_headset_shows() {
+        let rad = |v: [f32; 4]| v.map(f32::to_radians);
+        let quest3 = [rad([-54.0, 40.0, 44.0, -55.0]), rad([-40.0, 54.0, 44.0, -55.0])];
+        // Straight ahead its lower edge is what counts, pitched down the middle of both.
+        let near = |got: Option<f32>, want: f32| assert!(got.is_some_and(|g| (g - want).abs() < 0.1), "{got:?} {want}");
+        near(whole(quest3, 2304.0 / 2144.0, 0.0), 110.5);
+        near(whole(quest3, 2304.0 / 1848.0, middle(quest3)), 99.5);
+        // A picture higher than wide is as high as its width needs.
+        near(whole(quest3, 0.9, 0.0), 2.0 * (54f32.to_radians().tan() / 0.9).atan().to_degrees() + 0.5);
+        // The widest there are get what a flat picture can still show well.
+        near(whole([rad([-70.0, 70.0, 50.0, -50.0]); 2], 1.0, 0.0), 115.0);
+        assert_eq!(whole([[0.0; 4]; 2], 1.0, 0.0), None);
+        assert_eq!(whole([[f32::NAN, 0.8, 0.8, -0.8]; 2], 1.0, 0.0), None);
     }
 
     #[test]

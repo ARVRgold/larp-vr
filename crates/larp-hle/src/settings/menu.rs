@@ -101,7 +101,8 @@ fn turn_page(s: &mut State, step: isize) {
 
 const DAMPING_STEPS: &[u32] = &[0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200];
 const HAND_STEERING_STEPS: &[u32] = &[0, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 175, 200];
-const VR_VFOV_CLAMP_STEPS: &[u32] = &[105, 100, 95, 90, 85, 80, 75, 70, 65, 0];
+/// After the whole view of the headset.
+const VR_VFOV_CLAMP_STEPS: &[u32] = &[110, 105, 100, 95, 90, 85, 80, 75, 70, 65, 0];
 const VR_SCALE_STEPS: &[f32] = &[0.50, 0.75, 0.85, 1.00, 1.15, 1.25, 1.50, 2.00];
 const VR_SHARP_STEPS: &[f32] = &[0.0, 0.2, 0.4, 0.6, 0.8, 1.0];
 const VR_FADE_STEPS: &[f32] = &[0.0, 1.5, 3.0, 5.0, 8.0];
@@ -950,7 +951,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
             .collect(),
         VrRow::ScopeDof => vec!["Off".into(), "Subtle".into(), "High".into()],
         VrRow::ScopeDetail => vec!["Off".into(), "Balanced".into(), "High".into()],
-        VrRow::Fov => VR_VFOV_CLAMP_STEPS.iter().map(|&d| match d { 0 => "Game Default".into(), 95 => "95 deg (Full VR)".into(), v => format!("{v} deg") }).collect(),
+        VrRow::Fov => std::iter::once("Whole View".into()).chain(VR_VFOV_CLAMP_STEPS.iter().map(|&d| if d == 0 { "Game Default".into() } else { format!("{d} deg") })).collect(),
         VrRow::MotionControls => vec!["Off".into(), "On".into()],
         VrRow::VehicleHeadAim | VrRow::AimHud3d => vec!["Off".into(), "On".into()],
         VrRow::AimEye => vec!["Off (Both Eyes)".into(), "Right Eye".into(), "Left Eye".into()],
@@ -1131,7 +1132,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
             .unwrap_or(0),
         VrRow::TimeOfDay => (vr::time_of_day_mode() as usize).min(4),
         VrRow::PerfOverlay => larp_gpu::overlay::perf::size() as usize,
-        VrRow::Fov => nearest_u32(VR_VFOV_CLAMP_STEPS, vr::vfov_clamp_deg()),
+        VrRow::Fov => if vr::whole_view() != 0 && vr::vfov_clamp_deg() != 0 { 0 } else { 1 + nearest_u32(VR_VFOV_CLAMP_STEPS, vr::vfov_clamp_deg()) },
         VrRow::MenuInWorld => vr::menu_in_world() as usize,
         VrRow::MenuScreen => VR_MENU_SCREEN_STEPS.iter().position(|&d| d == vr::menu_screen_deg()).unwrap_or(5),
         VrRow::Scope3d => (vr::scope_3d_mode() as usize).min(2),
@@ -1575,7 +1576,10 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::ScopeDetail => vr::set_scope_detail_mode(idx as u32),
         VrRow::Fov => {
             vr::set_hfov_clamp_deg(0);
-            vr::set_vfov_clamp_deg(VR_VFOV_CLAMP_STEPS[idx.min(VR_VFOV_CLAMP_STEPS.len() - 1)]);
+            let fixed = idx.checked_sub(1).map(|i| VR_VFOV_CLAMP_STEPS[i.min(VR_VFOV_CLAMP_STEPS.len() - 1)]);
+            vr::set_whole_view(u32::from(fixed.is_none()));
+            // What counts until the headset has said how much it shows.
+            vr::set_vfov_clamp_deg(fixed.unwrap_or(95));
         }
         VrRow::MotionControls => vr::set_motion_controls(idx != 0),
         VrRow::VehicleHeadAim => vr::vehicle_hud::set_enabled(idx != 0),
@@ -1864,7 +1868,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::PerfOverlay => ("Frame Rate Counter (F9)", "Shows the frame rate inside the headset. Small is one line, Medium shows everything. F9 on the keyboard does the same."),
         VrRow::MenuScreen => ("Menu & Cutscene Screen", "How large the floating screen for the game's own menus and cutscenes is. Smaller is easier to take in at once. Follow Game FOV is the old behaviour."),
         VrRow::MenuInWorld => ("This Menu", "In the World: it hangs before you in the live game, and stays there when you look around. Look away for a moment and it comes after you. Flat Screen: the world goes away while it is open."),
-        VrRow::Fov => ("FOV", "How wide the view is. Raise it if you see black edges, lower it for a sharper picture. 95 degrees fills most headsets."),
+        VrRow::Fov => ("FOV", "How much of the world is drawn. Whole View fills your headset. A smaller number is sharper, but the edges of the view are only a guess then."),
         VrRow::AimHud3d => ("3D Aim HUD", "AFW and OSR only. While you aim on foot or with Vehicle Head Aim, the crosshair sits as far away as the target, so that you do not see it double."),
         VrRow::VehicleHeadAim => ("Vehicle Head Aim", "Only for playing with a gamepad. With a weapon out in a vehicle you aim by looking at the target. Put the weapon away to look around freely."),
         VrRow::AimEye => ("Aiming Eye", "While you hold LT in first person, this eye sees exactly what the game's camera sees, so that sights and red dots line up. Choose your dominant eye. With a weapon in your own hand it is only for Depth 3D and the game's own scope view."),
