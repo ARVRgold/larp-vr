@@ -1,10 +1,21 @@
-# LARP-VR, ARVRgold's version
+# LARP-VR Gold
 
-A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu you can read in the headset, a tutorial for the controls, and hands, guns and watch that sit where they belong. Everything else is the work of the original project and the people in the [credits](#credits). The original is the one to use if you want releases and support.
+A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** in which your hands do the work: reload, steer, fly, paddle, fish, open doors. With a menu you can read in the headset and a practice that shows you every control. Everything else is the work of the original project and the people in the [credits](#credits), and you need the original to use this one.
 
 ![The menu's Start and Learn pages](https://raw.githubusercontent.com/ARVRgold/larp-vr/pr-images/fork-menu.jpg)
 
-> **There is no release here yet, only the source.** It is based on LARP-VR v0.9.44, for Native Stereo and tested with a Quest 3 and an RTX 5070 Ti. Other cards and headsets have not been tried.
+> **Tried with one setup so far:** Quest 3 over Virtual Desktop, GeForce RTX 5070 Ti, Windows 11. It is made for *Native Stereo*. Other headsets and cards, AMD above all, have not been tried. Please say how it runs on yours.
+
+## Get it
+
+There is no download yet. When there is one, it is on the [Releases](https://github.com/ARVRgold/larp-vr/releases) page, and this is how it goes in:
+
+1. Install [LARP-VR](https://github.com/egaliTechnology/larp-vr/releases) v0.9.42 or newer with your own copy of the game, and start it once.
+2. Close the game and the launcher. Extract the Gold ZIP into the LARP-VR folder.
+3. In the new folder `larp-vr-gold`, double-click **Install Gold.cmd**. Then start the launcher as always.
+4. In the game, both grips + X open the menu. **Learn the controls** takes you through them.
+
+It replaces one file, `larp.exe`, and the first time it sets the picture mode and the hands the way this version is made for. Your own settings and the official file are kept. **Back to the official version.cmd** puts them back. Saved games are not touched, and the shader cache stays valid both ways.
 
 ## What is different
 
@@ -37,8 +48,10 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** with a menu 
 - **Guns lie in the hand** the way the game's own animation holds them. *Gun Grip* brings back the earlier hold.
 - **Knives** point forward out of the fist and cut whatever the blade passes, without the trigger (*Knife Grip*, *Real Blades*).
 - **Grenades, bottles and knives** fly where your hand points when you pull the trigger and let go. Swing your arm as you let go and they fly that way, faster (*Real Throws*). Without a swing they fly to the crosshair.
-- **Fishing by hand:** the rod is in your left hand. Hold the left trigger, swing it forward and let go to cast, turn its crank with your right hand to reel in, and jerk the rod up when a fish bites: one short shake is only a nibble, a bite shakes on and bends the rod. While the fish fights, lean the rod to the other side; reel while it rests. Once it is at your feet the game shows you your catch, and B throws it back (*Real Fishing*).
+- **Fishing by hand:** the rod is in your left hand. Hold the left trigger, swing it forward and let go to cast, farther with a faster swing; turn its crank with your right hand to reel in, and jerk the rod up when a fish bites: one short shake is only a nibble, a bite shakes on and bends the rod. While the fish fights, lean the rod to the other side; reel while it rests. Once it is at your feet the game shows you your catch, and B throws it back (*Real Fishing*).
 - **Bolt and pump by hand** feel like yours alone: the controller no longer buzzes a second time for the bolt the game would have worked.
+- **Kayak by hand:** close both grips on the paddle, dip a blade and pull it back. Each stroke drives the boat and turns it away from that side; pushed forward it brakes (*Kayak Paddle*).
+- **Boats:** the lever beside the wheel works by hand, forward and astern. Y at the wheel stands you up in the boat.
 - **Parachute by hand:** close a grip and pull down to open it. Then each closed hand has the handle of a steering line in it: pull the left one to turn left, the right one to turn right, both to brake. The view turns with the parachute (*Parachute By Hand: On, View Stays* keeps it).
 - **Binoculars and other tools** also sit as the game holds them. The flashlight shines out of your fist at the thumb, and its light goes where your hand points.
 - **The wrist watch stays on the wrist**, with its dial and strap.
@@ -85,7 +98,7 @@ cargo build --release -p larp
 cargo build --release --manifest-path vr-launcher\Cargo.toml
 ```
 
-Put both programs over an installed LARP-VR v0.9.44, and keep a copy of the files you replace. The launcher built from here looks for updates in this fork only, so it does not put the original back.
+Put `larp.exe` over the one of an installed LARP-VR, and keep a copy of the file you replace. [`vr-package/gold`](vr-package/gold) holds the script that does it with a backup, and the settings it recommends. The launcher built from here is not part of the download; it looks for updates in this fork only.
 
 ## How it is made
 
