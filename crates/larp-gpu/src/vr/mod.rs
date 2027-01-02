@@ -2170,6 +2170,7 @@ pub fn save_settings() {
          hand_flying = {}\n\
          flight_hands = {}\n\
          cutscene_view = {}\n\
+         cutscene_flat = {}\n\
          film_blur = {}\n\
          car_mirrors = {}\n\
          mirror_frames = {}\n\
@@ -2337,7 +2338,9 @@ pub fn save_settings() {
         hand_steering(),
         hand_flying(),
         flight_hands(),
-        cutscene_view(),
+        // The official launcher knows 0 and 1 and would make 1 of a 2.
+        if cutscene_view() == 2 { 0 } else { cutscene_view() },
+        u32::from(cutscene_view() == 2),
         film_blur(),
         car_mirrors(),
         mirror_frames(),
@@ -2403,6 +2406,7 @@ pub fn take_settings(text: &str) {
     let mut alternate_dlss = false;
     let mut alternate_resolution = 50;
     let mut multiplier = None;
+    let mut flat_cutscenes = false;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -2564,6 +2568,7 @@ pub fn take_settings(text: &str) {
             "phone_controls" => if let Ok(n) = val.parse::<u32>() { set_phone_controls(n); loaded += 1; },
             "button_layout" => if let Ok(n) = val.parse::<u32>() { set_button_layout(n); loaded += 1; },
             "cutscene_view" => if let Ok(n) = val.parse::<u32>() { set_cutscene_view(n); loaded += 1; },
+            "cutscene_flat" => { flat_cutscenes = val == "1"; loaded += 1; }
             "car_mirrors" => if let Ok(n) = val.parse::<u32>() { set_car_mirrors(n); loaded += 1; },
             "mirror_frames" => if let Ok(n) = val.parse::<u32>() { set_mirror_frames(n); loaded += 1; },
             "exact_frames" => if let Ok(n) = val.parse::<u32>() { set_exact_frames(n); loaded += 1; },
@@ -2666,6 +2671,9 @@ pub fn take_settings(text: &str) {
     framegen::set_ofa_resolution(resolution);
     framegen::set_backend(backend);
     if let Some(n) = multiplier { framegen::set_multiplier(n); }
+    if flat_cutscenes && cutscene_view() == 0 {
+        set_cutscene_view(2);
+    }
     if loaded > 0 {
         vr_log(&format!("vr: loaded {loaded} saved VR menu settings from {}", vr_settings_path().display()));
     }
@@ -5198,6 +5206,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 && motion_controls()
                 && !menu_open
                 && !in_vehicle()
+                && !in_cutscene()
                 && camera_hook_recently_live();
             // Fists that hit for themselves need no button.
             let unarmed = attachment_axis().is_none() && hand_fists() == 0;
@@ -5229,7 +5238,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                 r_amp = r_amp.max(sr);
             }
             // At the wheel of a car a pistol is drawn at the hip as well.
-            let wears = base_armed || (in_vehicle() && vehicle_hands() != 0 && cs.active && motion_controls() && !menu_open && camera_hook_recently_live() && !flying::in_craft());
+            let wears = base_armed || (in_vehicle() && vehicle_hands() != 0 && cs.active && motion_controls() && !menu_open && !in_cutscene() && camera_hook_recently_live() && !flying::in_craft());
             let hand = (holsters() != 0 && wears && cs.right_pos_valid && frame.position_valid)
                 .then(|| [cs.right_pos.x - raw_head_pos[0], cs.right_pos.y - raw_head_pos[1], cs.right_pos.z - raw_head_pos[2]]);
             r_amp = r_amp.max(reach.step(hand, head_q, now_ms));

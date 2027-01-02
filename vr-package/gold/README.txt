@@ -6,7 +6,7 @@ hands do the work: reload, steer, fly, paddle, fish, open doors.
 It replaces one file, larp.exe, in a LARP-VR you already have.
 
 You need
-  - LARP-VR v0.9.42 or newer, installed and started at least once,
+  - LARP-VR v0.9.55 or newer, installed and started at least once,
     with your own copy of the game
   - a headset with two motion controllers
 

@@ -10,7 +10,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** in which you
 
 There is no download yet. When there is one, it is on the [Releases](https://github.com/ARVRgold/larp-vr/releases) page, and this is how it goes in:
 
-1. Install [LARP-VR](https://github.com/egaliTechnology/larp-vr/releases) v0.9.42 or newer with your own copy of the game, and start it once.
+1. Install [LARP-VR](https://github.com/egaliTechnology/larp-vr/releases) v0.9.55 or newer with your own copy of the game, and start it once.
 2. Close the game and the launcher. Extract the Gold ZIP into the LARP-VR folder.
 3. In the new folder `larp-vr-gold`, double-click **Install Gold.cmd**. Then start the launcher as always.
 4. In the game, both grips + X open the menu. **Learn the controls** takes you through them.

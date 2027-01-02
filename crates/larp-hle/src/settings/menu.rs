@@ -4646,8 +4646,9 @@ mod tests {
             assert_eq!((vr::cutscene_view() as usize, vr_current_idx(&s, VrRow::CutsceneView)), (view, view));
             let root = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
             let saved = fs::read_to_string(root.join("larp/vr_settings.ini")).unwrap();
-            let lines: Vec<_> = saved.lines().filter(|l| l.starts_with("cutscene_view =")).collect();
-            assert_eq!(lines, [format!("cutscene_view = {view}")]);
+            // The official launcher would turn a 2 into True Size.
+            let lines: Vec<_> = saved.lines().filter(|l| l.starts_with("cutscene_")).collect();
+            assert_eq!(lines, ["cutscene_view = 0".to_string(), format!("cutscene_flat = {}", u32::from(view == 2))]);
         }
     }
 

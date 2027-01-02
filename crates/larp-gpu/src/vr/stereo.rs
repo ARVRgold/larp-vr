@@ -448,15 +448,16 @@ impl StereoResources {
         need_staging: bool,
         eye_format: DXGI_FORMAT,
     ) -> Result<Self, String> {
-        // Lazily allocate the full Depth-3D `dmap` (rw*rh*4 B) and `land` (~80-100 MB) buffers
-        // only when Depth-3D `CS_Splat` actually runs. Alternate AER / Native Stereo / Synced
-        // never use `CS_Splat` and only need the header (`LAND_HEAD`).
+        // Lazily allocate the full Depth-3D `land` (~80-100 MB) buffer only when Depth-3D
+        // `CS_Splat` actually runs. Alternate AER / Native Stereo / Synced never use `CS_Splat`
+        // and only need the header (`LAND_HEAD`). `dmap` has its size from the start: Late Head
+        // Warp keeps the depth of its tiles there in every mode.
         let dmap = create_default_resource(
             device,
             &D3D12_RESOURCE_DESC {
                 Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                Width: 1,
-                Height: 1,
+                Width: rw.max(1) as u64,
+                Height: rh.max(1),
                 DepthOrArraySize: 1,
                 MipLevels: 1,
                 Format: DXGI_FORMAT_R32_FLOAT,
@@ -561,21 +562,6 @@ impl StereoResources {
         if self.splat_allocated {
             return Ok(());
         }
-        let dmap = create_default_resource(
-            device,
-            &D3D12_RESOURCE_DESC {
-                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                Width: self.rw as u64,
-                Height: self.rh,
-                DepthOrArraySize: 1,
-                MipLevels: 1,
-                Format: DXGI_FORMAT_R32_FLOAT,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                ..Default::default()
-            },
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        )?;
         let land_elems = 2u32 * self.eye_w * self.eye_h + LAND_HEAD;
         let land = create_default_resource(
             device,
@@ -593,7 +579,6 @@ impl StereoResources {
             },
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         )?;
-        self.dmap = dmap;
         self.land = land;
         self.land_elems = land_elems;
         self.splat_allocated = true;
