@@ -1002,7 +1002,10 @@ pub(crate) fn dispatched_with_crop(
         });
         snapshot.motion_stamp = stamp;
         snapshot.cam_mtx = camera;
-        if snapshot.motion.is_some() || (stamp.is_some() && crate::vr::late_warp::wants_depth()) {
+        if snapshot.motion.is_some()
+            || (stamp.is_some() && crate::vr::late_warp::wants_depth())
+            || crate::vr::scope_dof_wants_depth()
+        {
             snapshot.depth = copy_hybrid_depth(list, d);
         }
         stage_vr_guide(title_list, Some(snapshot));

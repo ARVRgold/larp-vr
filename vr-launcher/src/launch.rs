@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -76,7 +77,223 @@ fn deferred_lists_for_launch(vr_mode: bool, stereo_mode: i32, preference: i32) -
     }
 }
 
+/// Ensures `openxr_loader.dll` is present in `install_dir` (and mirrored to
+/// `darner-native\` and `enginehook\` if those subfolders exist). First checks
+/// local SteamVR / System32 locations across drives, and falls back to
+/// auto-downloading the official Khronos `OpenXR.Loader` NuGet package.
+fn ensure_openxr_loader(install_dir: &Path) -> Option<PathBuf> {
+    let dest = install_dir.join("openxr_loader.dll");
+    if !dest.is_file() {
+        let mut found: Option<PathBuf> = None;
+        // 1. Check common local SteamVR / System32 paths across drives C..H.
+        let sys32 = PathBuf::from(r"C:\Windows\System32\openxr_loader.dll");
+        if sys32.is_file() {
+            found = Some(sys32);
+        }
+        if found.is_none() {
+            'drives: for drive in ['C', 'D', 'E', 'F', 'G', 'H'] {
+                for rel in [
+                    r"Program Files (x86)\Steam\steamapps\common\SteamVR\bin\win64\openxr_loader.dll",
+                    r"Program Files\Steam\steamapps\common\SteamVR\bin\win64\openxr_loader.dll",
+                    r"Steam\steamapps\common\SteamVR\bin\win64\openxr_loader.dll",
+                    r"SteamLibrary\steamapps\common\SteamVR\bin\win64\openxr_loader.dll",
+                    r"Games\Steam\steamapps\common\SteamVR\bin\win64\openxr_loader.dll",
+                ] {
+                    let cand = PathBuf::from(format!("{drive}:\\{rel}"));
+                    if cand.is_file() {
+                        found = Some(cand);
+                        break 'drives;
+                    }
+                }
+            }
+        }
+        if let Some(src) = found {
+            let _ = std::fs::copy(&src, &dest);
+        } else {
+            // 2. Auto-download official Khronos OpenXR.Loader NuGet package.
+            let tmp_dir = std::env::temp_dir().join("larp_vr_openxr_loader");
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let zip_path = tmp_dir.join("openxr_loader.zip");
+            let dl_ok = Command::new("curl.exe")
+                .args([
+                    "-sSL",
+                    "--connect-timeout",
+                    "10",
+                    "--max-time",
+                    "30",
+                    "-o",
+                    &zip_path.to_string_lossy(),
+                    "https://www.nuget.org/api/v2/package/OpenXR.Loader",
+                ])
+                .status()
+                .is_ok_and(|s| s.success());
+            if dl_ok && zip_path.is_file() {
+                let _ = Command::new("tar.exe")
+                    .args([
+                        "-xf",
+                        &zip_path.to_string_lossy(),
+                        "-C",
+                        &tmp_dir.to_string_lossy(),
+                        "native/x64/release/bin/openxr_loader.dll",
+                    ])
+                    .status();
+                let extracted = tmp_dir.join("native/x64/release/bin/openxr_loader.dll");
+                if extracted.is_file() {
+                    let _ = std::fs::copy(&extracted, &dest);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+        }
+    }
+    if dest.is_file() {
+        for sub in ["darner-native", "enginehook"] {
+            let sub_dir = install_dir.join(sub);
+            if sub_dir.is_dir() {
+                let sub_dll = sub_dir.join("openxr_loader.dll");
+                if !sub_dll.is_file() {
+                    let _ = std::fs::copy(&dest, &sub_dll);
+                }
+            }
+        }
+        Some(dest)
+    } else {
+        None
+    }
+}
+
+/// Links `target_saves` (Darner Native or EngineHook's saves folder) via an NTFS
+/// directory junction to `%LOCALAPPDATA%\larp\data\7952987A\saves` so all three
+/// VR runners (Standard, Darner Native, EngineHook) share one save location.
+/// Never deletes existing user saves: if `target_saves` has files and the shared
+/// folder is empty, migrates them; if both have files, renames `target_saves` to
+/// `saves_backup_pre_sync` before linking.
+fn ensure_shared_saves(target_saves: &Path) {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    let shared = crate::config::local_app_data_larp()
+        .join("data")
+        .join("7952987A")
+        .join("saves");
+    if std::fs::create_dir_all(&shared).is_err() {
+        return;
+    }
+    if target_saves == shared {
+        return;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(target_saves) {
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return; // Already a junction / symlink.
+        }
+        let target_empty = std::fs::read_dir(target_saves)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        if target_empty {
+            let _ = std::fs::remove_dir(target_saves);
+        } else {
+            let shared_empty = std::fs::read_dir(&shared)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+            if shared_empty {
+                // Migrate existing saves into the shared folder before linking.
+                if let Ok(entries) = std::fs::read_dir(target_saves) {
+                    for entry in entries.flatten() {
+                        let dst = shared.join(entry.file_name());
+                        let _ = std::fs::rename(entry.path(), dst);
+                    }
+                }
+                let _ = std::fs::remove_dir(target_saves);
+            } else {
+                // Both have saves: keep a non-destructive backup beside it.
+                let mut bak = target_saves.with_file_name("saves_backup_pre_sync");
+                if bak.exists() {
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    bak = target_saves.with_file_name(format!("saves_backup_pre_sync_{ts}"));
+                }
+                if std::fs::rename(target_saves, &bak).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+    if let Some(parent) = target_saves.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = Command::new("cmd.exe")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &target_saves.to_string_lossy(),
+            &shared.to_string_lossy(),
+        ])
+        .status();
+}
+
 pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::Child> {
+    let openxr_loader = if vr_mode {
+        ensure_openxr_loader(&cfg.install_dir)
+    } else {
+        None
+    };
+
+    if vr_mode && cfg.stereo_mode == crate::config::ENGINE_HOOK {
+        let game_dir = normalize_game_dir(&cfg.game_dir);
+        let game_exe = game_dir.join(GAME_EXE);
+        if !game_exe.is_file() {
+            bail!("{GAME_EXE} not found in {}. Select your game folder first.", game_dir.display());
+        }
+        let runtime = cfg.install_dir.join("enginehook");
+        let eh_exe = runtime.join("enginehook.exe");
+        if !eh_exe.is_file() {
+            bail!("EngineHook VR runtime missing at {}.", eh_exe.display());
+        }
+        // Automatically mirror ofxr_ofa.dll into enginehook\ if missing.
+        let eh_ofa = runtime.join("ofxr_ofa.dll");
+        let root_ofa = cfg.install_dir.join("ofxr_ofa.dll");
+        if !eh_ofa.is_file() && root_ofa.is_file() {
+            let _ = std::fs::copy(&root_ofa, &eh_ofa);
+        }
+        ensure_shared_saves(&runtime.join("data").join("saves").join("7952987A").join("saves"));
+        cfg.save_for_mode(vr_mode).context("Failed to save settings before launch")?;
+        let vr_res = cfg.vr_resolution.trim();
+        let eh_res = if vr_res.is_empty() || vr_res.eq_ignore_ascii_case("auto") {
+            "auto"
+        } else {
+            vr_res
+        };
+        let dlss_quality = match cfg.upscaler_mode {
+            1 => "dlaa",
+            2 => "77",
+            3 => "quality",
+            4 => "balanced",
+            5 => "performance",
+            6 => "33",
+            _ => "quality",
+        };
+        let mut cmd = Command::new(&eh_exe);
+        cmd.current_dir(&runtime)
+            .args(["run"])
+            .arg(&game_exe)
+            .arg("--execute")
+            .env("LARP_VR", "1")
+            .env("LARP_VR_RESOLUTION", eh_res)
+            .env("LARP_VR_AUTO_SCALE_PCT", cfg.vr_auto_scale_pct.clamp(1, 100).to_string())
+            .env("LARP_DLSS_QUALITY", dlss_quality)
+            .env("LARP_EH_TEXTURE_DETAIL", [0, 100, 90, 80, 75, 70, 60, 50][cfg.eh_texture_detail.clamp(0, 7) as usize].to_string());
+        if let Some(ref loader) = openxr_loader {
+            cmd.env("LARP_OPENXR_LOADER", loader);
+        }
+        set_dlss_presets(&mut cmd, cfg);
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("Failed to launch {}", eh_exe.display()))?;
+        return Ok(child);
+    }
+
     if vr_mode && cfg.stereo_mode == crate::config::DARNER_NATIVE {
         let game_dir = normalize_game_dir(&cfg.game_dir);
         let game_exe = game_dir.join(GAME_EXE);
@@ -112,6 +329,14 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
         let root_ofa = cfg.install_dir.join("ofxr_ofa.dll");
         if !nl_ofa.is_file() && root_ofa.is_file() {
             let _ = std::fs::copy(&root_ofa, &nl_ofa);
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let darner_saves = PathBuf::from(local)
+                .join("darner")
+                .join("data")
+                .join("7952987A")
+                .join("saves");
+            ensure_shared_saves(&darner_saves);
         }
         if !render_pack.is_file() {
             let gen_exe = runtime.join("darner-pack-gen.exe");
@@ -154,10 +379,37 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
         let sharpen = format!("{:.2}", (cfg.sharpness_pct as f32 / 100.0).clamp(0.0, 1.0));
         apply_darner_vr_settings(&sharpen);
         let mut cmd = Command::new(&pc_exe);
+        let vr_res = cfg.vr_resolution.trim();
+        let darner_res = if vr_res.is_empty() || vr_res.eq_ignore_ascii_case("auto") {
+            "auto"
+        } else {
+            vr_res
+        };
+        let darner_upscaler = match cfg.upscaler {
+            1 => "dlss",
+            2 => "fsr",
+            3 => "off",
+            _ => "dlss",
+        };
+        let darner_scale = match cfg.upscaler_mode {
+            1 => "native",
+            2 => "ultra quality",
+            3 => "quality",
+            4 => "balanced",
+            5 => "performance",
+            6 => "ultra performance",
+            _ => "quality",
+        };
         cmd.current_dir(&runtime)
             .env("DARNER_GAME_DIR", &game_dir)
             .env("LARP_VR", "1")
+            .env("LARP_VR_RESOLUTION", darner_res)
+            .env("LARP_VR_AUTO_SCALE_PCT", cfg.vr_auto_scale_pct.clamp(1, 100).to_string())
+            .env("DARNER_FRAME_RATE", "1000")
+            .env("DARNER_UPSCALER", darner_upscaler)
+            .env("DARNER_UPSCALER_SCALE", darner_scale)
             .env("DARNER_MENU_FRAMEGEN", "0")
+            .env("DARNER_FRAME_GENERATION", "off")
             .env("DARNER_MENU_FPS", "0")
             .env("DARNER_SKIP_BINK", "all")
             .env("DARNER_SKIP_START", "1")
@@ -177,6 +429,9 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
         if fsr_dir.is_dir() {
             cmd.env("LARP_FSR_PATH", &fsr_dir)
                 .env("DARNER_FSR_PATH", &fsr_dir);
+        }
+        if let Some(ref loader) = openxr_loader {
+            cmd.env("LARP_OPENXR_LOADER", loader);
         }
         return cmd.spawn().with_context(|| format!("Failed to start {}", pc_exe.display()));
     }
@@ -275,9 +530,13 @@ pub fn launch_game(cfg: &LauncherConfig, vr_mode: bool) -> Result<std::process::
         if !nonlinear && cfg.pitched_yaw { cmd.env("LARP_PITCHED_YAW", "1"); }
         if !nonlinear && cfg.osr_cabin { cmd.env("LARP_OSR_CABIN", "1"); }
         cmd.env("LARP_VR", "1");
+        if let Some(ref loader) = openxr_loader {
+            cmd.env("LARP_OPENXR_LOADER", loader);
+        }
         cmd.env("LARP_VR_HEAD", "1");
         cmd.env("LARP_VR_MAX_EYE", "auto");
         cmd.env("LARP_VR_FOV", "auto");
+        cmd.env("LARP_VR_AUTO_SCALE_PCT", cfg.vr_auto_scale_pct.clamp(1, 100).to_string());
         cmd.env("LARP_VR_ROOMSTEP", if cfg.roomstep { "1" } else { "0" });
         cmd.env(
             "LARP_VR_VEH_TILT",
@@ -416,7 +675,6 @@ fn apply_darner_vr_settings(sharpen: &str) {
         ("DARNER_NO_HEAT_HAZE", "1"),
         ("DARNER_CUTSCENE_BARS", "0"),
         ("DARNER_SHARPEN", sharpen),
-        ("aspect_ratio", "4:3"),
     ];
     let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
     let mut seen = std::collections::BTreeSet::new();

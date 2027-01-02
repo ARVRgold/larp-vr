@@ -9,7 +9,7 @@
 //! [2]=up, [3]=position`, world Z-up):
 //! - Translating `camFrame[3]` gives true in-engine 6DoF head position without touching shadow
 //!   cascades, minimaps, or cubemaps.
-//! - Rotating `camFrame[0..3]` by `vr::view_decouple_yp()` decouples the drawn head view from
+//! - Rotating `camFrame[0..3]` with the head alone (`vr::view_decoupled()`) decouples the drawn head view from
 //!   the game's global `camFrame` (`0x14A02CF40`), which aiming, weapons, and the crosshair read —
 //!   letting right-hand VR motion controls aim the gun without moving your head camera!
 
@@ -30,33 +30,132 @@ static LOGGED_FIRST_AER: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy)]
 struct FpAnchor {
     anchor_yaw: f32,
+    anchor_pitch: f32,
     prev_gta_yaw: f32,
+    prev_gta_pitch: f32,
+    prev_drawn_yaw: f32,
     recenter_gen: u32,
+    zoom_gen: u32,
 }
-static FP_ANCHOR: Mutex<Option<FpAnchor>> = Mutex::new(None);
 
-/// The view's yaw on foot in first person: exactly the head's, from where the player looked when it
-/// began. `turns`: whether the view goes along with the title's camera now, from how far that has
-/// turned and how far the view is from it. `start`: where it begins if no weapon was out before.
-fn foot_yaw(gta_yaw: f32, hd: &larp_gpu::vr::HeadDriveState, turns: impl Fn(f32, f32) -> bool, start: Option<f32>) -> f32 {
-    let mut guard = FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
-    let now = match *guard {
-        Some(mut prev) if prev.recenter_gen == hd.recenter_gen && wrap_pi(gta_yaw - prev.prev_gta_yaw).abs() < 1.2 => {
-            let dg = wrap_pi(gta_yaw - prev.prev_gta_yaw);
-            if turns(dg, wrap_pi(prev.anchor_yaw + hd.yaw - gta_yaw)) {
-                prev.anchor_yaw = wrap_pi(prev.anchor_yaw + dg);
+/// What moves the view up and down besides the head.
+#[derive(Clone, Copy, Default)]
+struct StickPitch {
+    /// The title's own zoomed view through a scope or binoculars is on.
+    zoomed: bool,
+    /// The stick and the mouse tilt that view too, and one of them does now.
+    unlocked: bool,
+    moves: bool,
+}
+
+/// Where the view looks in first person: exactly where the head does, from where the player looked
+/// when it began. `turns`: whether it goes along with the title's camera now, from how far that has
+/// turned and how far the view is from it. `start`: the yaw and pitch it begins with, under the
+/// head's. Without one it begins where the title's camera looks, level.
+fn update_fp_anchor(
+    slot: &mut Option<FpAnchor>,
+    (gta_yaw, gta_pitch): (f32, f32),
+    hd: &larp_gpu::vr::HeadDriveState,
+    turns: impl Fn(f32, f32) -> bool,
+    stick: StickPitch,
+    start: impl FnOnce() -> Option<(f32, f32)>,
+) -> (f32, f32) {
+    let a = match *slot {
+        Some(mut prev)
+            if prev.recenter_gen == hd.recenter_gen
+                && wrap_pi(gta_yaw - prev.prev_gta_yaw).abs() < 1.2 =>
+        {
+            if prev.zoom_gen != hd.zoom_gen {
+                // Scope stabilization exited on this OpenXR tick: rebase anchor_yaw to the exact
+                // direction the scope was just aiming so lowering the optic never snaps horizontally,
+                // and reset anchor_pitch back to true gravity-level horizon.
+                prev.anchor_yaw = wrap_pi(prev.prev_drawn_yaw - hd.yaw);
+                prev.anchor_pitch = 0.0;
+                prev.zoom_gen = hd.zoom_gen;
+            } else {
+                let dg = wrap_pi(gta_yaw - prev.prev_gta_yaw);
+                if turns(dg, wrap_pi(prev.anchor_yaw + hd.yaw - gta_yaw)) {
+                    prev.anchor_yaw = wrap_pi(prev.anchor_yaw + dg);
+                }
+                if stick.unlocked {
+                    let dgp = gta_pitch - prev.prev_gta_pitch;
+                    // Only accumulate deliberate right-stick / mouse elevation input—never bake
+                    // the title's brief `look_locked` scope-raise camera pitch jump into `anchor_pitch`.
+                    if stick.moves && dgp.abs() < 0.8 {
+                        prev.anchor_pitch = (prev.anchor_pitch + dgp).clamp(-1.45, 1.45);
+                    }
+                } else if !stick.zoomed {
+                    prev.anchor_pitch = 0.0;
+                }
             }
             prev.prev_gta_yaw = gta_yaw;
+            prev.prev_gta_pitch = gta_pitch;
             prev
         }
         _ => {
-            let resume = LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()).take();
-            FpAnchor { anchor_yaw: wrap_pi(resume.or(start).unwrap_or(gta_yaw) - hd.yaw), prev_gta_yaw: gta_yaw, recenter_gen: hd.recenter_gen }
+            let (anchor_yaw, anchor_pitch) = start().unwrap_or((wrap_pi(gta_yaw - hd.yaw), 0.0));
+            FpAnchor {
+                anchor_yaw,
+                anchor_pitch: anchor_pitch.clamp(-1.45, 1.45),
+                prev_gta_yaw: gta_yaw,
+                prev_gta_pitch: gta_pitch,
+                prev_drawn_yaw: wrap_pi(anchor_yaw + hd.yaw),
+                recenter_gen: hd.recenter_gen,
+                zoom_gen: hd.zoom_gen,
+            }
         }
     };
-    *guard = Some(now);
-    wrap_pi(now.anchor_yaw + hd.yaw)
+    let target_yaw = wrap_pi(a.anchor_yaw + hd.yaw);
+    let target_pitch = (a.anchor_pitch + hd.pitch).clamp(-1.45, 1.45);
+    *slot = Some(FpAnchor { prev_drawn_yaw: target_yaw, ..a });
+    (target_yaw, target_pitch)
 }
+static FP_ANCHOR: Mutex<Option<FpAnchor>> = Mutex::new(None);
+
+/// The view held while the right hand aims out of a vehicle: the title's camera goes with the aim
+/// then, and the view only with the head and the right stick.
+#[derive(Clone, Copy)]
+struct Held {
+    basis: [[f32; 4]; 3],
+    head: (f32, f32),
+    gta_yaw: f32,
+    recenter_gen: u32,
+}
+static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+/// `now`: the view to begin with.
+fn held_view(slot: &mut Option<Held>, now: [[f32; 4]; 3], gta_yaw: f32, hd: &larp_gpu::vr::HeadDriveState) -> [[f32; 4]; 3] {
+    let mut h = slot.filter(|h| h.recenter_gen == hd.recenter_gen)
+        .unwrap_or(Held { basis: now, head: (hd.yaw, hd.pitch), gta_yaw, recenter_gen: hd.recenter_gen });
+    let turned = wrap_pi(gta_yaw - h.gta_yaw);
+    if hd.right_stick_active && turned.abs() < 1.2 {
+        let (s, c) = turned.sin_cos();
+        h.basis = h.basis.map(|row| rot_z(row, c, s));
+    }
+    h.gta_yaw = gta_yaw;
+    *slot = Some(h);
+    let [right, ahead, up] = h.basis;
+    let (sp, cp) = (hd.pitch - h.head.1).clamp(-1.35, 1.35).sin_cos();
+    let (sy, cy) = wrap_pi(hd.yaw - h.head.0).sin_cos();
+    let mix = |a: [f32; 4], x: f32, b: [f32; 4], y: f32| [a[0] * x + b[0] * y, a[1] * x + b[1] * y, a[2] * x + b[2] * y, a[3]];
+    [right, mix(ahead, cp, up, sp), mix(up, cp, ahead, -sp)].map(|row| rot_z(row, cy, sy))
+}
+#[test]
+fn the_view_out_of_a_vehicle_stays_while_the_hand_aims() {
+    let hd = |yaw, pitch, stick| larp_gpu::vr::HeadDriveState { yaw, pitch, right_stick_active: stick, ..larp_gpu::vr::head_drive_state() };
+    let level = [[1.0, 0.0, 0.0, 7.0], [0.0, 1.0, 0.0, 8.0], [0.0, 0.0, 1.0, 9.0]];
+    let way = |b: [[f32; 4]; 3]| (b[1][1].atan2(b[1][0]) - std::f32::consts::FRAC_PI_2, b[1][2].asin());
+    let near = |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < 1e-5 && (b - d).abs() < 1e-5;
+    let mut held = None;
+    assert_eq!(held_view(&mut held, level, 1.0, &hd(0.3, 0.1, false)), level, "it begins where it was");
+    // The aim goes to the side, the view does not. The head does move it.
+    assert!(near(way(held_view(&mut held, level, 1.4, &hd(0.3, 0.1, false))), (0.0, 0.0)));
+    let seen = held_view(&mut held, level, 1.5, &hd(0.5, 0.3, false));
+    assert!(near(way(seen), (0.2, 0.2)) && seen.map(|r| r[3]) == [7.0, 8.0, 9.0], "{seen:?}");
+    // The right stick turns both.
+    assert!(near(way(held_view(&mut held, level, 1.6, &hd(0.3, 0.1, true))), (0.1, 0.0)));
+}
+
 /// Under a parachute the view goes along as that turns, and begins the way it flies: otherwise one
 /// hangs there backwards. `heading`: a number that is new for each, and its way; `was`: the last one.
 /// In a menu there is none for a while, and after that it goes on from where it was. `turn`: what the right
@@ -73,7 +172,7 @@ fn carried_round(anchor: &mut Option<FpAnchor>, was: &mut Option<(u32, f32)>, he
 }
 #[test]
 fn the_view_goes_round_with_the_parachute() {
-    let (mut a, mut was) = (Some(FpAnchor { anchor_yaw: 2.0, prev_gta_yaw: 0.0, recenter_gen: 0 }), None);
+    let (mut a, mut was) = (Some(FpAnchor { anchor_yaw: 2.0, anchor_pitch: 0.0, prev_gta_yaw: 0.0, prev_gta_pitch: 0.0, prev_drawn_yaw: 0.0, recenter_gen: 0, zoom_gen: 0 }), None);
     let mut at = |heading, head| {
         carried_round(&mut a, &mut was, heading, head, 0.0, 0.0);
         a.unwrap().anchor_yaw + head
@@ -90,6 +189,10 @@ fn the_view_goes_round_with_the_parachute() {
     carried_round(&mut a, &mut was, Some((2, 0.4)), 0.3, -0.05, 1.7);
     assert!(a.is_some_and(|a| (a.anchor_yaw + 0.3 - 0.35).abs() < 1e-5 && a.prev_gta_yaw == 1.7));
 }
+/// Last drawn Third-Person free-look `(drawn_yaw, drawn_pitch, hd_yaw, hd_pitch, at)` so entering
+/// a sniper scope / binocular from Third Person opens seamlessly along your current view ray
+/// instead of snapping back to the un-rotated third-person camera.
+static LAST_TP_LOOK: Mutex<Option<(f32, f32, f32, f32, std::time::Instant)>> = Mutex::new(None);
 /// Yaw and pitch of the view last drawn in first person, and when.
 static LAST_VIEW: std::sync::Mutex<Option<(f32, f32, std::time::Instant)>> = std::sync::Mutex::new(None);
 
@@ -579,6 +682,61 @@ fn the_view_turns_to_the_front_of_the_vehicle() {
     assert_eq!([(false, 10), (false, 7000), (true, 7100)].map(|(eyes, t)| s.turn(Some((1.0, 0.0)), eyes, false, at(t))), [None, None, Some((1.0, 0.0))]);
 }
 
+/// Distinguishes true magnifying optics (sniper scopes & binoculars) from non-scope iron sights /
+/// red dots (`LT + R3`), so non-scope rifles stay at full 1:1 VR FOV (zero edge stretching when
+/// panning your head) while still getting `Aiming Eye` alignment and smooth ADS 6DoF centering.
+///
+/// Measured signatures in GTA VI 1.0.2.1:
+/// - Binoculars: instant cut `54 deg -> 25 deg` (29 deg drop in one frame), then zoom `25..8 deg`.
+/// - Sniper scopes: instant cut `54 deg -> 14.5 deg` or `5 deg`, then zoom `5..18 deg`.
+/// - Non-scope rifles (`LT + R3`): smooth ramp `54 -> 40 -> 37 -> 34 -> 30 -> 23.5 deg` (~2-4 deg/frame).
+#[derive(Default)]
+struct OpticZoomTracker {
+    active: bool,
+    prev_fov: Option<f32>,
+}
+
+impl OpticZoomTracker {
+    fn reset(&mut self) {
+        self.active = false;
+        self.prev_fov = None;
+    }
+
+    fn update(&mut self, cur_fov: f32, in_cutscene: bool) -> bool {
+        if in_cutscene || !cur_fov.is_finite() || cur_fov < 1.0 {
+            self.reset();
+            return false;
+        }
+        if cur_fov >= 30.0 {
+            self.active = false;
+            self.prev_fov = Some(cur_fov);
+            return false;
+        }
+        if !self.active {
+            let instant_cut = self.prev_fov.is_some_and(|p| p - cur_fov >= 12.0);
+            if cur_fov < 20.0 || instant_cut {
+                self.active = true;
+            }
+        }
+        self.prev_fov = Some(cur_fov);
+        self.active
+    }
+}
+
+static OPTIC_ZOOM: Mutex<OpticZoomTracker> = Mutex::new(OpticZoomTracker {
+    active: false,
+    prev_fov: None,
+});
+
+/// The narrowest of the title's lenses (degrees) that is widened to the player's view.
+/// - In a cutscene or a scene the player stands in (`life_size`): all of them, close-ups too.
+/// - While larp-vr's own scopes are not at work (`title_sights`), iron sights and red dots too. Their
+///   smooth zoom only stretches the picture when the head turns. A magnifying optic (`zoomed`) keeps its lens.
+/// - Otherwise a lens below 30 degrees is one that is looked through.
+fn least_widened(life_size: bool, title_sights: bool, zoomed: bool) -> f32 {
+    if life_size || (title_sights && !zoomed) { 1.0 } else { 30.0 }
+}
+
 unsafe extern "C" fn propagate_cam_frame_hook(
     frame: *mut [[f32; 4]; 4],
     cam: *mut u8,
@@ -605,37 +763,43 @@ unsafe extern "C" fn propagate_cam_frame_hook(
     larp_gpu::vr::set_in_cutscene(in_cutscene);
     larp_gpu::vr::set_radial_wheel_open(radial);
     larp_gpu::vr::set_photo_mode_open(photo_mode);
-    // The scripted VIVR director can bypass look_pull entirely.
-    if vivr_live && !frame.is_null() {
-        let menu = crate::mouselook::vr_menu_screen_active();
+    // Keep `camera_hook_recently_live()` alive during live 3D cutscenes, VIVR, and radial
+    // wheels (when `look_pull` pauses) so `stereo_on` stays true and cutscenes stay 3D stereo.
+    let menu = crate::mouselook::vr_menu_screen_active();
+    if !frame.is_null() && (vivr_live || radial || in_cutscene) && !photo_mode {
         larp_gpu::vr::set_menu_screen_open(menu);
-        if !menu && !in_cutscene && !photo_mode {
+        if !menu {
             larp_gpu::vr::mark_camera_hook_live();
         }
-    } else if radial && !in_cutscene && !photo_mode {
-        // Safety net in case `look_pull` pauses while a radial wheel is open.
-        larp_gpu::vr::mark_camera_hook_live();
     }
     if !frame.is_null() && larp_gpu::vr::head_on_live() && !photo_mode {
         let f = unsafe { &mut *frame };
         let game_camera = *f;
 
-        // 0. Disable the title's near-field camera Depth of Field (`[camFrame + 0xA0]`) AND set
-        //    true native VR vertical FOV (`[camFrame + 0x50]`, default 92 deg) so the title renders
-        //    full distortion-free VR proportions natively!
-        let dof_ptr = unsafe { (frame as *mut u8).add(0xA0).cast::<f32>() };
-        unsafe { dof_ptr.write_unaligned(0.0) };
+        // 0. Set true native VR vertical FOV (`[camFrame + 0x50]`, default 95 deg) so gameplay,
+        //    non-scope iron sights, AND Full VR 3D cutscenes render with exact 1:1 perspective,
+        //    and disable the title's near-field camera DoF (`[camFrame + 0xA0]`) outside zoomed optics.
         let vr_fov = larp_gpu::vr::cam_fov_deg();
+        // A close-up's narrow lens is no scope: life-size, the player stands where the camera does.
+        let life_size = larp_gpu::vr::life_size_cutscene() || lent;
+        let own_scopes = crate::arm_ik::scope::at_work();
+        let fov_ptr = unsafe { (frame as *mut u8).add(0x50).cast::<f32>() };
+        let cur_fov = unsafe { fov_ptr.read_unaligned() };
+        let zoomed_optic = OPTIC_ZOOM
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .update(cur_fov, in_cutscene || lent || own_scopes);
+        if !zoomed_optic {
+            let dof_ptr = unsafe { (frame as *mut u8).add(0xA0).cast::<f32>() };
+            unsafe { dof_ptr.write_unaligned(0.0) };
+        }
+        larp_gpu::vr::set_zoom_fov_deg(if zoomed_optic { cur_fov } else { 0.0 });
         let mut aim_zoom = false;
         if vr_fov >= 55.0 {
-            let fov_ptr = unsafe { (frame as *mut u8).add(0x50).cast::<f32>() };
-            let cur_fov = unsafe { fov_ptr.read_unaligned() };
             #[cfg(feature = "lab")]
             crate::arm_ik::lab::lens(cur_fov);
-            // A close-up's narrow lens is no scope: life-size, the player stands where the camera does.
-            let least = if larp_gpu::vr::life_size_cutscene() || lent { 1.0 } else { 30.0 };
+            let least = least_widened(life_size, !own_scopes && !in_cutscene, zoomed_optic);
             aim_zoom = !cur_fov.is_finite() || cur_fov < least;
-            // Override normal gameplay cameras (skip sniper/zoom scopes < 30 deg), allowing both widening and reduction.
             if cur_fov.is_finite() && cur_fov >= least {
                 unsafe { fov_ptr.write_unaligned(vr_fov) };
             }
@@ -726,6 +890,23 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 rot_z(up1, cy, sy),
             ])
         };
+        // What the title's zoomed view adds to the head. Frame-1 atomic entry alignment: if
+        // `ScopeStabilizer` on the OpenXR worker thread hasn't ticked yet since `set_zoom_fov_deg`
+        // latched this zoom session, apply the bit-exact same latched eye-entry + pitch trim
+        // immediately so Frame 1 and Frame 2+ match identically with zero 1-frame snap.
+        let mut view_hd = hd;
+        if zoomed_optic && !hd.zoom_active {
+            let (eye_y, eye_p) = larp_gpu::vr::latched_scope_entry_offset();
+            let pitch_off = larp_gpu::vr::scope_pitch_deg().to_radians();
+            view_hd.yaw = wrap_pi(hd.yaw + eye_y);
+            view_hd.pitch = (hd.pitch + eye_p + pitch_off).clamp(-1.45, 1.45);
+        }
+        let unlocked = larp_gpu::vr::scope_stick_pitch_unlocked();
+        let stick_pitch = StickPitch {
+            zoomed: zoomed_optic,
+            unlocked,
+            moves: unlocked && (hd.right_stick_active || crate::mouselook::mouse_recently_moved()),
+        };
         let mut base_forward = None;
         if larp_gpu::vr::view_decoupled() {
             larp_gpu::vr::set_cam_residual(0.0, 0.0);
@@ -735,14 +916,30 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             let gta_yaw = aim_fwd[1].atan2(aim_fwd[0]);
             if is_third_person || in_vehicle {
                 *FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                if let Some(basis) = tp_in_place_basis(f) {
+                if let Some(mut basis) = tp_in_place_basis(f) {
+                    if in_vehicle {
+                        basis = held_view(&mut HELD.lock().unwrap_or_else(|e| e.into_inner()), basis, gta_yaw, &hd);
+                    }
                     f[..3].copy_from_slice(&basis);
                 }
             } else {
                 // The same head as in the picture's tag, and the same way as without a weapon: the
                 // view must not move by a hair when one is drawn.
-                let yaw = foot_yaw(gta_yaw, &hd, |_, _| hd.right_stick_active, last_view().map(|(yaw, _)| yaw));
-                let basis = level_basis(f, yaw, hd.pitch.clamp(-1.45, 1.45));
+                let gta_pitch = aim_fwd[2].clamp(-1.0, 1.0).asin();
+                let seen = last_view().map(|(yaw, _)| yaw);
+                let start = || {
+                    let left = LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    left.or(seen).map(|yaw| (wrap_pi(yaw - view_hd.yaw), 0.0))
+                };
+                let (yaw, pitch) = update_fp_anchor(
+                    &mut FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()),
+                    (gta_yaw, gta_pitch),
+                    &view_hd,
+                    |_, _| hd.right_stick_active,
+                    stick_pitch,
+                    start,
+                );
+                let basis = level_basis(f, yaw, pitch);
                 f[..3].copy_from_slice(&basis);
             }
             let head_yaw = f[1][1].atan2(f[1][0]);
@@ -761,22 +958,23 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             let az = dot3(aim_fwd, f[1]);
             larp_gpu::vr::set_title_aim(Some([ax, az, ay]));
         } else {
+            *HELD.lock().unwrap_or_else(|e| e.into_inner()) = None;
             larp_gpu::vr::set_title_aim(None);
             larp_gpu::vr::set_move_yaw_offset(0.0);
 
-            if is_third_person || in_vehicle {
+            if (is_third_person && !zoomed_optic) || in_vehicle {
                 *FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 larp_gpu::vr::set_cam_residual(settle.0, settle.1);
-                // In Third-Person VR (when NOT aiming) OR First-Person inside a vehicle:
+                // In Third-Person VR (when NOT aiming or scoped) OR First-Person inside a vehicle:
                 // rotate the title's camera basis IN PLACE around its own vantage point `f[3]` by exact
-                // 1:1 head `(yaw, pitch)`. In vehicles, the title's native cockpit camera turns with the
-                // car, so rotating relative to `f[0..3]` turns your view automatically with the
-                // car while still allowing full 1:1 VR head look around the cabin (and without
-                // `mousehook` fighting the vehicle's heading).
-                // While aiming in third-person (`third_person_aiming()`), keep `f[0..3]` aligned
-                // with the title's real aim camera so the aiming reticle and bullet trajectory match 100%!
-                let basis = if vehicle_aim {
+                // 1:1 head `(yaw, pitch)`. In third-person cutscenes, use `third_person_look` (yaw around
+                // the camera's own up axis, then pitch around its turned right axis) so tilted cutscene
+                // shots sweep flat horizontally instead of curving in a cone on sideways head turns.
+                let basis = if in_cutscene && !in_vehicle {
+                    base_forward = Some(f[1]);
+                    third_person_look(f, hd.yaw, hd.pitch).or_else(|| tp_in_place_basis(f))
+                } else if vehicle_aim {
                     // Head deltas already drive the game's look axis in this mode.
                     // A second rotation here would separate the view and aim again.
                     None
@@ -792,13 +990,17 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 };
                 if let Some(basis) = basis {
                     f[..3].copy_from_slice(&basis);
+                    if is_third_person && !in_vehicle {
+                        let drawn_yaw = f[1][1].atan2(f[1][0]);
+                        let drawn_pitch = f[1][2].clamp(-1.0, 1.0).asin();
+                        *LAST_TP_LOOK.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((drawn_yaw, drawn_pitch, hd.yaw, hd.pitch, std::time::Instant::now()));
+                    }
                 }
             } else {
-                // First-Person VR: lock `camFrame[0..3]` directly to exact 1:1 OpenXR head
-                // orientation (`anchor_yaw + hd.yaw`, `hd.pitch`) for true zero-lag native-VR
-                // head turning (no game camera damping or `HEAD_GAIN` mismatch!). Right-stick
-                // turns advance `anchor_yaw` seamlessly, while `mousehook` receives the closed-loop
-                // residual so the player's body & walking direction smoothly match where you look.
+                // First-Person VR (and zoomed sniper scopes / binoculars entered from Third Person):
+                // lock `camFrame[0..3]` directly to exact 1:1 OpenXR head orientation (`anchor_yaw + hd.yaw`,
+                // `anchor_pitch + hd.pitch`) for zero-lag native-VR turning & scope stabilization.
                 let gta_yaw = f[1][1].atan2(f[1][0]);
                 let gta_pitch = f[1][2].clamp(-1.0, 1.0).asin();
                 // Another camera of the title turns the view along with it, and where one begins
@@ -806,34 +1008,49 @@ unsafe extern "C" fn propagate_cam_frame_hook(
                 let away = shot == Shot::Away;
                 let look_locked = crate::arm_ik::title_looks() || away;
                 let hangs = crate::arm_ik::chute::heading().filter(|_| !look_locked);
-                let target_yaw = {
+                let manual_aim = hd.right_stick_active || stick_pitch.moves;
+                let (target_yaw, target_pitch) = {
                     static WAS_AWAY: AtomicBool = AtomicBool::new(false);
                     if WAS_AWAY.swap(away, Ordering::Relaxed) != away {
                         *FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
                         *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     }
                     // It goes along when the player uses the right stick, when the title locks look
-                    // input (e.g. melee grapple/counter/stagger), or when a forced body spin is
-                    // actively rotating `gta_yaw` away from our view past ~75 deg. Natural 1:1 head
-                    // look (`hd.yaw`) is never clamped.
-                    let turns = |turned: f32, off: f32| hd.right_stick_active || look_locked || (off.abs() > 1.30 && turned * off < -1e-4);
+                    // input (e.g. melee grapple/counter/stagger; not while it raises a scope, which
+                    // would shift the aim), or when a forced body spin is actively rotating `gta_yaw`
+                    // away from our view past ~75 deg. Natural 1:1 head look (`hd.yaw`) is never clamped.
+                    let turns = |turned: f32, off: f32| {
+                        manual_aim || (look_locked && !zoomed_optic) || (off.abs() > 1.30 && turned * off < -1e-4)
+                    };
                     if let Some(heading) = hangs {
                         static HUNG: Mutex<Option<(u32, f32)>> = Mutex::new(None);
                         let mut hung = HUNG.lock().unwrap_or_else(|e| e.into_inner());
                         let turn = crate::mouselook::view_turn(std::time::Instant::now());
                         carried_round(&mut FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()), &mut hung, Some(heading), hd.yaw, turn, gta_yaw);
                     }
-                    let yaw = foot_yaw(gta_yaw, &hd, turns, None);
+                    let start = || {
+                        // Into a scope from third person: along the view just drawn.
+                        let before = LAST_TP_LOOK.lock().unwrap_or_else(|e| e.into_inner()).take()
+                            .filter(|(.., at)| is_third_person && zoomed_optic && at.elapsed() < std::time::Duration::from_millis(600));
+                        match before {
+                            Some((yaw, pitch, head_yaw, head_pitch, _)) => Some((wrap_pi(yaw - head_yaw), pitch - head_pitch)),
+                            None => {
+                                let left = LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()).take();
+                                left.map(|yaw| (wrap_pi(yaw - view_hd.yaw), 0.0))
+                            }
+                        }
+                    };
+                    let mut anchor = FP_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+                    let view = update_fp_anchor(&mut anchor, (gta_yaw, gta_pitch), &view_hd, turns, stick_pitch, start);
                     // The view a weapon left behind has been taken over.
                     *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                    yaw
+                    view
                 };
-                let target_pitch = hd.pitch.clamp(-1.45, 1.45);
                 let basis = level_basis(f, target_yaw, target_pitch);
                 f[..3].copy_from_slice(&basis);
                 *LAST_VIEW.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((target_yaw, target_pitch, std::time::Instant::now()));
-                if (hd.right_stick_active && hangs.is_none()) || look_locked {
+                if (manual_aim && hangs.is_none()) || look_locked {
                     larp_gpu::vr::set_cam_residual(0.0, 0.0);
                 } else {
                     larp_gpu::vr::set_cam_residual(
@@ -851,7 +1068,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         let mut total_delta = [0.0f32; 3];
         if larp_gpu::vr::six_dof() {
             let [mut dx, mut dy, mut dz] = six_dof_off;
-            if !is_third_person && !in_vehicle {
+            if !is_third_person && !in_vehicle && !in_cutscene {
                 let swung_now = larp_gpu::vr::swing_melee_active();
                 let recently_swung = {
                     let mut lm = LAST_MELEE_SWING.lock().unwrap_or_else(|e| e.into_inner());
@@ -947,7 +1164,6 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             // Roll the actual camera before separating the eyes, so the stereo
             // baseline is horizontal in render space at any head tilt.
             let eye_delta = if scope.is_some() { [0.0; 3] } else { stereo_eye::apply(f, hd.roll, eye_shift_m) };
-            stereo_eye::cant_yaw(f, larp_gpu::vr::asym_aer_cant_rad(eye as usize));
             for i in 0..3 {
                 total_delta[i] += eye_delta[i];
             }
@@ -1015,9 +1231,12 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             *g = None;
         }
         *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *LAST_TP_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *SYNCED_PASS0_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        OPTIC_ZOOM.lock().unwrap_or_else(|e| e.into_inner()).reset();
         larp_gpu::vr::set_move_yaw_offset(0.0);
         larp_gpu::vr::set_cam_residual(0.0, 0.0);
+        larp_gpu::vr::set_zoom_fov_deg(0.0);
 
         let f = unsafe { &mut *frame };
         let hd = larp_gpu::vr::head_drive_state();
@@ -1049,15 +1268,99 @@ unsafe extern "C" fn propagate_cam_frame_hook(
             *g = None;
         }
         *LAST_DECOUPLED_YAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *LAST_TP_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *SYNCED_PASS0_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        OPTIC_ZOOM.lock().unwrap_or_else(|e| e.into_inner()).reset();
         larp_gpu::vr::set_move_yaw_offset(0.0);
         larp_gpu::vr::set_cam_residual(0.0, 0.0);
+        larp_gpu::vr::set_zoom_fov_deg(0.0);
     }
     if in_cutscene && !frame.is_null() && !(larp_gpu::vr::head_on_live() && !photo_mode) {
         open_shot(unsafe { (frame as *mut u8).add(0x50).cast::<f32>() });
     }
 
+    let asym_eye = if !frame.is_null()
+        && larp_gpu::vr::head_on_live()
+        && (!in_cutscene || larp_gpu::vr::life_size_cutscene())
+        && !photo_mode
+    {
+        // Track whether this frame is an AER eye so we can apply native `grcViewport` off-axis
+        // shear (`+0x6F8/+0x6FC`) right after `orig(frame, cam, vp)` without rotating the camera.
+        let near_bits = unsafe { (frame as *const u8).add(0x54).cast::<f32>().read_unaligned().to_bits() };
+        Some((near_bits & 1) as usize)
+    } else {
+        None
+    };
+
     unsafe { orig(frame, cam, vp) };
+
+    // Native Parallel Off-Axis Asymmetric AER: write `(shift_x, shift_y)` directly into
+    // `CViewportGame`'s embedded `grcViewport` (`+0x6F8/+0x6FC`) and call `RegeneratePerspective`
+    // (`0x04FA_2370`) so all engine lighting/shadow/RT/Hi-Z CB builders use exact parallel
+    // off-axis rays with 0-deg camera cant (`z_L == z_R` everywhere).
+    let base = BASE.load(Ordering::Relaxed);
+    if base != 0 && !vp.is_null() {
+        const RVA_REGEN_PERSPECTIVE: usize = 0x04FA_2370;
+        const RVA_VP_REBUILD_DERIVED: usize = 0x0543_2220;
+        let vp_base = vp as usize;
+        // Locate embedded `grcViewport` inside `CViewportGame` (`+0x10` or `+0x0`).
+        let grc_vp = [vp_base + 0x10, vp_base].into_iter().find(|&cand| unsafe {
+            let vfov = *((cand + 0x6D8) as *const f32);
+            let aspect = *((cand + 0x6DC) as *const f32);
+            vfov.is_finite() && (20.0..=140.0).contains(&vfov) && aspect.is_finite() && (0.4..=3.5).contains(&aspect)
+        });
+        if let Some(gvp) = grc_vp {
+            // In Alternate AER, each frame's `prevProj` (`+0x700/+0x704`) must match the ACTUAL
+            // previous rendered frame's shear (`LAST_SHEAR`, i.e. the other eye `e^1`), so the
+            // engine's velocity buffer (`game_mv`) and `stereo_mvec`'s `m_aux` (`curr -> last_any`)
+            // cancel to 0.000 px on static geometry with zero ghostly double-image flickering!
+            // Only a shear written here is taken back: the title's own viewports stay as they are.
+            static SHEARED: AtomicBool = AtomicBool::new(false);
+            static LAST_SHEAR: std::sync::Mutex<(f32, f32)> = std::sync::Mutex::new((0.0, 0.0));
+            let want = asym_eye.and_then(|e| {
+                let vfov = unsafe { *((gvp + 0x6D8) as *const f32) };
+                let aspect = unsafe { *((gvp + 0x6DC) as *const f32) };
+                let (sx, sy) = larp_gpu::vr::asym_aer_shear(e, aspect, vfov);
+                (sx.abs() > 1e-5 || sy.abs() > 1e-5).then_some((e, sx, sy))
+            });
+            let cur_sx = unsafe { *((gvp + 0x6F8) as *const f32) };
+            let cur_sy = unsafe { *((gvp + 0x6FC) as *const f32) };
+            let regen: unsafe extern "system" fn(usize) -> u8 =
+                unsafe { std::mem::transmute(base + RVA_REGEN_PERSPECTIVE) };
+            let rebuild_derived: unsafe extern "system" fn(usize) =
+                unsafe { std::mem::transmute(base + RVA_VP_REBUILD_DERIVED) };
+            if let Some((e, sx, sy)) = want {
+                let mut prev = LAST_SHEAR.lock().unwrap_or_else(|e| e.into_inner());
+                let (psx, psy) = *prev;
+                *prev = (sx, sy);
+                drop(prev);
+                unsafe {
+                    ((gvp + 0x6F8) as *mut f32).write_unaligned(sx);
+                    ((gvp + 0x6FC) as *mut f32).write_unaligned(sy);
+                    ((gvp + 0x700) as *mut f32).write_unaligned(psx);
+                    ((gvp + 0x704) as *mut f32).write_unaligned(psy);
+                    let _ = regen(gvp);
+                    rebuild_derived(gvp);
+                }
+                if !SHEARED.swap(true, Ordering::Relaxed) {
+                    larp_gpu::vr::log_msg(&format!(
+                        "vr: native parallel off-axis Asymmetric AER active (eye={e} shift=[{sx:+.4},{sy:+.4}] vp_off=+{:#x})",
+                        gvp - vp_base
+                    ));
+                }
+            } else if SHEARED.load(Ordering::Relaxed) && (cur_sx.abs() > 1e-5 || cur_sy.abs() > 1e-5) {
+                *LAST_SHEAR.lock().unwrap_or_else(|e| e.into_inner()) = (0.0, 0.0);
+                unsafe {
+                    ((gvp + 0x6F8) as *mut f32).write_unaligned(0.0);
+                    ((gvp + 0x6FC) as *mut f32).write_unaligned(0.0);
+                    ((gvp + 0x700) as *mut f32).write_unaligned(0.0);
+                    ((gvp + 0x704) as *mut f32).write_unaligned(0.0);
+                    let _ = regen(gvp);
+                    rebuild_derived(gvp);
+                }
+            }
+        }
+    }
 }
 
 /// Draws a flat cutscene with the sides its shot has on a wide screen, see `vr::open_matte`.
@@ -1199,6 +1502,100 @@ mod tests {
             approx_eq(b[1][col], -f[0][col]);
             approx_eq(b[2][col], f[2][col]);
         }
+    }
+
+    #[test]
+    fn narrow_lenses_are_widened_but_for_what_is_looked_through() {
+        // larp-vr's own scopes at work, in play: as always, a lens below 30 degrees is a scope's.
+        assert_eq!(least_widened(false, false, false), 30.0);
+        // Without them the title's iron sights (23.5 degrees) are widened, its magnifying optics are not.
+        assert_eq!(least_widened(false, true, false), 1.0);
+        assert_eq!(least_widened(false, true, true), 30.0);
+        // A cutscene's close-up at life size.
+        assert_eq!(least_widened(true, false, false), 1.0);
+    }
+
+    #[test]
+    fn optic_zoom_tracker_separates_scopes_and_binoculars_from_non_scope_iron_sights() {
+        let mut t = OpticZoomTracker::default();
+        // Normal play -> LT shoulder aim -> R3 non-scope iron sights / red dot (smooth ramp to 23.5 deg):
+        // must stay `false` so non-scope rifles keep 95 deg 1:1 VR FOV with zero edge stretching.
+        for fov in [54.0, 51.5, 48.9, 44.5, 41.0, 37.6, 34.7, 32.1, 29.0, 26.1, 23.5, 23.5] {
+            assert!(!t.update(fov, false), "non-scope ramp at {fov} deg must not trigger zoom");
+        }
+        for fov in [27.0, 33.0, 42.0, 54.0] {
+            assert!(!t.update(fov, false));
+        }
+
+        // Binoculars: instant cut 54 -> 25 deg, then smooth zoom down to 8 deg, then exit.
+        assert!(t.update(25.0, false));
+        assert!(t.update(25.0, false)); // idempotent across Synced Pass 1
+        assert!(t.update(18.0, false));
+        assert!(t.update(8.0, false));
+        assert!(t.update(24.0, false));
+        assert!(!t.update(54.0, false));
+
+        // Sniper scope: instant cut 54 -> 14.5 deg and quick re-entry straight at 5.0 deg.
+        assert!(t.update(14.5, false));
+        assert!(t.update(17.8, false));
+        assert!(!t.update(54.0, false));
+        t.reset();
+        assert!(t.update(5.0, false));
+        assert!(t.update(17.8, false));
+        // Cutscenes always clear optic zoom.
+        assert!(!t.update(14.5, true));
+    }
+
+    #[test]
+    fn fp_anchor_rebases_cleanly_on_zoom_exit_and_tracks_zoomed_stick_pitch() {
+        let mk_hd = |yaw, pitch, rs, zoom_gen| larp_gpu::vr::HeadDriveState {
+            head_q: [0.0, 0.0, 0.0, 1.0],
+            yaw,
+            pitch,
+            roll: 0.0,
+            right_stick_active: rs,
+            recenter_gen: 1,
+            local_epoch: 0,
+            zoom_gen,
+            scope_stabilized: zoom_gen == 0,
+            zoom_active: zoom_gen == 0,
+            aim: larp_gpu::vr::HeadAim::NONE,
+        };
+        // `locked`: the title locks look input. `manual`: the right stick or the mouse aims.
+        let step = |slot: &mut Option<FpAnchor>, gta, hd: larp_gpu::vr::HeadDriveState, locked: bool, manual: bool, zoomed: bool, unlocked: bool, seed| {
+            let turns = |_: f32, _: f32| manual || (locked && !zoomed);
+            update_fp_anchor(slot, gta, &hd, turns, StickPitch { zoomed, unlocked, moves: unlocked && manual }, || seed)
+        };
+        let mut slot = None;
+        // Start zoomed at yaw=0.5, pitch=0.05 with stabilized head at (0.0, 0.05).
+        let (y0, p0) = step(&mut slot, (0.5, 0.05), mk_hd(0.0, 0.05, false, 0), false, false, true, true, None);
+        approx_eq(y0, 0.5);
+        approx_eq(p0, 0.05);
+        // Brief `look_locked` scope-raise camera yaw & pitch jump must NOT shift scope target!
+        let (y_lk, p_lk) = step(&mut slot, (0.62, 0.20), mk_hd(0.0, 0.05, false, 0), true, false, true, true, None);
+        approx_eq(y_lk, 0.5);
+        approx_eq(p_lk, 0.05);
+        // Right stick pitches up by +0.12 rad while zoomed: target_pitch follows smoothly.
+        let (y1, p1) = step(&mut slot, (0.62, 0.32), mk_hd(0.02, 0.05, true, 0), false, true, true, true, None);
+        approx_eq(y1, 0.52);
+        approx_eq(p1, 0.17);
+        // Exit zoom (`zoom_gen` bumps 0 -> 1) while physical head had turned +0.30 rad:
+        // horizontal view must stay at 0.52 (zero snap!) and pitch returns to level head pitch 0.08.
+        let (y2, p2) = step(&mut slot, (0.52, 0.17), mk_hd(0.30, 0.08, false, 1), false, false, false, false, None);
+        approx_eq(y2, 0.52);
+        approx_eq(p2, 0.08);
+
+        // Third-Person -> Sniper Scope seed: player was looking at (tp_yaw=1.0, tp_pitch=-0.10)
+        // with head at (hy=0.40, hp=0.05) -> seed=(0.60, -0.15). Scope opens on exact TP view ray
+        // even when GTA's un-rotated TP camera `gta_yaw` is at 0.60, and keeps pitch in OIS mode!
+        let mut tp_slot = None;
+        let (ty0, tp0) = step(&mut tp_slot, (0.60, -0.15), mk_hd(0.40, 0.05, false, 0), false, false, true, false, Some((0.60, -0.15)));
+        approx_eq(ty0, 1.0);
+        approx_eq(tp0, -0.10);
+        // Subsequent zoomed frame in OIS (`stick_pitch_unlocked = false`) preserves TP anchor_pitch.
+        let (ty1, tp1) = step(&mut tp_slot, (0.65, -0.14), mk_hd(0.40, 0.05, false, 0), false, false, true, false, None);
+        approx_eq(ty1, 1.0);
+        approx_eq(tp1, -0.10);
     }
 }
 

@@ -244,6 +244,7 @@ mod tests {
             HeadDriveState {
                 head_q: [q.x, q.y, q.z, q.w], yaw: 0.0, pitch: 0.0, roll, right_stick_active: false, recenter_gen: 0, local_epoch: 3,
                 aim: super::super::HeadAim::new(1, q, 3).at(Some(EYES)),
+                zoom_gen: 0, scope_stabilized: false, zoom_active: false,
             }
         };
         let scale = world_scale();

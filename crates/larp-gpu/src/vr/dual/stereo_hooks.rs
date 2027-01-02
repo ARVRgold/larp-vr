@@ -3535,7 +3535,9 @@ unsafe extern "system" fn hk_softocc_kick_raster(rst_ctx: usize, fence: usize) -
 /// fluorescent tubes) never pop off/on against coarse `128x72` single-eye occluder cells while
 /// preserving full frustum culling (`sub_144F87E50`) and distance fade (`sub_144FF5EB0`).
 unsafe extern "system" fn hk_light_softocc_test(light_ptr: usize) -> u8 {
-    if afw_state::vr_enabled() && afw_state::world_seen() {
+    if (afw_state::vr_enabled() && afw_state::world_seen())
+        || (crate::vr::active() && crate::vr::head_on_live())
+    {
         static SKIP_LOG: AtomicU64 = AtomicU64::new(0);
         let n = SKIP_LOG.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= 4 {

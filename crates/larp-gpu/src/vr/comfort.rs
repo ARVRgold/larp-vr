@@ -92,6 +92,16 @@ option!(BODY_TURN, body_turn, set_body_turn, 2, 1);
 // else along the rifle, 1 with the scope at the eye, 2 with the left grip closed on the rifle, 3 with
 // either. Only with [`one_job_per_hand`] and in Native Stereo.
 option!(RIFLE_SCOPE, rifle_scope, set_rifle_scope, 3, 3);
+/// Whether scopes are looked through along the rifle ([`rifle_scope`]). The title's own view through
+/// them, and all that works on it (3D, stabilizer, focus, detail), is for when they are not.
+pub fn own_scopes() -> bool {
+    rifle_scope() != 0 && one_job_per_hand() && super::stereo_mode() == super::DUAL_PASS
+}
+/// Whether the weapon is where the player's hand is: its sights are brought to the eye by hand, and
+/// nothing may move the camera or the eyes to line them up.
+pub(super) fn sights_by_hand() -> bool {
+    super::motion_controls() && tracked_hands() != 0
+}
 // Its horizon and its lines: 0 turn with the rifle, 1 stay upright. The same at the eye and in the
 // middle of the view.
 option!(SCOPE_UPRIGHT, scope_upright, set_scope_upright, 1, 1);

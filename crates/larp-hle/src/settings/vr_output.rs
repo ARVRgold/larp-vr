@@ -39,20 +39,49 @@ fn validate((w, h): (u32, u32)) -> Result<(u32, u32), String> {
     }
 }
 
+fn auto_scale_pct() -> u32 {
+    if let Ok(raw) = std::env::var("LARP_VR_AUTO_SCALE_PCT")
+        && let Ok(n) = raw.trim().parse::<u32>()
+    {
+        return n.clamp(1, 100);
+    }
+    larp_gpu::vr::vr_auto_scale_pct()
+}
+
+fn scale_extent((w, h): (u32, u32), pct: u32) -> (u32, u32) {
+    let pct = pct.clamp(1, 100);
+    if pct >= 100 {
+        return (w, h);
+    }
+    let scale = pct as f32 * 0.01;
+    let align16 = |v: f32, lo: u32, hi: u32| -> u32 {
+        (((v.round() as u32).saturating_add(8)) & !15).clamp(lo, hi)
+    };
+    (align16(w as f32 * scale, 512, 6144), align16(h as f32 * scale, 512, 5312))
+}
+
 pub(super) fn current() -> f64 {
     static OUTPUT: OnceLock<f64> = OnceLock::new();
     *OUTPUT.get_or_init(|| {
+        let pct = auto_scale_pct();
         let (w, h) = match larp_gpu::vr::openxr::recommended_size().and_then(validate) {
-            Ok((w, h)) => {
-                larp_gpu::vr::log_msg(&format!("vr: Auto resolution, OpenXR recommended scene {w}x{h} per eye"));
+            Ok((rw, rh)) => {
+                let (w, h) = scale_extent((rw, rh), pct);
+                if pct < 100 {
+                    larp_gpu::vr::log_msg(&format!(
+                        "vr: Auto resolution, OpenXR recommended {rw}x{rh} scaled {pct}% -> {w}x{h} per eye"
+                    ));
+                } else {
+                    larp_gpu::vr::log_msg(&format!("vr: Auto resolution, OpenXR recommended scene {w}x{h} per eye"));
+                }
                 (w, h)
             }
             Err(error) => {
-                let (w, h) = FALLBACK;
+                let (w, h) = scale_extent(FALLBACK, pct);
                 let msg = format!("vr: Auto resolution unavailable ({error}), using {w}x{h} for this run");
                 larp_gpu::vr::log_msg(&msg);
                 tracing::warn!("{msg}");
-                FALLBACK
+                (w, h)
             }
         };
         size(w, h)
@@ -94,5 +123,13 @@ mod tests {
         assert_eq!(validate((2900, 2452)), Ok((2900, 2452)));
         assert!(validate((u32::MAX, 512)).is_err());
         assert!(validate((0, 0)).is_err());
+    }
+
+    #[test]
+    fn scales_auto_extent_cleanly() {
+        assert_eq!(scale_extent((3264, 3024), 100), (3264, 3024));
+        assert_eq!(scale_extent((3264, 3024), 50), (1632, 1520));
+        assert_eq!(scale_extent((3264, 3024), 75), (2448, 2272));
+        assert_eq!(scale_extent((3264, 3024), 1), (512, 512));
     }
 }

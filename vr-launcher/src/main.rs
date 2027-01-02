@@ -171,6 +171,12 @@ fn sync_cfg_to_ui(cfg: &LauncherConfig, ui: &MainWindow) {
     );
 
     ui.set_display_mode(cfg.display_mode);
+    ui.set_cutscene_view(cfg.cutscene_view);
+    ui.set_scope_3d(cfg.scope_3d);
+    ui.set_scope_stab(cfg.scope_stab);
+    ui.set_scope_pitch_idx(cfg.scope_pitch_idx);
+    ui.set_scope_dof(cfg.scope_dof);
+    ui.set_scope_detail(cfg.scope_detail);
     ui.set_stereo_mode(cfg.stereo_mode);
     ui.set_nonlinear_center_index(cfg.nonlinear_center_index);
     ui.set_nonlinear_outer(cfg.nonlinear_outer);
@@ -202,6 +208,7 @@ fn sync_cfg_to_ui(cfg: &LauncherConfig, ui: &MainWindow) {
     ui.set_dlss_nr_mode(cfg.dlss_nr_mode);
     ui.set_dlss_nr_style(cfg.dlss_nr_style);
     ui.set_rt_mode(cfg.rt_mode);
+    ui.set_eh_texture_detail(cfg.eh_texture_detail);
     ui.set_hair_sync(cfg.hair_sync);
     ui.set_rt_per_eye(cfg.rt_per_eye);
     ui.set_console_profile(cfg.console_profile);
@@ -218,12 +225,13 @@ fn sync_cfg_to_ui(cfg: &LauncherConfig, ui: &MainWindow) {
     let vr_res_idx = config::VR_RESOLUTIONS
         .iter()
         .position(|r| r.eq_ignore_ascii_case(cfg.vr_resolution.trim()))
-        .unwrap_or(7) as i32;
+        .unwrap_or(0) as i32;
     let flat_res_idx = config::FLAT_RESOLUTIONS
         .iter()
         .position(|r| r.eq_ignore_ascii_case(cfg.flat_resolution.trim()))
         .unwrap_or(3) as i32;
     ui.set_vr_resolution_idx(vr_res_idx);
+    ui.set_vr_auto_scale_pct(cfg.vr_auto_scale_pct.clamp(1, 100));
     ui.set_flat_resolution_idx(flat_res_idx);
     ui.set_upscaler(cfg.upscaler);
     ui.set_upscaler_mode(cfg.upscaler_mode);
@@ -291,6 +299,12 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
     let previous = cfg.clone();
     cfg.game_dir = ui.get_game_dir().to_string();
     cfg.display_mode = ui.get_display_mode();
+    cfg.cutscene_view = ui.get_cutscene_view();
+    cfg.scope_3d = ui.get_scope_3d();
+    cfg.scope_stab = ui.get_scope_stab();
+    cfg.scope_pitch_idx = ui.get_scope_pitch_idx();
+    cfg.scope_dof = ui.get_scope_dof();
+    cfg.scope_detail = ui.get_scope_detail();
     cfg.nonlinear_center_index = ui.get_nonlinear_center_index();
     cfg.nonlinear_outer = ui.get_nonlinear_outer();
     cfg.nonlinear_grid = ui.get_nonlinear_grid();
@@ -319,6 +333,7 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
     cfg.dlss_nr_mode = ui.get_dlss_nr_mode();
     cfg.dlss_nr_style = ui.get_dlss_nr_style();
     cfg.rt_mode = ui.get_rt_mode();
+    cfg.eh_texture_detail = ui.get_eh_texture_detail();
     cfg.console_profile = ui.get_console_profile();
     cfg.perf_overlay = ui.get_perf_overlay();
     cfg.ipd_mm = ui.get_ipd_tenths() as f32 / 10.0;
@@ -333,6 +348,7 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
     let vr_idx = config::sync_vr_resolution(&cfg.vr_resolution, ui.get_vr_resolution_idx());
     cfg.vr_resolution = config::VR_RESOLUTIONS[vr_idx].to_owned();
     ui.set_vr_resolution_idx(vr_idx as i32);
+    cfg.vr_auto_scale_pct = ui.get_vr_auto_scale_pct().clamp(1, 100);
     cfg.flat_resolution = config::FLAT_RESOLUTIONS
         .get(ui.get_flat_resolution_idx() as usize)
         .copied()
@@ -366,10 +382,11 @@ fn merge_ui_and_game(ui: &MainWindow, cfg: &mut LauncherConfig, saved: &Launcher
         };
     }
     follow_game!(
-        display_mode, vfov, sharpness_pct, skeletal_ik, first_person, asym_aer, motion_controls,
-        foveated_dlss_pct, cheeky_periph_dlaa, vrs_mode, adaptive_lod,
+        display_mode, cutscene_view, scope_3d, scope_stab, scope_pitch_idx, scope_dof, scope_detail,
+        vfov, sharpness_pct, skeletal_ik, first_person, asym_aer, motion_controls,
+        vr_auto_scale_pct, foveated_dlss_pct, cheeky_periph_dlaa, vrs_mode, adaptive_lod,
         adaptive_crowd, afw_near, afw_near_veh, hybrid_reflect, dlss_nr_mode,
-        dlss_nr_style, rt_mode, console_profile, perf_overlay, ipd_mm, world_scale,
+        dlss_nr_style, rt_mode, eh_texture_detail, console_profile, perf_overlay, ipd_mm, world_scale,
         nonlinear_outer, nonlinear_grid, nonlinear_gaze, flat_resolution,
         upscaler, upscaler_mode, upscaler_sharpening, texture_detail,
         texture_distance, object_detail_distance, heat_haze, frame_rate,
@@ -967,7 +984,7 @@ fn game_exit_refreshes_f10_without_overwriting_launcher_edits() {
     assert_eq!(ui.get_adaptive_crowd(), 2);
     assert_eq!(ui.get_vfov(), 92);
     assert_eq!(ui.get_upscaler_mode(), 5);
-    assert_eq!(ui.get_vr_resolution_idx(), 5);
+    assert_eq!(ui.get_vr_resolution_idx(), 6);
     assert_eq!(ui.get_perf_overlay(), 2);
     assert!(ui.get_clarity_history());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), f10);

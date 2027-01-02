@@ -33,7 +33,7 @@ param(
 $ErrorActionPreference = 'Stop'
 trap { Write-Host ''; Write-Host "Stopped: $($_.Exception.Message)" -ForegroundColor Yellow; exit 1 }
 # The oldest LARP-VR whose other files go with this larp.exe.
-$Oldest = [version]'0.9.42'
+$Oldest = [version]'0.9.55'
 $Needed = 'larp.exe', 'LarpVRLauncher.exe', 'ofxr_ofa.dll', 'D3D12\D3D12Core.dll', 'shader-replace', 'dlss'
 
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -186,7 +186,9 @@ if ($Restore) {
         Write-Lines $bindings @(Merge-Ini ([IO.File]::ReadAllLines($bindings)) ([ordered]@{ Prompts = $was['prompts'] }))
     }
     if (-not $KeepSettings) {
-        foreach ($part in @($launcherIni, 'vr_resolution', $was['picture']), @($gameIni, 'resolution', $was['game_picture'])) {
+        # The launcher may have written the smaller size into the game's settings since.
+        $before = if ($was['game_picture']) { $was['game_picture'] } else { $was['picture'] }
+        foreach ($part in @($launcherIni, 'vr_resolution', $was['picture']), @($gameIni, 'resolution', $before)) {
             # Left alone if it was changed since.
             if ($part[2] -and $part[0] -and (Test-Path -LiteralPath $part[0]) -and (Read-Ini $part[0])[$part[1]] -eq $was['picture_now']) {
                 Write-Lines $part[0] @(Merge-Ini ([IO.File]::ReadAllLines($part[0])) ([ordered]@{ $part[1] = $part[2] }))
@@ -250,17 +252,25 @@ if (-not $KeepSettings -and -not $was.Contains('sha256')) {
     $size = Get-Size $Card
     $launcher = if (Test-Path -LiteralPath $launcherIni) { Read-Ini $launcherIni } else { [ordered]@{} }
     $game = if ($gameIni) { Read-Ini $gameIni } else { [ordered]@{} }
-    # What the launcher starts with when nothing was chosen.
-    $had = if ($launcher['vr_resolution']) { $launcher['vr_resolution'] } else { '3072x2848' }
-    if ((Get-Width $had) -gt (Get-Width $size)) {
-        $lines = if (Test-Path -LiteralPath $launcherIni) { [IO.File]::ReadAllLines($launcherIni) } else { @() }
-        Write-Lines $launcherIni @(Merge-Ini $lines ([ordered]@{ vr_resolution = $size }))
-        $pictures['picture'] = $had
+    # The game's own counts more than the launcher's, if it is one for VR: nearly as high as wide.
+    $own = $game['resolution']
+    $forVR = $own -eq 'auto' -or ($own -match '^(\d+)x(\d+)$' -and [int]$Matches[1] -lt 1.25 * [int]$Matches[2])
+    # The launcher starts with "auto" when nothing was chosen: as the headset likes it.
+    $had = if ($forVR) { $own } elseif ($launcher['vr_resolution']) { $launcher['vr_resolution'] } else { 'auto' }
+    # A share of that was chosen by hand.
+    $share = if (Test-Path -LiteralPath $savedIni) { (Read-Ini $savedIni)['vr_auto_scale_pct'] } else { $null }
+    $chosen = $had -eq 'auto' -and $share -match '^\d+$' -and [int]$share -lt 100
+    if (-not $chosen -and (Get-Width $had) -gt (Get-Width $size)) {
         $pictures['picture_now'] = $size
-        # The game's own counts more than the launcher's, if it is one for VR.
-        if ($game['resolution'] -eq $had -or $game['resolution'] -eq 'auto') {
+        $theirs = if ($launcher['vr_resolution']) { $launcher['vr_resolution'] } else { 'auto' }
+        if ((Get-Width $theirs) -gt (Get-Width $size)) {
+            $lines = if (Test-Path -LiteralPath $launcherIni) { [IO.File]::ReadAllLines($launcherIni) } else { @() }
+            Write-Lines $launcherIni @(Merge-Ini $lines ([ordered]@{ vr_resolution = $size }))
+            $pictures['picture'] = $theirs
+        }
+        if ($forVR) {
             Write-Lines $gameIni @(Merge-Ini ([IO.File]::ReadAllLines($gameIni)) ([ordered]@{ resolution = $size }))
-            $pictures['game_picture'] = $game['resolution']
+            $pictures['game_picture'] = $own
         }
         $which = if ($Card) { ($Card -join ' and ') } else { 'your graphics card' }
         Write-Host "Picture size: $size for each eye instead of $had, to suit $which."

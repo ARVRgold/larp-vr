@@ -10,7 +10,7 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** in which you
 
 There is no download yet. When there is one, it is on the [Releases](https://github.com/ARVRgold/larp-vr/releases) page, and this is how it goes in:
 
-1. Install [LARP-VR](https://github.com/egaliTechnology/larp-vr/releases) v0.9.42 or newer with your own copy of the game, and start it once.
+1. Install [LARP-VR](https://github.com/egaliTechnology/larp-vr/releases) v0.9.55 or newer with your own copy of the game, and start it once.
 2. Close the game and the launcher. Extract the Gold ZIP into the LARP-VR folder.
 3. In the new folder `larp-vr-gold`, double-click **Install Gold.cmd**. Then start the launcher as always.
 4. In the game, both grips + X open the menu. **Learn the controls** takes you through them.
@@ -208,14 +208,14 @@ See the [upgrade instructions and VR guide](VR-README.md) before updating from v
 ## Quick Start (Standalone — Only the Game Files Needed)
 
 1. Start your PCVR runtime (**SteamVR**, **Virtual Desktop / VDXR**, **Meta/Oculus**, etc.) and connect your headset.
-2. Download and extract **`larp-vr-v0.9.8-standalone-win64.zip`** from the [Releases](https://github.com/egaliTechnology/larp-vr/releases) page to any writable folder.
-   - No separate LC/VODKA install is required.
-   - No manual DLSS DLL downloads are required — all DLSS / DLSS-FG / DLSS-RR / DLSS-NR files are pre-bundled.
-3. Double-click **`Launch-VR.cmd`** (or drag and drop your `Game` folder onto it).
-   - On first launch, choose **Y** to download the separate PureDark plugin directly from GitHub. The installer verifies both SHA-256 checksums. You can also run **`Install-PureDark-AFW.cmd`** later. Without the plugin, native AFW runs without frame generation.
-   - On first run, paste the path to your `Game` folder (or the game executable). It is saved automatically to `game_path.txt` and `%LOCALAPPDATA%\larp\game_path.txt` so future launches are 1-click.
+2. Download and extract the latest standalone release ZIP from the [Releases](https://github.com/egaliTechnology/larp-vr/releases) page to any writable folder.
+   - No separate LC/VODKA or DLSS DLL downloads are required — everything (including `openxr_loader.dll`, with automatic recovery if missing) is pre-bundled.
+3. Double-click **`LarpVRLauncher.exe`**.
+   - On first run, browse to your **`Game`** folder (the folder containing `game_scarlett_master.exe`). It is saved automatically to `game_path.txt` and `%LOCALAPPDATA%\larp\game_path.txt` so future launches are 1-click.
+   - Choose your stereo / rendering mode (**Standard**, **Darner Native**, or **EngineHook**), resolution, and VR options in the launcher, then click **Launch VR**.
+   - *(Optional)* If you use PureDark AFW, you can install it from the launcher (or `Install-PureDark-AFW.cmd`). **OSR**, **Alternate AER (OFA)**, **Darner Native**, and **EngineHook** work out of the box with no extra plugin.
 
-*(For flat-screen play without VR, launch `larp.exe` directly without `LARP_VR=1`.)*
+*(For flat-screen play without VR, click **Launch Flat** in `LarpVRLauncher.exe`.)*
 
 ---
 
