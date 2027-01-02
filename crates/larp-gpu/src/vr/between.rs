@@ -18,6 +18,7 @@ const TILE: u32 = 32;
 const LAYER: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
 const DEPTH: DXGI_FORMAT = DXGI_FORMAT_R32_FLOAT;
+const LANDED: DXGI_FORMAT = DXGI_FORMAT_R32_UINT;
 const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 const COMPUTE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 const TARGET: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -78,10 +79,11 @@ struct Constants {
     far: f32,
     inverted: u32,
     marked: u32,
+    clean: u32,
 }
 const WORDS: u32 = (size_of::<Constants>() / 4) as u32;
-/// Real, before, motion, depth, depth before, tiles in front and behind.
-const VIEWS: u32 = 7;
+/// Real, before, motion, depth, depth before, tiles in front and behind, what landed where.
+const VIEWS: u32 = 8;
 /// Tiles, tiles with those around them, the picture, its depth.
 const PASSES: u32 = 4;
 /// Two for the tiles, two for those with the ones around them, the picture, its depth.
@@ -92,30 +94,38 @@ const ROUNDS: u32 = 4;
 struct Shared {
     root: ID3D12RootSignature,
     passes: [ID3D12PipelineState; PASSES as usize],
+    /// Empty what is landed on, land.
+    lands: [ID3D12PipelineState; 2],
 }
+/// The compiled programs, in the order of `compiled`.
+type Code = [Vec<u8>; 7];
 // SAFETY: free-threaded D3D12 objects.
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 
 impl Shared {
-    fn new(device: &ID3D12Device, [vs, tiles, wide, picture, depth]: &[Vec<u8>; 5]) -> windows::core::Result<Self> {
+    fn new(device: &ID3D12Device, [vs, tiles, wide, picture, depth, clear, land]: &Code) -> windows::core::Result<Self> {
         let root = screen_pass::root(device, WORDS, VIEWS)?;
         let make = |ps: &[u8], formats: &[DXGI_FORMAT]| screen_pass::pipeline(device, &root, [vs, ps], formats);
         let passes = [make(tiles, &[LAYER; 2])?, make(wide, &[LAYER; 2])?, make(picture, &[FORMAT])?, make(depth, &[DEPTH])?];
-        Ok(Self { root, passes })
+        let lands = [screen_pass::program(device, &root, clear)?, screen_pass::program(device, &root, land)?];
+        Ok(Self { root, passes, lands })
     }
 }
 
-fn compiled() -> Result<[Vec<u8>; 5], String> {
+fn compiled() -> Result<Code, String> {
     let source = include_str!("between.hlsl");
     let make = |entry, target| crate::host::compile(source, entry, target).map_err(|e| e.to_string());
-    let ps = s!("ps_5_1");
-    Ok([make(s!("VS"), s!("vs_5_1"))?, make(s!("PS_Tiles"), ps)?, make(s!("PS_Wide"), ps)?, make(s!("PS"), ps)?, make(s!("PS_Depth"), ps)?])
+    let (ps, cs) = (s!("ps_5_1"), s!("cs_5_1"));
+    Ok([
+        make(s!("VS"), s!("vs_5_1"))?, make(s!("PS_Tiles"), ps)?, make(s!("PS_Wide"), ps)?, make(s!("PS"), ps)?, make(s!("PS_Depth"), ps)?,
+        make(s!("CS_Clear"), cs)?, make(s!("CS_Land"), cs)?,
+    ])
 }
 
 /// `None` until the shaders are there: the headset does not wait for them.
 fn shared(device: &ID3D12Device) -> Option<&'static Shared> {
-    static CODE: OnceLock<Result<[Vec<u8>; 5], String>> = OnceLock::new();
+    static CODE: OnceLock<Result<Code, String>> = OnceLock::new();
     static ASKED: std::sync::Once = std::sync::Once::new();
     static SHARED: OnceLock<Option<Shared>> = OnceLock::new();
     ASKED.call_once(|| {
@@ -149,6 +159,8 @@ pub(super) struct Picture<'a> {
     /// Pictures carry on from this one instead of leading up to it.
     pub ahead: bool,
     pub marked: bool,
+    /// Searched by where each texel lands, so that outlines stay clean.
+    pub clean: bool,
     /// Makes the depth of the in-between picture as well.
     pub deep: bool,
 }
@@ -167,6 +179,8 @@ pub(super) struct Between {
     made: [ID3D12Resource; 2],
     depth: [ID3D12Resource; 2],
     layers: [ID3D12Resource; 4],
+    /// Which texel of the real picture is now at each place.
+    landed: ID3D12Resource,
     views: ID3D12DescriptorHeap,
     targets: ID3D12DescriptorHeap,
     round: u32,
@@ -179,6 +193,18 @@ struct Shape {
     size: [u32; 2],
     format: DXGI_FORMAT,
     render: [u32; 2],
+}
+
+/// What was written there is there for what comes next.
+fn written_to(texture: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            // SAFETY: a borrowed pointer; the barrier never releases it.
+            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: unsafe { std::mem::transmute_copy(texture) } }),
+        },
+        ..Default::default()
+    }
 }
 
 /// Says why there is no such picture, each reason once.
@@ -231,7 +257,8 @@ impl Between {
             made: [made()?, made()?],
             depth: [deep()?, deep()?],
             layers: [layer()?, layer()?, layer()?, layer()?],
-            views: heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, PASSES * VIEWS)?,
+            landed: texture(shape.render, LANDED, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, READ)?,
+            views: heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, PASSES * VIEWS + 1)?,
             targets: heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, TARGETS)?,
             round: 0,
             done: None,
@@ -361,11 +388,12 @@ impl Between {
                 far: now.far,
                 inverted: u32::from(now.depth_inverted),
                 marked: u32::from(picture.marked),
+                clean: u32::from(picture.clean),
             };
             let place = round % (ROUNDS * 2);
             round = round.wrapping_add(1);
             let (color, near) = (screen_pass::view(stereo::color_srv_format(self.shape.format), 0), screen_pass::view(stereo::depth_srv_format(depth_format), 0));
-            let (moves, layer) = (screen_pass::view(motion_format, 0), screen_pass::view(LAYER, 0));
+            let (moves, layer, landed) = (screen_pass::view(motion_format, 0), screen_pass::view(LAYER, 0), screen_pass::view(LANDED, 0));
             // SAFETY: live objects on one device and an open list. The tables of a picture still
             // under way are not written again (`ROUNDS`).
             unsafe {
@@ -382,6 +410,7 @@ impl Between {
                         (depth_before, &near),
                         (&tiles[0], &layer),
                         (&tiles[1], &layer),
+                        (&self.landed, &landed),
                     ];
                     for (i, (texture, desc)) in set.into_iter().enumerate() {
                         let at = (place * PASSES + pass) * VIEWS + i as u32;
@@ -394,6 +423,25 @@ impl Between {
                 for (texture, target) in self.layers.iter().chain([made, deep]).zip(targets) {
                     device.CreateRenderTargetView(texture, None, target);
                 }
+                let gpu = self.views.GetGPUDescriptorHandleForHeapStart().ptr;
+                // After the tables of all rounds.
+                let writes = ROUNDS * 2 * PASSES * VIEWS + place;
+                device.CreateUnorderedAccessView(&self.landed, None, None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + (writes * step) as usize });
+                let written = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                list.SetDescriptorHeaps(&[Some(self.views.clone())]);
+                if picture.clean {
+                    list.ResourceBarrier(&[transition(&self.landed, READ, written)]);
+                    list.SetComputeRootSignature(&shared.root);
+                    list.SetComputeRoot32BitConstants(0, WORDS, (&raw const constants).cast(), 0);
+                    list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu + u64::from(place * PASSES * VIEWS * step) });
+                    list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu + u64::from(writes * step) });
+                    for program in &shared.lands {
+                        list.SetPipelineState(program);
+                        list.Dispatch(self.shape.render[0].div_ceil(8), self.shape.render[1].div_ceil(8), 1);
+                        list.ResourceBarrier(&[written_to(&self.landed)]);
+                    }
+                    list.ResourceBarrier(&[transition(&self.landed, written, READ)]);
+                }
                 let read = [picture.real[e], motion, depth, depth_before];
                 let turn = |a, b, x, y| {
                     let [real, motion, depth, before] = read.map(|r| transition(r, a, b));
@@ -401,9 +449,7 @@ impl Between {
                 };
                 list.ResourceBarrier(&turn(COMPUTE, READ, COMPUTE, TARGET));
                 list.SetGraphicsRootSignature(&shared.root);
-                list.SetDescriptorHeaps(&[Some(self.views.clone())]);
                 list.SetGraphicsRoot32BitConstants(0, WORDS, (&raw const constants).cast(), 0);
-                let gpu = self.views.GetGPUDescriptorHandleForHeapStart().ptr;
                 let tiles = self.shape.render.map(|v| v.div_ceil(TILE));
                 for (pass, pipeline) in (0..PASSES - u32::from(!picture.deep)).zip(&shared.passes) {
                     let table = gpu + u64::from((place * PASSES + pass) * VIEWS * step);

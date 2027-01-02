@@ -11,6 +11,7 @@ cbuffer Constants : register(b0) {
     float far_z;
     uint inverted;
     uint marked;        // tints where each pixel is from, to look at
+    uint clean;         // by where each texel lands (ini `clean_edges`), not by the search there was before
 };
 Texture2D<float4> real : register(t0);
 Texture2D<float4> before : register(t1);
@@ -19,6 +20,8 @@ Texture2D<float> depth : register(t3);
 Texture2D<float> before_depth : register(t4);
 Texture2D<float4> near_tiles : register(t5);
 Texture2D<float4> far_tiles : register(t6);
+Texture2D<uint> landed : register(t7);
+RWTexture2D<uint> lands : register(u0);
 SamplerState smooth : register(s0);
 
 static const uint TILE = 32;
@@ -36,19 +39,50 @@ float2 moves(int2 texel) {
     return motion.Load(int3(texel, 0)) * motion_uv;
 }
 
+// Where each texel of the real picture is now. In front of the others stays what is nearest: how near
+// it is, in steps of less than a thousandth, and by how many texels it came.
+static const int FURTHEST = 255;
+static const float STEPS = 16382.0;
+[numthreads(8, 8, 1)]
+void CS_Clear(uint3 id : SV_DispatchThreadID) {
+    lands[id.xy] = 0u;
+}
+[numthreads(8, 8, 1)]
+void CS_Land(uint3 id : SV_DispatchThreadID) {
+    int2 p = int2(id.xy), last = int2(render) - 1;
+    if (any(p > last)) return;
+    int2 to = int2(floor(float2(p) + 0.5 + jitter + moves(p) * left * render)), by = to - p;
+    if (any(abs(by) > FURTHEST) || any(to < 0) || any(to > last)) return;
+    float near = nearness(depth.Load(int3(p, 0)).xxxx).x;
+    uint steps = uint(saturate((log2(max(near, 1e-5)) + 14.0) / 19.0) * STEPS) + 1u;
+    InterlockedMax(lands[to], steps << 18 | uint(by.x + 256) << 9 | uint(by.y + 256));
+}
+// The texel of the real picture that landed in `t`, if any did.
+int2 whence(int2 t, uint v) {
+    return t - (int2(v >> 9 & 511u, v & 511u) - 256);
+}
+bool came(int2 t, out int2 p) {
+    uint v = landed.Load(int3(t, 0));
+    p = whence(t, v);
+    return v != 0u;
+}
+
 struct Layers {
-    float4 front : SV_Target0;  // motion of the nearest, how near
+    float4 front : SV_Target0;  // motion of the nearest, how near, and how unlike the motions are
     float4 back : SV_Target1;   // and of the furthest
 };
 
 // What moves in front and what behind, for each tile.
 Layers PS_Tiles(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
     int2 first = int2(pos.xy) * int(TILE), last = int2(render) - 1;
-    float2 most = float2(-1.0, 1e9);
+    float2 most = float2(-1.0, 1e9), least = 1e9, top = -1e9;
     int4 at = first.xyxy;
     [loop] for (uint i = 0; i < TILE * TILE / 4; ++i) {
         int2 p = first + 2 * int2(uint2(i % (TILE / 2), i / (TILE / 2)));
         if (any(p > last)) continue;
+        float2 m = moves(p) * render;
+        least = min(least, m);
+        top = max(top, m);
         float4 n = nearness(depth.Gather(smooth, float2(min(p, last - 1) + 1) / depth_size));
         float high = max(max(n.x, n.y), max(n.z, n.w)), low = min(min(n.x, n.y), min(n.z, n.w));
         // Gather's order: below left, below right, above right, above left.
@@ -62,7 +96,7 @@ Layers PS_Tiles(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
         }
     }
     Layers o;
-    o.front = float4(moves(min(at.xy, last)), most.x, 0.0);
+    o.front = float4(moves(min(at.xy, last)), most.x, max(top.x - least.x, top.y - least.y));
     o.back = float4(moves(min(at.zw, last)), most.y, 0.0);
     return o;
 }
@@ -77,7 +111,8 @@ Layers PS_Wide(float4 pos : SV_Position, float2 uv : TEXCOORD0) {
         [unroll] for (int x = -2; x <= 2; ++x) {
             int3 p = int3(clamp(int2(pos.xy) + int2(x, y), 0, last), 0);
             float4 front = near_tiles.Load(p), back = far_tiles.Load(p);
-            if (front.z > o.front.z) o.front = front;
+            if (front.z > o.front.z) o.front.xyz = front.xyz;
+            o.front.w = max(o.front.w, front.w);
             if (max(abs(x), abs(y)) < 2 && back.z < o.back.z) o.back = back;
         }
     }
@@ -147,6 +182,162 @@ float2 behind(float2 q, float most) {
     return inside(mirrored) && surface(mirrored).z <= most ? mirrored : q + way * (edge + 1.0);
 }
 
+// At an outline a pixel shows a little of both things, and it is drawn with what is behind. So what is
+// beside something nearer is taken a little further from it. `at` in texels of that picture's depth.
+static const float ALIKE = 0.85;
+// The same in steps of where they landed.
+static const uint ONE_THING = 200u;
+static const float EDGE = 0.25;
+static const float ASIDE = 1.25;
+float one(Texture2D<float> from, int2 p) {
+    return nearness(from.Load(int3(clamp(p, 0, int2(render) - 1), 0)).xxxx).x;
+}
+float2 clear_of(Texture2D<float> from, float2 at, out bool edge) {
+    int2 p = int2(floor(at));
+    float near = one(from, p);
+    float2 to = 0.0;
+    edge = false;
+    [unroll] for (int i = 0; i < 9; ++i) {
+        int2 by = int2(i % 3 - 1, i / 3 - 1);
+        float n = one(from, p + by);
+        edge = edge || n < ALIKE * near || n * ALIKE > near;
+        if (n * ALIKE > near) to -= float2(by);
+    }
+    [branch] if (any(to != 0.0)) {
+        float2 aside = at + to / max(abs(to.x), abs(to.y)) * ASIDE;
+        float n = one(from, int2(floor(aside)));
+        if (n * ALIKE <= near && n >= ALIKE * near) return aside;
+    }
+    return at;
+}
+
+// What of the real picture lies over `uv` now, the nearest first: where it is there, and how much of the
+// pixel it covers. At its outline something else is seen beside it: `rest`, if `behind`.
+struct Over {
+    float2 at, rest;
+    float much;
+    bool behind;
+};
+float2 taken(int2 p, float2 off) {
+    bool edge;
+    float2 aside = clear_of(depth, float2(p) + 0.5, edge);
+    return (aside + jitter + (edge ? clamp(off, -EDGE, EDGE) : off)) / render;
+}
+Over over(float2 uv) {
+    float2 at = uv * render, off[9];
+    int2 from[9];
+    float near[9], most = -1.0;
+    uint v[9], high_v = 0u, low_v = 0xffffffffu;
+    int i;
+    [unroll] for (i = 0; i < 9; ++i) {
+        v[i] = landed.Load(int3(int2(at) + int2(i % 3 - 1, i / 3 - 1), 0));
+        high_v = max(high_v, v[i]);
+        low_v = min(low_v, v[i]);
+    }
+    Over o;
+    o.at = o.rest = uv;
+    o.much = 0.0;
+    o.behind = false;
+    // Inside of one thing it is the one that landed here.
+    [branch] if (low_v != 0u && (high_v >> 18) - (low_v >> 18) < ONE_THING) {
+        o.at = uv - moves(whence(int2(at), v[4])) * left;
+        o.much = 1.0;
+        return o;
+    }
+    [unroll] for (i = 0; i < 9; ++i) {
+        near[i] = -1.0;
+        off[i] = 9.0;
+        from[i] = 0;
+        [branch] if (v[i] != 0u) {
+            int2 p = whence(int2(at) + int2(i % 3 - 1, i / 3 - 1), v[i]);
+            off[i] = at - (float2(p) + 0.5 + jitter + moves(p) * left * render);
+            from[i] = p;
+            near[i] = exp2(float((v[i] >> 18) - 1u) * (19.0 / STEPS) - 14.0);
+            most = max(most, near[i]);
+        }
+    }
+    // Each texel covers what is around its place, less and less up to the next one.
+    float2 low = 9.0, high = -9.0;
+    float all_of = 0.0, best = 9.0, next = -1.0;
+    int which = 0, count = 0;
+    [unroll] for (i = 0; i < 9; ++i) {
+        if (near[i] < 0.0) continue;
+        float2 a = saturate(1.0 - abs(off[i]));
+        all_of += a.x * a.y;
+        if (near[i] >= ALIKE * most) {
+            o.much += a.x * a.y;
+            ++count;
+            low = min(low, off[i]);
+            high = max(high, off[i]);
+            float away = max(abs(off[i].x), abs(off[i].y));
+            if (away < best) { best = away; which = i; }
+        } else {
+            next = max(next, near[i]);
+        }
+    }
+    // Between the texels of a thing that comes closer there is a little room.
+    bool whole = (next < 0.0 || count >= 7) && all(low < 0.0) && all(high > 0.0);
+    o.much = whole ? 1.0 : saturate(o.much / max(all_of, 1.0));
+    if (o.much > 0.0) o.at = taken(from[which], off[which]);
+    // What is behind it, the nearest that lies there, or else the one that is closest.
+    [branch] if (o.much < 0.98 && next >= 0.0) {
+        float limit = ALIKE * most;
+        int other = 0;
+        best = 9.0;
+        [unroll] for (i = 0; i < 9; ++i) {
+            if (near[i] < 0.0 || near[i] >= limit) continue;
+            float away = max(abs(off[i].x), abs(off[i].y));
+            bool lies = away <= 0.5 && near[i] >= ALIKE * next;
+            if ((lies ? away - 1.0 : away) < best) { best = lies ? away - 1.0 : away; other = i; }
+        }
+        o.behind = best <= 1.0;
+        [branch] if (o.behind) o.rest = taken(from[other], off[other]);
+    }
+    return o;
+}
+
+// Nothing of the real picture lies over `uv`. What is beside that goes on there: the nearest of it that
+// the picture before shows there, or else what is furthest, mirrored at its edge in the real one.
+float2 beyond(float2 uv, out bool old) {
+    static const int2 WAYS[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
+    float2 at = uv * render, then = 0.0;
+    float near = 1e9, away = 1e9, seen = -1.0;
+    int2 from = 0;
+    bool edge;
+    [unroll] for (int k = 0; k < 8; ++k) {
+        int2 p;
+        int r = 1;
+        [loop] for (int i = 0; i < 24; ++i) {
+            [branch] if (came(int2(at) + WAYS[k] * r, p)) {
+                float n = one(depth, p), far = r * length(float2(WAYS[k]));
+                if (n < ALIKE * near || (n * ALIKE < near && far < away)) { near = n; away = far; from = p; }
+                float2 was = uv + moves(p) * (1.0 - left);
+                [branch] if (n > seen && inside(was)) {
+                    was = was * render - before_jitter;
+                    float4 d = nearness(before_depth.Gather(smooth, clamp(was, 0.5, render - 0.51) / depth_size));
+                    if (min(min(d.x, d.y), min(d.z, d.w)) >= ALIKE * n && ALIKE * max(max(d.x, d.y), max(d.z, d.w)) <= n) { seen = n; then = was; }
+                }
+                break;
+            }
+            r += 1 + r / 4;
+        }
+    }
+    old = false;
+    if (near > 1e8) return saturate(uv);
+    float2 m = moves(from);
+    [branch] if (seen < 0.0) {
+        float2 was = uv + m * (1.0 - left);
+        then = was * render - before_jitter;
+        if (inside(was) && ALIKE * one(before_depth, int2(floor(then))) <= near) seen = near;
+    }
+    old = seen >= 0.0;
+    [branch] if (old) return (clear_of(before_depth, then, edge) + before_jitter) / render;
+    // As far behind the edge as this is before it.
+    float2 middle = float2(from) + 0.5, e = at - (middle + jitter + m * left * render), mirrored = middle - e;
+    bool good = inside(mirrored / render) && ALIKE * one(depth, int2(floor(mirrored))) <= near;
+    return (clear_of(depth, good ? mirrored : middle, edge) + jitter) / render;
+}
+
 // Soft between pixels, but as sharp as they are.
 float4 sharp(Texture2D<float4> from, float2 uv) {
     float2 p = uv * size, base = floor(p - 0.5) + 0.5, f = p - base;
@@ -167,11 +358,15 @@ float4 mark(float4 c, float3 tint) {
 
 // Where what belongs at `uv` is: in the real picture or in the one before.
 struct Found {
-    float2 at;
-    bool old;
+    float2 at, rest;
+    bool old, rest_old;
+    // How much of the pixel is the first.
+    float much;
     float3 tint;
 };
-Found find(float2 uv) {
+// Searches from the pixel back to what moves there. At an outline it may find nothing, and bits of what
+// is behind stood in the thing before it.
+Found search(float2 uv) {
     int3 tile = int3(uv * render / (float)TILE, 0);
     float4 front = near_tiles.Load(tile), back = far_tiles.Load(tile);
     float2 q, other;
@@ -186,8 +381,9 @@ Found find(float2 uv) {
         }
     }
     Found f;
-    f.at = q;
-    f.old = false;
+    f.at = f.rest = q;
+    f.old = f.rest_old = false;
+    f.much = 1.0;
     f.tint = float3(0.0, 1.0, 0.0);
     [branch] if (best < 0.0) {
         // It has left the picture since, or something has come over it: the picture before still has it.
@@ -206,17 +402,57 @@ Found find(float2 uv) {
     return f;
 }
 
+Found find(float2 uv) {
+    [branch] if (clean == 0u) return search(uv);
+    int3 tile = int3(uv * render / (float)TILE, 0);
+    float4 front = near_tiles.Load(tile), back = far_tiles.Load(tile);
+    Found f;
+    f.old = f.rest_old = false;
+    f.rest = uv;
+    f.much = 1.0;
+    f.tint = float3(0.0, 1.0, 0.0);
+    // Where everything moves alike there is nothing else to find.
+    [branch] if (any(abs((front.xy - back.xy) * left) * render > 0.5) || front.w * abs(left) > 1.0) {
+        Over o = over(uv);
+        f.at = o.at;
+        f.rest = o.rest;
+        f.much = o.much;
+        [branch] if (o.much < 0.98 && !o.behind) {
+            f.rest = beyond(uv, f.rest_old);
+            f.tint = lerp(f.rest_old ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0), f.tint, o.much);
+        }
+        return f;
+    }
+    [branch] if (follow(uv, surface(uv).xy, f.at) < 0.0) {
+        // It has left the picture since: the picture before still has it.
+        float2 was = uv + back.xy * (1.0 - left);
+        f.old = inside(was);
+        f.at = f.old ? was : saturate(uv - back.xy * left);
+        f.tint = f.old ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+    }
+    return f;
+}
+
 float4 PS(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     Found f = find(uv);
-    float4 c;
-    [branch] if (f.old) c = sharp(before, f.at);
-    else c = sharp(real, f.at);
+    float4 c = 0.0;
+    [branch] if (f.much > 0.02) {
+        [branch] if (f.old) c = sharp(before, f.at);
+        else c = sharp(real, f.at);
+    }
+    [branch] if (f.much < 0.98) {
+        float4 rest;
+        [branch] if (f.rest_old) rest = sharp(before, f.rest);
+        else rest = sharp(real, f.rest);
+        c = f.much > 0.02 ? lerp(rest, c, f.much) : rest;
+    }
     return mark(c, f.tint);
 }
 
 // The depth of the same picture. Its texels show their own places in it, without a jitter.
 float PS_Depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     Found f = find(uv);
-    int3 p = int3(clamp(f.at * render - (f.old ? before_jitter : jitter), 0.5, render - 0.5), 0);
-    return f.old ? before_depth.Load(p) : depth.Load(p);
+    bool first = f.much >= 0.5, old = first ? f.old : f.rest_old;
+    int3 p = int3(clamp((first ? f.at : f.rest) * render - (old ? before_jitter : jitter), 0.5, render - 0.5), 0);
+    return old ? before_depth.Load(p) : depth.Load(p);
 }

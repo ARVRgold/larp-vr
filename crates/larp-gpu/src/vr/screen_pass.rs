@@ -6,19 +6,17 @@ use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
-/// `words` constants at b0, `views` textures from t0 and a linear sampler at s0.
+/// `words` constants at b0, `views` textures from t0 and a linear sampler at s0, and in a table of its
+/// own one texture at u0 to write into.
 pub(super) fn root(device: &ID3D12Device, words: u32, views: u32) -> windows::core::Result<ID3D12RootSignature> {
-    let range = D3D12_DESCRIPTOR_RANGE { RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV, NumDescriptors: views, ..Default::default() };
-    let params = [
-        crate::host::root_param_constants(0, words),
-        D3D12_ROOT_PARAMETER {
-            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-            Anonymous: D3D12_ROOT_PARAMETER_0 {
-                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &range },
-            },
-            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
-        },
-    ];
+    let ranges = [(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, views), (D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1)]
+        .map(|(kind, count)| D3D12_DESCRIPTOR_RANGE { RangeType: kind, NumDescriptors: count, ..Default::default() });
+    let table = |range| D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+        Anonymous: D3D12_ROOT_PARAMETER_0 { DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: range } },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    };
+    let params = [crate::host::root_param_constants(0, words), table(&ranges[0]), table(&ranges[1])];
     let sampler = D3D12_STATIC_SAMPLER_DESC {
         Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,
         AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -71,6 +69,19 @@ pub(super) fn pipeline(
     // SAFETY: code and description live through the call.
     let made = unsafe { device.CreateGraphicsPipelineState(&pso) };
     drop(ManuallyDrop::into_inner(pso.pRootSignature));
+    made
+}
+
+/// A program that writes into the texture at u0.
+pub(super) fn program(device: &ID3D12Device, root: &ID3D12RootSignature, code: &[u8]) -> windows::core::Result<ID3D12PipelineState> {
+    let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        pRootSignature: ManuallyDrop::new(Some(root.clone())),
+        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+        ..Default::default()
+    };
+    // SAFETY: code and description live through the call.
+    let made = unsafe { device.CreateComputePipelineState(&desc) };
+    drop(ManuallyDrop::into_inner(desc.pRootSignature));
     made
 }
 

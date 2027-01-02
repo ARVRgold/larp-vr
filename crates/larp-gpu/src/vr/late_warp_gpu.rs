@@ -1299,7 +1299,7 @@ fn a_picture_between_two_follows_what_moves() {
     let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
     let mut between = None;
     let mut show = |s: usize, serial: u64, t: Option<f32>| {
-        let picture = Picture { serial, real: real[s].each_ref().map(|r| &**r), guides: &guides[s], ahead: false, marked: false, deep: true };
+        let picture = Picture { serial, real: real[s].each_ref().map(|r| &**r), guides: &guides[s], ahead: false, marked: false, clean: true, deep: true };
         let own = Between::offer(&mut between, &gpu.device, &picture);
         let done = gpu.run(|list| between.as_mut().unwrap().record(&gpu.device, list, &picture, t));
         match own {
@@ -1389,6 +1389,158 @@ fn a_picture_between_two_follows_what_moves() {
         gpu.run(|list| unsafe { list.ResourceBarrier(&made.each_ref().map(|m| transition(m, rt, read))) });
     }
     assert!(show(1, 10, Some(0.5)).is_none(), "the one before it was never seen");
+}
+
+/// Somebody with a hat comes past in front of plants and a bright sky, an arm still nearer: many
+/// outlines that move each in its own way. Next to none of the pixels may be from elsewhere, like the
+/// bits of sky that shone through the hat.
+#[test]
+#[ignore = "requires D3D12"]
+fn in_between_pictures_keep_their_outlines() {
+    use crate::vr::between::{Between, Picture};
+    use crate::vr::native_pair::Own;
+    use crate::vr::{DepthSnapshot, MotionStamp};
+    let gpu = Gpu::new();
+    // What is at a place at the time `s`: which thing, and where on it. In shares of the height.
+    const WIDE: f32 = SRC[0] as f32 / SRC[1] as f32;
+    let moved = |k: usize, p: [f32; 2], s: f32| -> [f32; 2] {
+        // To the thing's own place: each slides, the hat and the face turn as well.
+        let (by, turn, about) = [([-0.085f32, 0.014], 0.0f32, [0.0f32; 2]), ([-0.036, 0.006], 0.06, [0.62, 0.36]), ([-0.030, 0.004], 0.03, [0.62, 0.5]), ([-0.012, 0.0], 0.0, [0.0; 2]), ([-0.004, 0.0], 0.0, [0.0; 2])][k];
+        let (sin, cos) = (turn * s).sin_cos();
+        let (x, y) = (p[0] - by[0] * s - about[0], p[1] - by[1] * s - about[1]);
+        [about[0] + cos * x + sin * y, about[1] - sin * x + cos * y]
+    };
+    let away = [0.8f32, 1.6, 1.72, 6.0, 900.0];
+    let has = |k: usize, [x, y]: [f32; 2]| match k {
+        0 => ((x - 0.42) * 0.8 + (y - 0.86) * 0.6).abs() < 0.07 && y > 0.6,
+        1 => {
+            let crown = (x - 0.62).abs() < 0.13 - 0.2 * (0.36 - y).max(0.0) && (0.2..0.36).contains(&y);
+            crown || (((x - 0.62) / 0.21).powi(2) + ((y - 0.37) / 0.035).powi(2) < 1.0)
+        }
+        2 => ((x - 0.62) / 0.11).powi(2) + ((y - 0.48) / 0.17).powi(2) < 1.0,
+        // Stems and leaves with sky between them.
+        3 => y > 0.34 + 0.05 * (x * 23.0).sin() && ((x * 61.0 + 2.0 * (y * 31.0).sin()).sin() > -0.3 || y > 0.55),
+        _ => true,
+    };
+    let paint = |k: usize, [x, y]: [f32; 2]| -> [f32; 3] {
+        let w = |a: f32, b: f32| 0.5 + 0.5 * (x * a + y * b).sin();
+        match k {
+            0 => [90.0 + 30.0 * w(70.0, 20.0), 50.0, 45.0],
+            1 => [45.0 + 12.0 * w(110.0, 40.0), 38.0, 34.0],
+            2 => [120.0 + 30.0 * w(50.0, 60.0), 45.0, 40.0],
+            3 => [170.0 * w(150.0, 90.0), 70.0 + 60.0 * w(60.0, 130.0), 10.0],
+            _ => [225.0 + 10.0 * w(9.0, 4.0), 232.0, 245.0],
+        }
+    };
+    let seen = |u: f32, v: f32, s: f32| (0..5).map(|k| (k, moved(k, [u * WIDE, v], s))).find(|(k, p)| has(*k, *p)).unwrap();
+    // Soft edges, as the title's pictures have them.
+    let color = |[w, h]: [u32; 2], s: f32| -> Vec<[f32; 3]> {
+        let n = 3;
+        (0..w * h).map(|i| {
+            let mut sum = [0.0f32; 3];
+            for k in 0..n * n {
+                let at = |a: u32, k: u32, of: u32| (a as f32 + (k as f32 + 0.5) / n as f32) / of as f32;
+                let (k, p) = seen(at(i % w, k % n, w), at(i / w, k / n, h), s);
+                for (a, b) in sum.iter_mut().zip(paint(k, p)) { *a += b / (n * n) as f32; }
+            }
+            sum
+        }).collect()
+    };
+    let bytes = |px: &[[f32; 3]]| -> Vec<u32> { px.iter().map(|c| c[0].round() as u32 | (c[1].round() as u32) << 8 | (c[2].round() as u32) << 16 | 255 << 24).collect() };
+    let half = |v: f32| if v.abs() < 6.2e-5 { 0 } else {
+        let b = v.to_bits();
+        b >> 16 & 0x8000 | ((b >> 23 & 255) - 112) << 10 | b >> 13 & 0x3ff
+    };
+    // Where the same spot of a thing was one picture before.
+    let back = |k: usize, u: f32, v: f32, s: f32| -> [f32; 2] {
+        let want = moved(k, [u * WIDE, v], s);
+        let mut q = [u * WIDE, v];
+        for _ in 0..12 {
+            let is = moved(k, q, s - 1.0);
+            q = [q[0] + want[0] - is[0], q[1] + want[1] - is[1]];
+        }
+        [q[0] / WIDE - u, q[1] - v]
+    };
+    let jitters = [[-0.1f32, 0.4], [0.3, -0.2]];
+    let guide = |s: usize, e: usize| {
+        let texels: Vec<(u32, u32)> = (0..RENDER[0] * RENDER[1]).map(|i| {
+            let [u, v] = [(i % RENDER[0]) as f32 + 0.5 + jitters[s][0], (i / RENDER[0]) as f32 + 0.5 + jitters[s][1]];
+            let (u, v) = (u / RENDER[0] as f32, v / RENDER[1] as f32);
+            let (k, _) = seen(u, v, s as f32);
+            let m = back(k, u, v, s as f32);
+            ((NEAR / away[k]).to_bits(), half(m[0]) | half(m[1]) << 16)
+        }).collect();
+        let (depth, moves): (Vec<u32>, Vec<u32>) = texels.into_iter().unzip();
+        let number = (2 * s + e) as u64 + 10;
+        Some(DepthSnapshot {
+            reset: false,
+            depth: Some(gpu.upload_classes(RENDER, &depth, &vec![0; depth.len()])),
+            motion: Some(gpu.upload(RENDER, DXGI_FORMAT_R16G16_FLOAT, &moves)),
+            motion_stamp: Some(MotionStamp { recording: number, middle: Some(0) }),
+            motion_scale: RENDER.map(|v| v as f32),
+            jitter: jitters[s],
+            vectors_jittered: false,
+            render: RENDER,
+            near: f32::from_bits(NEAR.to_bits() & !1 | e as u32),
+            far: 1000.0,
+            fov_rad: 2.0 * T[1].atan(),
+            depth_inverted: true,
+            game_pitch_rad: None,
+            cam_mtx: None,
+            seq: number,
+        })
+    };
+    let guides = [0, 1].map(|s| [0, 1].map(|e| guide(s, e)));
+    let real = [0.0, 1.0].map(|s| { let px = bytes(&color(SRC, s)); [0, 1].map(|_| gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &px)) });
+    let (rt, read) = (D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    let mut between = None;
+    let mut worst = Vec::new();
+    for (t, ahead) in [(None, false), (Some(1.0f32 / 3.0), false), (Some(2.0 / 3.0), false), (Some(4.0 / 3.0), true), (Some(5.0 / 3.0), true)] {
+        let s = usize::from(t.is_some());
+        let picture = Picture { serial: 7 + s as u64, real: real[s].each_ref().map(|r| &**r), guides: &guides[s], ahead, marked: false, clean: true, deep: true };
+        let own = Between::offer(&mut between, &gpu.device, &picture);
+        gpu.run(|list| between.as_mut().unwrap().record(&gpu.device, list, &picture, t));
+        let (Some(t), Own::Ready { images: made, .. }) = (t, own) else { continue };
+        gpu.run(|list| unsafe { list.ResourceBarrier(&made.each_ref().map(|m| transition(m, read, rt))) });
+        let got = gpu.read(&made[0], SRC);
+        gpu.run(|list| unsafe { list.ResourceBarrier(&made.each_ref().map(|m| transition(m, rt, read))) });
+        let want = color(SRC, t);
+        save_of(&format!("outlines-{t:.2}"), SRC, got.iter().copied());
+        save_of(&format!("outlines-{t:.2}-want"), SRC, bytes(&want).into_iter());
+        let [w, h] = SRC.map(|v| v as i32);
+        // From elsewhere: unlike everything within two pixels. Where no real picture has what is
+        // there now it can only be guessed: that is counted for itself.
+        let (mut bad, mut guessed, mut unknown) = (0u32, 0u32, 0u32);
+        let mut marks = vec![0xff00_0000u32; got.len()];
+        for y in 24..h - 24 {
+            for x in 60..w - 60 {
+                let i = (y * w + x) as usize;
+                let (mut low, mut high) = ([255.0f32; 3], [0.0f32; 3]);
+                for (a, b) in (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a, b))) {
+                    for (k, c) in want[((y + b) * w + x + a) as usize].iter().enumerate() {
+                        (low[k], high[k]) = (low[k].min(*c), high[k].max(*c));
+                    }
+                }
+                let off = (0..3).map(|k| { let c = (got[i] >> (8 * k) & 255) as f32; (low[k] - c).max(c - high[k]) }).fold(0.0, f32::max);
+                let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+                let (k, p) = seen(u, v, t);
+                let known = [0.0f32, 1.0].into_iter().any(|s| {
+                    let mut q = [u * WIDE, v];
+                    for _ in 0..12 { let is = moved(k, q, s); q = [q[0] + p[0] - is[0], q[1] + p[1] - is[1]]; }
+                    seen(q[0] / WIDE, q[1], s).0 == k
+                });
+                unknown += u32::from(!known);
+                if off > 30.0 {
+                    if known { bad += 1 } else { guessed += 1 }
+                    marks[i] = if known { 0xff00_00ff } else { 0xff00_ffff };
+                }
+            }
+        }
+        save_of(&format!("outlines-{t:.2}-bad"), SRC, marks.into_iter());
+        println!("t {t:.2}: {bad} pixels from elsewhere, {guessed} more of {unknown} that nobody saw");
+        worst.push(bad);
+    }
+    assert!(worst.len() == 4 && worst.iter().all(|b| *b < 250), "{worst:?}");
 }
 
 /// Pictures made from the title's own motion are shown in turn and without the search, which is
