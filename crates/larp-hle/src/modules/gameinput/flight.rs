@@ -61,6 +61,28 @@ pub(super) fn leaves(since: &mut Option<Instant>, down: bool, now: Instant) -> b
     now.saturating_duration_since(*since.get_or_insert(now)) >= LEAVES
 }
 
+/// Held at a boat's wheel Y jumps overboard, and a tap only stands up. Into the water the player can walk.
+const STANDS: Duration = Duration::from_millis(200);
+
+/// What the title gets of Y. `since`: when it went down, and whether that was at a boat's wheel.
+pub(super) fn stands(since: &mut Option<(Instant, bool)>, down: bool, boat: bool, now: Instant) -> bool {
+    if !down {
+        *since = None;
+        return false;
+    }
+    let (at, boat) = *since.get_or_insert((now, boat));
+    !boat || now.saturating_duration_since(at) < STANDS
+}
+
+#[test]
+fn y_at_a_boats_wheel_is_a_tap() {
+    let (t, mut since) = (Instant::now(), None);
+    let mut at = |ms, down, boat| stands(&mut since, down, boat, t + Duration::from_millis(ms));
+    // No longer at the wheel it is still the same press. Getting in may take as long as it likes.
+    assert_eq!([at(0, true, true), at(150, true, true), at(250, true, true), at(900, true, false), at(950, false, false)], [true, true, false, false, false]);
+    assert_eq!([at(1000, true, false), at(1900, true, true)], [true, true]);
+}
+
 #[test]
 fn only_a_long_press_leaves_an_aircraft() {
     let (t, mut since) = (Instant::now(), None);

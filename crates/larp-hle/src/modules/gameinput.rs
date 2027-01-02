@@ -3136,6 +3136,7 @@ mod host {
         let free = [!(phone && phone_side == 0), !armed && !own_gun && !(phone && phone_side == 1) && !larp_gpu::vr::radial_wheel_open()];
         let (at_wheel, closed) = crate::arm_ik::atwheel::claim([vr.left_grip, vr.right_grip], loose, free, now);
         let (levers, closed) = crate::arm_ik::throttle::claim(closed, [free[0] && loose, free[1] && loose], now);
+        let (paddles, closed) = crate::arm_ik::paddle::claim(closed, [free[0] && loose, free[1] && loose], now);
         let scope = crate::arm_ik::scope::claim(closed[0] && place == Place::Foot && !phone && !crate::arm_ik::gunplay::left_hand_busy(), trig_dz(vr.left_trigger), vr.left_y);
         let closed = [closed[0] && !scope.grip, closed[1]];
         // Falling, and under a parachute, the grips are for that alone.
@@ -3156,7 +3157,7 @@ mod host {
             });
         }
         let fly_both = flies == [true, true];
-        let wheel_in_both = (0..2).all(|k| at_wheel[k] || levers[k]);
+        let wheel_in_both = (0..2).all(|k| at_wheel[k] || levers[k] || paddles[k]);
         // With both hands on an aircraft's controls A and Y are this mod's: nobody jumps out by mistake.
         // X and B turn the nose.
         // The controls practice goes on with A and back with B.
@@ -3182,6 +3183,8 @@ mod host {
         }
         let leaves = super::flight::leaves(&mut leaves, high && keys[3], now);
         keys[3] &= !high || leaves;
+        static STANDS: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+        keys[3] = super::flight::stands(&mut STANDS.lock().unwrap_or_else(|e| e.into_inner()), keys[3], crate::vehicle::seat() == Seat::BoatDriver, now);
         drop(taken);
         // A thing carried past a place on the body stays in the hand. On a ladder both hold on to it.
         let holds = crate::arm_ik::grab::holds(1) || crate::arm_ik::people::holds(1);
@@ -3242,7 +3245,8 @@ mod host {
         if scope.trigger {
             brake = 0.0;
         }
-        let [mut brake, gas] = if place == Place::Wheel { crate::arm_ik::throttle::gives([brake, gas]) } else { [brake, gas] };
+        let [brake, gas] = if place == Place::Wheel { crate::arm_ik::throttle::gives([brake, gas]) } else { [brake, gas] };
+        let ([mut brake, gas], paddled) = if place == Place::Wheel { crate::arm_ik::paddle::gives([brake, gas]) } else { ([brake, gas], 0.0) };
         // Somebody looks into the barrel.
         if crate::arm_ik::threat::on() && !phone && !input.wheel && !input.busy {
             match place {
@@ -3273,6 +3277,8 @@ mod host {
             Place::Wheel => 0x0100,
             // Both are the free hand's then: a page on and a page back.
             Place::Foot if crate::arm_ik::food::reads() => 0x0800,
+            // RT casts for the title, and here the swing with the trigger that holds the rod.
+            Place::Foot if crate::arm_ik::fish::casts() => 0x1900,
             Place::Foot | Place::Seat => 0x0900,
         });
 
@@ -3322,7 +3328,7 @@ mod host {
             left_x = (left_x + steer).clamp(-1.0, 1.0);
         }
         if place == Place::Wheel && !phone {
-            left_x = (left_x + crate::arm_ik::lean::steer()).clamp(-1.0, 1.0);
+            left_x = (left_x + crate::arm_ik::lean::steer() + paddled).clamp(-1.0, 1.0);
         }
         let pointed = menumouse::vr_pointer(larp_gpu::vr::map_pointer_uv(), trig_dz(vr.right_trigger), right_y);
         buttons |= pointed.buttons;
@@ -3430,7 +3436,7 @@ mod host {
     }
 
     fn pad_of(mut vr: larp_gpu::vr::VrControllerState) -> Option<PadState> {
-        if crate::settings::trigger_spent(vr.right_trigger) {
+        if crate::settings::trigger_spent(vr.right_trigger) || crate::arm_ik::gunplay::waits_for_hand() {
             vr.right_trigger = 0.0;
         }
         // The menu scrolls with it, wherever it hangs.
@@ -3479,6 +3485,7 @@ mod host {
         super::FLIES_BOTH.store(false, Ordering::Relaxed);
         crate::arm_ik::atwheel::claim([false; 2], false, [false; 2], std::time::Instant::now());
         crate::arm_ik::throttle::claim([false; 2], [false; 2], std::time::Instant::now());
+        crate::arm_ik::paddle::claim([false; 2], [false; 2], std::time::Instant::now());
         larp_gpu::vr::set_hand_flies(Some(None), [false; 2]);
         larp_gpu::vr::set_hand_steers([false; 2], true);
         larp_game::prompts::on_the_other_hand(0);

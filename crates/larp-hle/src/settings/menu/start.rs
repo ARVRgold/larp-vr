@@ -102,7 +102,7 @@ fn group(row: VrRow) -> usize {
         | RevolverReload | WeaponRecoil | RifleScope | ScopeUpright | ScopeZoom | ScopeDamping | WeaponDamping | ReloadArrows | ShotgunPump | RifleBolt | WeaponSync | WeaponFingers | HandFingers | PistolSpin | BarrelShots | AimDot | MotionControls | AimEye
         | VehicleHeadAim | Holsters | DrawAnywhere | HandGrab | HandGoods | HandMarks | HandDoors | HandPeople | HandFists | HandBlades | HandThrows | HandFishing | KnifeGrip | GunThreat | PeopleStagger | HandClimb | HandSwim | HandChute | HandGestures | HandFood | WeaponForward | WeaponUp | WeaponRight | WeaponPitch | WeaponYaw | WeaponRoll | SupportForward
         | SupportUp | SupportRight | SupportPitch | SupportYaw | SupportRoll | WeaponReset | WeaponSave => 2,
-        ButtonLayout | HandSteering | HandThrottle | HandFlying | FlightHands | PhoneHand | DpadMod | PhoneControls | PhoneSize | PhoneTouch | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives | BikeLean | PlaneLean | VehicleLean => 3,
+        ButtonLayout | HandSteering | HandThrottle | HandPaddle | HandFlying | FlightHands | PhoneHand | DpadMod | PhoneControls | PhoneSize | PhoneTouch | LaserMenu | WheelLaser | HandMarkers | VehicleForward | VehicleHands | StickDrives | BikeLean | PlaneLean | VehicleLean => 3,
         SnapTurn | Tunnel | HudScale | HudFollow | AimHud3d | MenuScreen | MenuInWorld | CutsceneView | EdgeFade => 4,
         ConsoleProfile | AdaptiveLod | AdaptiveCrowd | RayTracing | RtPerEye | RtHistoryFix | RtReflHistory | HairSync | FoveatedDlss
         | CheekyPeriphDlaa | DlssNr | DlssNrStyle | Vrs | CarMirrors => 5,

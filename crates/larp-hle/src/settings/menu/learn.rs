@@ -339,6 +339,9 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
     if own && vr::hand_throttle() != 0 {
         wheel.push(key("Grip at a boat's throttle", "Boat: go by hand", BOTH, "Close a grip at the lever beside the wheel: forward goes, back slows down and goes astern. It stays where you leave it; a trigger takes over."));
     }
+    if own && vr::hand_paddle() != 0 {
+        wheel.push(key("Both grips at a kayak's paddle", "Kayak: paddle", BOTH, "Dip a blade and pull it back: the kayak goes ahead and turns away from that side, so change sides. Push the blade forward to brake. A trigger paddles for you."));
+    }
     if vr::bike_lean() != 0 {
         wheel.push(key("Lean to the side", "Steer a motorcycle", 0, "Move your head and body to the left or right: the motorcycle turns there, on top of the stick and your hands. How you sat when you got on is straight ahead."));
     }
@@ -1421,8 +1424,9 @@ pub(super) struct Lesson {
     pub(super) first: bool,
     /// Since when a weapon is out at the wheel, and when it was last seen.
     armed: Option<(Instant, Instant)>,
-    /// Since when an aircraft is flown.
+    /// Since when an aircraft is flown, and the rod is out.
     flies: Option<Instant>,
+    fishes: Option<Instant>,
     /// What stands over the view: the step, whether it is done, and what comes before it.
     drawn: Option<(usize, bool, Option<&'static str>, u32)>,
     next: Option<Instant>,
@@ -1446,6 +1450,8 @@ const HINTS: u32 = 3;
 const HINT: Duration = Duration::from_secs(5);
 /// For how long it is told how to fly.
 const FLIGHT: Duration = Duration::from_secs(14);
+/// And how to fish.
+const FISHING: Duration = Duration::from_secs(12);
 /// A weapon is put away when it was not seen for this long: a long frame is no reason to tell again.
 const AWAY: Duration = Duration::from_secs(2);
 const EVERY: Duration = Duration::from_millis(25);
@@ -1478,7 +1484,10 @@ pub(super) fn poll(s: &mut State, now: Instant) {
     if s.menu.lesson.flies.is_some() && !flies() {
         s.menu.lesson.flies = None;
     }
-    let hint = (vr::vehicle_hint() < HINTS || vr::flight_hint() < HINTS) && vr::in_vehicle();
+    if s.menu.lesson.fishes.is_some() && !fishes() {
+        s.menu.lesson.fishes = None;
+    }
+    let hint = (vr::vehicle_hint() < HINTS || vr::flight_hint() < HINTS) && vr::in_vehicle() || vr::fishing_hint() < HINTS && fishes();
     let idle = s.menu.lesson.practice.is_none() && back(outing::status()).is_none() && s.menu.lesson.drawn.is_none() && vr::controls_learned() != 0 && !hint;
     if idle || !vr::active() || s.menu.lesson.next.is_some_and(|at| now < at) {
         return;
@@ -1544,6 +1553,16 @@ fn follow(s: &mut State, n: &Now, now: Instant) {
             vr::set_flight_hint(vr::flight_hint() + 1);
             vr::save_settings();
         }
+    } else if vr::fishing_hint() < HINTS && fishes() {
+        // The first times the rod is out.
+        let since = lesson.fishes.get_or_insert(now);
+        if now.saturating_duration_since(*since) < FISHING {
+            want = (n.play && !n.menu && n.pad.active).then_some((usize::MAX - 4, false, None, BOARD_AT));
+            panel = (want.is_some() && want != lesson.drawn).then(with_the_rod);
+        } else if lesson.drawn.is_some() {
+            vr::set_fishing_hint(vr::fishing_hint() + 1);
+            vr::save_settings();
+        }
     } else if vr::vehicle_hint() < HINTS {
         // The first times a weapon is out at the wheel.
         let armed = n.gun && n.play && !n.menu && n.pad.active && crate::arm_ik::atwheel::on() && vr::in_vehicle();
@@ -1583,6 +1602,18 @@ fn back(status: Status) -> Option<&'static str> {
 /// The hands fly what the player sits in.
 fn flies() -> bool {
     vr::hand_flying() != 0 && vr::one_job_per_hand() && crate::vehicle::seat() == crate::vehicle::Seat::AircraftPilot
+}
+
+/// The hands fish with the rod.
+fn fishes() -> bool {
+    vr::hand_fishing() != 0 && vr::one_job_per_hand() && crate::arm_ik::arsenal::rod() && !vr::in_vehicle()
+}
+
+/// The title's own line next to the rod speaks of triggers: "Grip" and "Pull back".
+fn with_the_rod() -> Panel {
+    let lines = ["Hold left trigger, swing, let go: cast.", "Swing your left arm forward. The harder, the farther.", "Right grip at the crank: close it and turn. That reels in.", "It shakes on and on? Jerk the rod up."];
+    let lines = lines.into_iter().map(|line| span(1, line, Tone::Text)).collect();
+    board(vec![span(1, "Fishing rod", Tone::Heading)], pad::LEFT_TRIGGER | pad::RIGHT_GRIP, lines, "\"Grip\" and \"Pull back\" down here mean the left trigger.")
 }
 
 fn at_the_controls(helicopter: bool) -> Panel {

@@ -18,6 +18,7 @@ use std::f32::consts::{PI, TAU};
 /// In the rod's own axes the tip is along the third, the reel beside the first, and its crank turns
 /// about the second.
 const BONES: [&str; 2] = ["spinninghandle_01", "spinningreel_knob"];
+const MODEL: u64 = 0x5944_26ED_32AB_3961;
 /// The point of the rod whose speed counts, from its own (m).
 const TIP: f32 = 1.2;
 /// So fast it goes forward to cast by itself, forward to cast when the trigger is let go of, and back to
@@ -30,9 +31,22 @@ const JERK: f32 = 1.9;
 const ASIDE: [f32; 2] = [0.09, 0.34];
 /// How fast a new way to hold it counts, each tick.
 const HELD: f32 = 0.015;
-/// The title needs its left trigger for so long before the right one, and that one for so long.
-const READIES: Duration = Duration::from_millis(350);
-const HOLDS: Duration = Duration::from_millis(250);
+/// The title draws the rod back while its right trigger is held, farther and farther, and lets the line
+/// out half a second after that was pulled, or 0.2 s after it was let go of; the longer it was held, the
+/// later. So it is pulled as soon as the rod moves that fast any way (m/s), and for so long at least.
+const STIRS: f32 = 0.8;
+const HOLDS: Duration = Duration::from_millis(200);
+/// It would be a weak cast. So the lure gets its speed from the swing: that much for the rod that much
+/// (both m/s, straight in between), so steeply up, and at most so far to the side of the view (sines).
+const SWINGS: [f32; 2] = [2.5, 12.0];
+const SENDS: [f32; 2] = [11.0, 27.0];
+const UP: f32 = 0.40;
+const BESIDE: f32 = 0.64;
+/// The lure hangs this near to the rod's tip, is no larger, and is on its way once it is that much
+/// farther off than it hung (m).
+const HANGS: f32 = 1.8;
+const LURE: f32 = 0.35;
+const LEAVES: f32 = 0.45;
 /// The trigger is let go of up to so long after the fastest moment of a swing, or before it.
 const LATER: Duration = Duration::from_millis(350);
 const SOONER: Duration = Duration::from_millis(300);
@@ -147,7 +161,9 @@ const SITS: [V; 4] = [[0.855, -0.508, -0.104], [-0.203, -0.144, -0.968], [0.477,
 
 /// Whether this is the rod, and the left hand has it whichever one the title has it in.
 pub(super) fn is_rod(player: usize, entity: usize, handle: u32) -> bool {
-    vr::hand_fishing() != 0 && arsenal::rod() && !vr::in_vehicle() && gunplay::hash_in_slots(player, entity, handle) == Some(arsenal::FISHING_ROD)
+    // Known by its looks as soon as it is there: among the player's weapons it is a moment later.
+    vr::hand_fishing() != 0 && !vr::in_vehicle()
+        && (grab::model_of(entity).is_some_and(|m| m.0 == MODEL) || arsenal::rod() && gunplay::hash_in_slots(player, entity, handle) == Some(arsenal::FISHING_ROD))
 }
 
 /// The rod in the left hand, whose wrist is there.
@@ -181,6 +197,11 @@ pub(crate) fn held_by(side: usize) -> bool {
 
 /// When the right hand last had nothing to do but the crank.
 static CRANKS: AtomicU64 = AtomicU64::new(0);
+static CASTS: AtomicU64 = AtomicU64::new(0);
+/// Whether the left hand has the rod and no line is out.
+pub(crate) fn casts() -> bool {
+    now_ms().saturating_sub(CASTS.load(Relaxed)) < 250
+}
 
 /// Whether the right grip is for the crank alone: a line flies or is out, or the hand is right there.
 pub(crate) fn cranks_next() -> bool {
@@ -264,7 +285,8 @@ enum Cast {
     Rests,
     /// The player holds the trigger since then, and when the rod last went forward fast. Or let go of it
     /// just now, and the swing may still come.
-    Held { since: Instant, flung: Option<Instant>, let_go: Option<Instant> },
+    /// `stirs`: since when the rod moves.
+    Held { since: Instant, stirs: Option<Instant>, flung: Option<Instant>, let_go: Option<Instant> },
     /// The line flies: since when, and from when until when the title's right trigger is held.
     Flies { at: Instant, from: Instant, until: Instant },
     /// Let go of without a swing.
@@ -272,35 +294,79 @@ enum Cast {
 }
 impl Cast {
     /// Whether the title's left trigger is held, and its right one. `trigger`: the player's, `fresh`
-    /// when that was just pulled; `speed`: of the tip, ahead; `waits`: the title still asks for its
-    /// right trigger.
-    fn step(&mut self, [trigger, fresh]: [bool; 2], speed: f32, waits: bool, now: Instant) -> [bool; 2] {
+    /// when that was just pulled; `speed`: of the tip, ahead, and any way; `waits`: the title still asks
+    /// for its right trigger.
+    fn step(&mut self, [trigger, fresh]: [bool; 2], [speed, any]: [f32; 2], waits: bool, now: Instant) -> [bool; 2] {
         let past = |at: Instant| now.saturating_duration_since(at);
         *self = match *self {
-            Self::Rests if fresh => Self::Held { since: now, flung: None, let_go: None },
-            Self::Held { since, flung, let_go } => {
+            Self::Rests if fresh => Self::Held { since: now, stirs: None, flung: None, let_go: None },
+            Self::Held { since, stirs, flung, let_go } => {
+                let stirs = stirs.or((any > STIRS).then_some(now));
                 let flung = if speed > FLINGS { Some(now) } else { flung };
                 let let_go = if trigger { None } else { let_go.or(Some(now)) };
                 if speed > CAST || let_go.is_some() && flung.is_some_and(|at| past(at) < LATER) {
-                    let from = since + READIES;
+                    let from = stirs.unwrap_or(now);
                     Self::Flies { at: now, from, until: now.max(from + HOLDS) }
                 } else if let_go.is_some_and(|at| past(at) > SOONER) {
-                    Self::Drops(now)
+                    if stirs.is_some() { Self::Drops(now) } else { Self::Rests }
                 } else {
-                    Self::Held { since, flung, let_go }
+                    Self::Held { since, stirs, flung, let_go }
                 }
             }
             Self::Flies { at, .. } if past(at) > FLIES => Self::Rests,
-            Self::Flies { at, until, .. } if fresh && past(at) > AGAIN && now > until => Self::Held { since: now, flung: None, let_go: None },
+            Self::Flies { at, until, .. } if fresh && past(at) > AGAIN && now > until => Self::Held { since: now, stirs: None, flung: None, let_go: None },
             Self::Flies { at, until, .. } if waits && now > until + ONCE_MORE => Self::Flies { at, from: now, until: now + HOLDS },
             Self::Drops(at) if past(at) > DROPS => Self::Rests,
             same => same,
         };
         match *self {
             Self::Rests => [false; 2],
-            Self::Held { since, .. } => [true, past(since) >= READIES],
+            Self::Held { stirs, .. } => [true, stirs.is_some()],
             Self::Flies { from, until, .. } => [true, now >= from && now < until],
             Self::Drops(_) => [false, true],
+        }
+    }
+}
+
+/// What the lure is sent off with after a swing: `swung` is the fastest the rod went (m/s, the title's
+/// axes), `ahead` where the player looks, level.
+fn sent(swung: V, ahead: V) -> V {
+    let level = |v: V| [v[0], v[1], 0.0];
+    let way = unit(level(swung)).unwrap_or(ahead);
+    let side = [ahead[1], -ahead[0], 0.0];
+    let aside = dot(way, side).clamp(-BESIDE, BESIDE);
+    let way = add(scale(ahead, (1.0 - aside * aside).sqrt()), scale(side, aside));
+    let k = ((dot(level(swung), way) - SWINGS[0]) / (SWINGS[1] - SWINGS[0])).clamp(0.0, 1.0);
+    let speed = SENDS[0] + k * (SENDS[1] - SENDS[0]);
+    add(scale(way, speed * (1.0 - UP * UP).sqrt()), [0.0, 0.0, speed * UP])
+}
+/// The lure on the rod, between the swing and the throw: what hangs at the tip, and how far from it.
+#[derive(Default)]
+struct Lure {
+    swung: V,
+    hangs: Vec<(grab::Thing, f32)>,
+    gone: bool,
+}
+impl Lure {
+    fn find(&mut self, base: usize, rod: usize, tip: V) {
+        let (Some(pool), mut near) = (grab::Pool::objects(base), Vec::new()) else { return };
+        pool.near(0..usize::MAX, &[tip], HANGS, &mut near);
+        let small = |t: &grab::Thing| t.at != rod && grab::model_of(t.at).is_some_and(|(_, lo, hi)| sub(hi, lo).iter().all(|s| (0.0..LURE).contains(s)));
+        self.hangs = near.into_iter().filter(small).filter_map(|t| Some((t, length(sub(place(&t)?, tip))))).collect();
+    }
+    /// Gives it its speed as it leaves. Once.
+    fn send(&mut self, base: usize, tip: V, ahead: V) {
+        let Some(pool) = grab::Pool::objects(base).filter(|_| !self.gone) else { return };
+        for (t, hung) in &self.hangs {
+            let Some(at) = place(t).filter(|_| pool.alive(*t)) else { continue };
+            let off = sub(at, tip);
+            if length(off) > hung + LEAVES && dot(off, ahead) > 0.0 {
+                let v = sent(self.swung, ahead);
+                self.gone = true;
+                let given = grab::set_velocity(base, t.at, v);
+                vr::log_msg(&format!("vr: fishing: the lure leaves at {:.1} m/s for a swing of {:.1}, given={given}", length(v), length(self.swung)));
+                return;
+            }
         }
     }
 }
@@ -308,6 +374,52 @@ impl Cast {
 /// Pulling the fish out and holding it up is a scene of the title's, with these tasks. It breaks off
 /// at once if the title's own view is not there by then.
 const SCENE: [u64; 2] = [13, 330];
+/// The title's task for a thing in the hand that is ready for use, in first person.
+const READY: u64 = 443;
+/// A folded rod is 0.2 m long, unfolded it is 2.1 m.
+const FOLDED: f32 = 1.0;
+/// At the water the title unfolds the rod in the hand, but in first person only when it takes it out, and
+/// not if it was put away unfolded before: to the title it still is then. Seen from behind it unfolds a
+/// folded one at any time. So now and then it is asked that way, until it begins.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Unfolds {
+    /// Since when it is ready in the hand.
+    ready: Option<Instant>,
+    /// Since when it is asked, or when it was last.
+    asks: Option<Instant>,
+}
+impl Unfolds {
+    /// Asked sooner after it is ready the title does nothing.
+    const SETTLES: Duration = Duration::from_millis(350);
+    /// At most so long at a stretch: it begins after 0.1 to 0.3 s.
+    const ASKS: Duration = Duration::from_millis(300);
+    /// It is out 0.5 to 0.7 s after that began. Away from the water it stays folded.
+    const AGAIN: Duration = Duration::from_millis(1200);
+
+    /// `folded`: the rod still is; `begun`: the title unfolds it; `ready`: it is ready in the hand, which it is
+    /// not while being asked. Whether to ask now.
+    fn step(&mut self, folded: bool, begun: bool, ready: bool, now: Instant) -> bool {
+        let past = |at| now.saturating_duration_since(at);
+        if !folded {
+            *self = Self::default();
+        }
+        if !folded || begun {
+            return false;
+        }
+        if self.asks.is_some_and(|at| past(at) < Self::ASKS) {
+            return true;
+        }
+        if !ready {
+            self.ready = None;
+            return false;
+        }
+        let asks = past(*self.ready.get_or_insert(now)) >= Self::SETTLES && self.asks.is_none_or(|at| past(at) > Self::ASKS + Self::AGAIN);
+        if asks {
+            self.asks = Some(now);
+        }
+        asks
+    }
+}
 /// It is over once neither was there for this long.
 const OVER: Duration = Duration::from_millis(400);
 /// It begins with the fish about 3 m from the player. From here on (m) the title has the view and the
@@ -395,10 +507,12 @@ pub(super) struct Fishing {
     /// When its scene was there last, and the last tick.
     scene: Option<Instant>,
     ticked: Option<Instant>,
+    unfolds: Unfolds,
+    lure: Lure,
 }
 
 impl Fishing {
-    pub(super) const NONE: Self = Self { rig: None, titles: 1, path: VecDeque::new(), cast: Cast::Rests, trigger: false, out: None, hooked: None, fought: None, held: None, crank: None, reaches: false, knob: None, fish: None, looked: None, lands: None, scene: None, ticked: None };
+    pub(super) const NONE: Self = Self { rig: None, titles: 1, path: VecDeque::new(), cast: Cast::Rests, trigger: false, out: None, hooked: None, fought: None, held: None, crank: None, reaches: false, knob: None, fish: None, looked: None, lands: None, scene: None, ticked: None, unfolds: Unfolds { ready: None, asks: None }, lure: Lure { swung: [0.0; 3], hangs: Vec::new(), gone: false } };
 
     /// Before [`Self::tick`], and in place of it while this is true: the title has the view to take the
     /// fish out of the water. `animals`: who is this near and no person.
@@ -436,12 +550,24 @@ impl Fishing {
         }
         let has = lands.is_some() || self.scene.is_some();
         crate::firstperson::lend(has);
+        let short = || self.rig.as_ref().and_then(|r| r.2.farthest(2)).is_some_and(|at| at[2] < FOLDED);
+        let folded = rod && !has && vr::hand_fishing() != 0 && self.out.is_none() && short();
+        let asked = self.unfolds.asks;
+        if self.unfolds.step(folded, people::does(base, player, SCENE[1]), people::does(base, player, READY), now) {
+            // SAFETY: after the title's tick, on its thread.
+            unsafe { crate::firstperson::from_behind_for_a_move() };
+        }
+        if asked.is_none() && self.unfolds.asks.is_some() {
+            vr::log_msg("vr: fishing: the rod is folded");
+        } else if asked.is_some() && !folded {
+            vr::log_msg(&format!("vr: fishing: the rod is out={} after {} ms", !short(), now.saturating_duration_since(asked.unwrap_or(now)).as_millis()));
+        }
         has
     }
 
-    /// After the title's tick, on its thread. `closed`: the right grip, which this may have; `view`: the
+    /// After the title's tick, on its thread, of the title at `base`. `closed`: the right grip, which this may have; `view`: the
     /// camera; `feet`: the player's own point, for walking is no swing.
-    pub(super) fn tick(&mut self, closed: bool, view: Option<Matrix>, feet: V, now: Instant) {
+    pub(super) fn tick(&mut self, base: usize, closed: bool, view: Option<Matrix>, feet: V, now: Instant) {
         let rod = ROD.lock().unwrap_or_else(|e| e.into_inner()).filter(|r| vr::hand_fishing() != 0 && arsenal::rod() && !vr::in_vehicle() && now.saturating_duration_since(r.when) < FRESH);
         let rod = rod.filter(|r| read::<u32>(r.entity + 0x9c) == Some(r.handle));
         let Some((rod, [right, ahead, _])) = rod.zip(view.and_then(basis)) else {
@@ -466,7 +592,8 @@ impl Fishing {
             }
         }
         let ahead = unit([ahead[0], ahead[1], 0.0]).unwrap_or([0.0; 3]);
-        let speed = dot(latest(&self.path), ahead);
+        let moves = latest(&self.path);
+        let speed = dot(moves, ahead);
 
         // With a line in the water the title offers to take it back (B); before that it does not.
         let offers = larp_game::prompts::shown;
@@ -480,6 +607,7 @@ impl Fishing {
             self.out = None;
         }
         larp_game::prompts::on_the_crank(self.out.is_some());
+        CASTS.store(if self.out.is_none() && rod.side == 0 { now_ms() } else { 0 }, Relaxed);
         let ready = vr::playing_state().left_trigger > if self.trigger { 0.2 } else { 0.4 };
         let fresh = !std::mem::replace(&mut self.trigger, ready) && ready;
         #[cfg(feature = "lab")]
@@ -508,7 +636,27 @@ impl Fishing {
         } else {
             self.hooked = None;
             let was = self.cast;
-            [given.ready, given.pulls] = self.cast.step([ready, fresh], speed, offers(12), now);
+            [given.ready, given.pulls] = self.cast.step([ready, fresh], [speed, length(moves)], offers(12), now);
+            let end = self.rig.as_ref().and_then(|r| r.2.farthest(2)).map(|t| (0..3).fold(at, |p, i| add(p, scale(axes[i], t[i]))));
+            if let Some(end) = end {
+                match self.cast {
+                    Cast::Held { .. } => {
+                        if !matches!(was, Cast::Held { .. }) {
+                            self.lure = Lure::default();
+                        }
+                    }
+                    Cast::Flies { .. } => {
+                        if self.lure.hangs.is_empty() && !matches!(was, Cast::Flies { .. }) {
+                            self.lure.find(base, rod.entity, end);
+                        }
+                        self.lure.send(base, end, ahead);
+                    }
+                    _ => {}
+                }
+            }
+            if !self.lure.gone && speed > dot(self.lure.swung, ahead) {
+                self.lure.swung = moves;
+            }
             match (was, self.cast) {
                 (Cast::Held { .. }, Cast::Held { .. }) => {}
                 (_, Cast::Held { .. }) => vr::pulse(rod.side, 0.25, 30),
@@ -645,6 +793,23 @@ mod tests {
     }
 
     #[test]
+    fn a_folded_rod_is_asked_for_now_and_then() {
+        let t0 = Instant::now();
+        let mut s = Unfolds::default();
+        // A while after it is ready, and then also while it is not, which it is not while being asked.
+        let mut asked = false;
+        let asks: Vec<usize> = (0..40)
+            .filter(|&i| {
+                asked = s.step(true, false, i >= 2 && !asked, t0 + Duration::from_millis(i as u64 * 100));
+                asked
+            })
+            .collect();
+        assert_eq!(asks, [6, 7, 8, 22, 23, 24, 38, 39]);
+        assert!(!s.step(true, true, false, t0 + Duration::from_millis(3990)), "the title has begun");
+        assert!(!s.step(false, false, true, t0 + Duration::from_millis(4000)) && s == Unfolds::default());
+    }
+
+    #[test]
     fn a_leaning_rod_pulls_the_fish() {
         assert_eq!((pulls_to(0.08), pulls_to(-0.08)), (0.0, 0.0), "about as it was held it pulls nowhere");
         assert_eq!((pulls_to(0.7), pulls_to(-0.7)), (1.0, -1.0));
@@ -675,7 +840,7 @@ mod tests {
         let mut all: Vec<(u64, [bool; 2])> = Vec::new();
         for ms in (0..until).step_by(20) {
             let (trigger, speed) = hand(ms);
-            let given = c.step([trigger, trigger && !was], speed, waits(ms), t0 + Duration::from_millis(ms));
+            let given = c.step([trigger, trigger && !was], [speed, speed.abs()], waits(ms), t0 + Duration::from_millis(ms));
             was = trigger;
             if all.last().is_none_or(|l| l.1 != given) {
                 all.push((ms, given));
@@ -692,24 +857,39 @@ mod tests {
         // In the middle of it, a little early, late, and with it.
         for let_go in [1000, 800, 1300, 1100] {
             let all = ends(let_go);
-            assert_eq!([all[0], all[1]], [(0, [true, false]), (360, [true, true])], "{let_go}");
+            assert_eq!([all[0], all[1]], [(0, [true, false]), (20, [true; 2])], "{let_go}");
             assert!(all[2].1 == [true, false] && (900..=1320).contains(&all[2].0), "the left trigger stays: {let_go} {all:?}");
             assert!(all[3].1 == [false; 2] && all[3].0 > 4800 && all.len() == 4, "{let_go} {all:?}");
         }
         // Never, and long before it.
         let fast = casts(|ms| (true, if ms == 900 { 3.0 } else { 0.0 }), |_| false, 2000);
-        assert_eq!(fast, [(0, [true, false]), (360, [true, true]), (900, [true, false])]);
+        assert_eq!(fast, [(0, [true, false]), (900, [true, true]), (1100, [true, false])]);
         let none = ends(500);
         assert_eq!(none[2..], [(820, [false, true]), (980, [false; 2])], "the left one goes first: {none:?}");
+        // A rod that is held still was never drawn back.
+        assert_eq!(casts(|ms| (ms < 500, 0.3), |_| false, 2000), [(0, [true, false]), (820, [false; 2])]);
     }
 
     #[test]
     fn a_hasty_swing_is_held_long_enough_for_the_title() {
         let all = casts(|ms| (ms < 200, if ms > 100 && ms < 260 { 3.0 } else { 0.0 }), |_| false, 2000);
-        assert_eq!(all, [(0, [true, false]), (360, [true, true]), (600, [true, false])]);
+        assert_eq!(all, [(0, [true, false]), (120, [true, true]), (320, [true, false])]);
         // And where the title does not hear it, once more.
         let all = casts(|ms| (ms < 200, if ms > 100 && ms < 260 { 3.0 } else { 0.0 }), |ms| ms < 1500, 2000);
-        assert_eq!(all[3..], [(1260, [true, true]), (1520, [true, false])], "{all:?}");
+        assert_eq!(all[3..], [(980, [true, true]), (1180, [true, false])], "{all:?}");
+    }
+
+    #[test]
+    fn the_lure_flies_as_fast_as_the_swing_was() {
+        let ahead = [0.6, 0.8, 0.0];
+        let go = |v: V| { let s = sent(v, ahead); (length(s), dot(s, ahead) / s[0].hypot(s[1]), s[2] / length(s)) };
+        let (weak, usual, strong) = (go(scale(ahead, 2.6)), go(add(scale(ahead, 7.0), [0.0, 0.0, -4.0])), go(scale(ahead, 30.0)));
+        assert!((weak.0 - 11.0).abs() < 0.5 && (17.0..21.0).contains(&usual.0) && (strong.0 - 27.0).abs() < 1e-3, "{weak:?} {usual:?} {strong:?}");
+        assert!([weak, usual, strong].iter().all(|s| s.1 > 0.999 && (s.2 - UP).abs() < 1e-4));
+        // To the side as the rod went, but never behind the player.
+        let aside = sent([8.0, 2.0, 0.0], [0.0, 1.0, 0.0]);
+        assert!(aside[0] > 0.0 && aside[1] > 0.7 * aside[0].hypot(aside[1]), "{aside:?}");
+        assert!(sent([0.0; 3], ahead).iter().all(|v| v.is_finite()));
     }
 
     #[test]

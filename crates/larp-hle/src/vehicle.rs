@@ -50,7 +50,7 @@ const ENTITY_TYPE_PED: u8 = 3;
 const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
 /// Vehicle model info (`[veh + 0x20]`): `(u8 [+0x99] & 7) == 5` is a vehicle;
 /// `u32 [+0x1dc]` is `eVehicleType`: `0=car, 1=plane, 2=quad, 5=heli, 6=blimp,
-/// 7=bike, 8=bicycle, 9..=11=boat, 12..=13=train`.
+/// 7=bike, 8=bicycle, 9..=11=boat (10 is paddled), 12..=13=train`.
 const MODEL_TYPE_MASK: u8 = 0x07;
 const MODEL_TYPE_VEHICLE: u8 = 5;
 const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
@@ -414,6 +414,12 @@ pub(crate) fn in_helicopter() -> bool {
     HELICOPTER.load(Ordering::Relaxed)
 }
 
+/// What [`seat`] last found the player in is paddled: a kayak.
+static PADDLED: AtomicBool = AtomicBool::new(false);
+pub(crate) fn paddled() -> bool {
+    PADDLED.load(Ordering::Relaxed)
+}
+
 /// Models of the vehicles whose driver has a gun that belongs to them, which RB fires: the Rhino tank.
 /// The title's armed aircraft shot in no trial.
 const WITH_GUNS: [u64; 1] = [0x833F_7939_ECB6_A4E3];
@@ -469,6 +475,7 @@ pub fn seat() -> Seat {
     ON_TWO_WHEELS.store(matches!(veh_type, Some(7 | 8)), Ordering::Relaxed);
     HELICOPTER.store(veh_type == Some(5), Ordering::Relaxed);
     PLANE.store(veh_type == Some(1), Ordering::Relaxed);
+    PADDLED.store(seat == Seat::BoatDriver && veh_type == Some(10), Ordering::Relaxed);
     OWN_GUN.store(own_gun, Ordering::Relaxed);
     let code = seat as u8;
     if LAST.swap(code, Ordering::Relaxed) != code {

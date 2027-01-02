@@ -2278,7 +2278,7 @@ pub(super) fn hold_pose(carried: Option<&Carried>, [supported, loads]: [bool; 2]
                 }
                 let trigger = [cs.left_trigger, cs.right_trigger][side];
                 // Without the hands of `vehicle_hands` a closed grip is on the wheel.
-                let steers = if super::atwheel::on() { super::atwheel::holding(side) } else { vr::in_vehicle() && [cs.left_grip, cs.right_grip][side] };
+                let steers = if super::atwheel::on() { super::atwheel::holding(side) } else { vr::in_vehicle() && [cs.left_grip, cs.right_grip][side] } || super::paddle::holding(side);
                 let mut touch = cs.touch[side];
                 if steers {
                     // The thumb goes round it, wherever it is on the controller.

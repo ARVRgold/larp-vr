@@ -289,6 +289,7 @@ enum VrRow {
     ButtonLayout,
     HandSteering,
     HandThrottle,
+    HandPaddle,
     HandFlying,
     FlightHands,
     PhoneHand,
@@ -406,6 +407,7 @@ const VR_ROWS: &[VrRow] = &[
     VrRow::ButtonLayout,
     VrRow::HandSteering,
     VrRow::HandThrottle,
+    VrRow::HandPaddle,
     VrRow::HandFlying,
     VrRow::FlightHands,
     VrRow::PhoneHand,
@@ -911,7 +913,7 @@ fn vr_choices(s: &State, r: VrRow) -> Vec<String> {
         VrRow::Holsters => vec!["Off".into(), "Last Weapon".into(), "Each Its Own".into()],
         VrRow::DrawAnywhere => vec!["Only at Its Place".into(), "Anywhere".into()],
         VrRow::VehicleHands => vec!["On the Wheel".into(), "Yours".into()],
-        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::WheelLaser | VrRow::VehicleForward | VrRow::StickDrives | VrRow::BikeLean | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandClimb | VrRow::HandSwim | VrRow::HandGestures | VrRow::PhoneTouch | VrRow::HandFood | VrRow::HandThrottle => vec!["Off".into(), "On".into()],
+        VrRow::HandMarkers | VrRow::LaserMenu | VrRow::WheelLaser | VrRow::VehicleForward | VrRow::StickDrives | VrRow::BikeLean | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandClimb | VrRow::HandSwim | VrRow::HandGestures | VrRow::PhoneTouch | VrRow::HandFood | VrRow::HandThrottle | VrRow::HandPaddle => vec!["Off".into(), "On".into()],
         VrRow::PlaneLean => vec!["Off".into(), "Half".into(), "Full".into()],
         VrRow::VehicleLean => vec!["Off".into(), "Half".into(), "Full".into(), "As in the Launcher".into()],
         VrRow::HandPeople => vec!["Off".into(), "Hold in the Hand".into(), "Carry on the Shoulder".into()],
@@ -1125,6 +1127,7 @@ fn vr_current_idx(s: &State, r: VrRow) -> usize {
         VrRow::HandMarks => vr::hand_marks() as usize,
         VrRow::HandDoors => vr::hand_doors() as usize,
         VrRow::HandThrottle => vr::hand_throttle() as usize,
+        VrRow::HandPaddle => vr::hand_paddle() as usize,
         VrRow::HandPeople => vr::hand_people() as usize,
         VrRow::HandFists => vr::hand_fists() as usize,
         VrRow::HandBlades => vr::hand_blades() as usize,
@@ -1553,6 +1556,7 @@ fn vr_apply(s: &mut State, r: VrRow, idx: usize) {
         VrRow::HandMarks => vr::set_hand_marks(idx as u32),
         VrRow::HandDoors => vr::set_hand_doors(idx as u32),
         VrRow::HandThrottle => vr::set_hand_throttle(idx as u32),
+        VrRow::HandPaddle => vr::set_hand_paddle(idx as u32),
         VrRow::HandPeople => vr::set_hand_people(idx as u32),
         VrRow::HandFists => vr::set_hand_fists(idx as u32),
         VrRow::HandBlades => vr::set_hand_blades(idx as u32),
@@ -1704,6 +1708,7 @@ fn vr_row_meta(r: VrRow) -> (&'static str, &'static str) {
         VrRow::HandGrab => ("Pick Up Things", "With One Job Per Hand. Reach for a loose thing with an empty hand: the controller buzzes. Close the grip to take it, let go to put it down, let go in a swing to throw it. What is fixed to the world stays."),
         VrRow::HandDoors => ("Doors by Hand", "With One Job Per Hand. Take a door with an empty hand and close the grip: it follows your hand. Or push it open. A locked door stays shut; where the game offers to break it open, hit it hard. Off: doors open as you walk into them, which they always do."),
         VrRow::HandThrottle => ("Boat Throttle", "Close a grip at the lever beside the wheel of a boat and push it forward to go, pull it back to slow down and go astern. It stays where you leave it. A trigger or the left stick takes over from it. Off: only they drive."),
+        VrRow::HandPaddle => ("Kayak Paddle", "Close both grips at the paddle and pull a blade back through the water: the kayak goes ahead and turns away from that side. Push it forward through the water to brake. A trigger or the left stick paddles the game's way. Off: only they do."),
         VrRow::HandPeople => ("People by Hand", "With One Job Per Hand and empty hands. Close a grip on someone to grab them; they will not like it. Someone knocked out: a short squeeze searches them. Keep squeezing to hold them by that arm or leg and drag them along, or to lift them onto your shoulder."),
         VrRow::HandFists => ("Real Punches", "With empty hands. Hold a trigger to make a fist and hit someone: the punch lands where your hand does, and a fast one hurts more. Hold both fists up before your face to block. Off: a swing only starts the game's own punch."),
         VrRow::Test(tool) => (tool.about().0, tool.about().1),
@@ -2933,14 +2938,14 @@ fn vr_value_at(item: VrRow) -> u16 {
 fn left_out(item: VrRow) -> bool {
     match item {
         VrRow::DpadMod | VrRow::PhoneControls => larp_gpu::vr::one_job_per_hand(),
-        VrRow::HandSteering | VrRow::HandThrottle | VrRow::HandFlying | VrRow::FlightHands | VrRow::VehicleHands | VrRow::StickDrives | VrRow::BikeLean | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeUpright | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
+        VrRow::HandSteering | VrRow::HandThrottle | VrRow::HandPaddle | VrRow::HandFlying | VrRow::FlightHands | VrRow::VehicleHands | VrRow::StickDrives | VrRow::BikeLean | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeUpright | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood => !larp_gpu::vr::one_job_per_hand(),
         _ => false,
     }
 }
 
 fn vr_when(item: VrRow) -> (&'static str, Tone) {
     match item {
-        VrRow::HandSteering | VrRow::HandThrottle | VrRow::HandFlying | VrRow::FlightHands | VrRow::VehicleHands | VrRow::StickDrives | VrRow::BikeLean | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeUpright | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
+        VrRow::HandSteering | VrRow::HandThrottle | VrRow::HandPaddle | VrRow::HandFlying | VrRow::FlightHands | VrRow::VehicleHands | VrRow::StickDrives | VrRow::BikeLean | VrRow::PhoneHand | VrRow::HandGrab | VrRow::HandGoods | VrRow::HandMarks | VrRow::HandDoors | VrRow::HandPeople | VrRow::GunThreat | VrRow::RifleScope | VrRow::ScopeUpright | VrRow::ScopeZoom | VrRow::ScopeDamping | VrRow::HandClimb | VrRow::HandFood if left_out(item) => ("not in Classic", Tone::Fixed),
         _ if left_out(item) => ("Classic only", Tone::Fixed),
         VrRow::Resolution | VrRow::ConsoleProfile | VrRow::RtHistoryFix | VrRow::RtReflHistory | VrRow::RtPerEye | VrRow::NativeDeferLists
         | VrRow::ViewTilt | VrRow::NonlinearOuter | VrRow::NonlinearGrid | VrRow::NonlinearGaze => ("restart", Tone::Later),

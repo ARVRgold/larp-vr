@@ -3,12 +3,13 @@
 //! build with the feature `lab`.
 //!
 //! `cmd HASH RVA RESULTS ARGS...` a script command, `fn RVA ARGS...` a function of up to six numbers,
-//! `bits N` the switches of `vr::lab_bits`, `view 0` from behind and `view 1` through the eyes, `opt KEY=VALUE...` settings as in the settings file, `give HASH AMMO` a weapon, `hold HASH` takes one that is carried in the hand.
+//! `bits N` the switches of `vr::lab_bits`, `view 0` from behind and `view 1` through the eyes, `behind TICKS` from behind for the player's moves only, `opt KEY=VALUE...` settings as in the settings file, `give HASH AMMO` a weapon, `hold HASH` takes one that is carried in the hand.
 //! Arguments: `ped` and `veh` the player and their vehicle as commands know them, `ped*` and `veh*`
 //! where they are, `ped#` and `veh#` their numbers, `@NAME` the hash of a name, `1.5f`, `0x10`, `-3`,
 //! `v1,2,3` a vector, `out` 256 bytes for an answer, which is written as well.
 use super::*;
 
+static BEHIND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn joaat(name: &str) -> u32 {
     let mut h = name.bytes().map(|b| b.to_ascii_lowercase()).fold(0u32, |h, b| {
@@ -40,6 +41,11 @@ fn line(base: usize, player: usize, line: &str) -> Option<String> {
     // In the player's own eyes or from behind.
     if kind == "view" {
         crate::firstperson::set(number(words.next()?)? != 0);
+        return Some("set".to_owned());
+    }
+    // So many ticks the player's moves see the title's view from behind, not the camera.
+    if kind == "behind" {
+        BEHIND.store(u32::try_from(number(words.next()?)?).ok()?, std::sync::atomic::Ordering::Relaxed);
         return Some("set".to_owned());
     }
     if kind == "bits" {
@@ -130,6 +136,10 @@ fn line(base: usize, player: usize, line: &str) -> Option<String> {
 /// After the title's own tick, on its thread.
 pub fn tick() {
     tasks();
+    if BEHIND.fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+        // SAFETY: after the title's tick, on its thread.
+        unsafe { crate::firstperson::from_behind_for_a_move() };
+    }
     static FILE: OnceLock<Option<String>> = OnceLock::new();
     let Some(file) = FILE.get_or_init(|| std::env::var("LARP_LAB_CALL").ok()) else { return };
     let Ok(text) = std::fs::read_to_string(file) else { return };

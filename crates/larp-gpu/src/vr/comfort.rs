@@ -179,6 +179,8 @@ option!(HAND_SWIM, hand_swim, set_hand_swim, 1, 1);
 option!(HAND_CHUTE, hand_chute, set_hand_chute, 2, 1);
 // A grip takes the throttle beside the wheel of a boat.
 option!(HAND_THROTTLE, hand_throttle, set_hand_throttle, 1, 1);
+// Both hands take a kayak's paddle, and its strokes drive.
+option!(HAND_PADDLE, hand_paddle, set_hand_paddle, 1, 1);
 // A wave greets people and a raised middle finger taunts them, in either button layout.
 option!(HAND_GESTURES, hand_gestures, set_hand_gestures, 1, 1);
 option!(HAND_FOOD, hand_food, set_hand_food, 1, 1);
@@ -201,6 +203,8 @@ option!(CONTROLS_LEARNED, controls_learned, set_controls_learned, 2);
 option!(VEHICLE_HINT, vehicle_hint, set_vehicle_hint, 3);
 // And how an aircraft is flown.
 option!(FLIGHT_HINT, flight_hint, set_flight_hint, 3);
+/// And how to fish.
+option!(FISHING_HINT, fishing_hint, set_fishing_hint, 3);
 // The phone in the hand: 0 as the title has it, 1 with the right stick as its D-pad, 2 also taken
 // out with B.
 option!(PHONE_CONTROLS, phone_controls, set_phone_controls, 2);

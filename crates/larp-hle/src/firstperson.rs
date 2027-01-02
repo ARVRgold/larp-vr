@@ -9,7 +9,9 @@
 //! there is put back. A short black cut, as when the title changes view.
 //! The hook: `apps/larp` `hooks.rs` `first_person`.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 const FIRST_PERSON: u32 = 2;
 
@@ -20,6 +22,10 @@ static HELD: AtomicBool = AtomicBool::new(false);
 static SAVED: AtomicU32 = AtomicU32::new(0);
 /// The title has the view for a scene of its own, which breaks off in first person.
 static LENT: AtomicBool = AtomicBool::new(false);
+/// Where the title keeps its view mode.
+static MODE: AtomicPtr<u32> = AtomicPtr::new(std::ptr::null_mut());
+/// When [`from_behind_for_a_move`] did so last.
+static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// The option's value (`crate::settings`).
 pub fn set(on: bool) {
@@ -47,6 +53,28 @@ pub fn lent() -> bool {
     LENT.load(Ordering::Acquire)
 }
 
+/// For some moves of the player's the title asks for its view mode, and leaves them out in first person.
+/// For the rest of this tick it is the one from behind. The camera goes there too, so these pictures
+/// are kept from the player ([`steps_back`]).
+///
+/// # Safety
+/// On the title's own thread, in the world.
+pub unsafe fn from_behind_for_a_move() {
+    const BEHIND: u32 = 0;
+    let mode = MODE.load(Ordering::Acquire);
+    if !mode.is_null() && on() && !lent() && HELD.load(Ordering::Acquire) {
+        // SAFETY: what the camera selector found there, a field of an object that stays.
+        unsafe { mode.write_unaligned(BEHIND) };
+        *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+}
+
+/// Whether a camera away from the player's eyes is there only because of that.
+pub fn steps_back() -> bool {
+    const LASTS: Duration = Duration::from_millis(350);
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < LASTS)
+}
+
 /// At the entry of the title's camera selector: the view mode at `mode`
 /// is made first person while the option is on, and the title's own again
 /// once it is off.
@@ -57,6 +85,7 @@ pub fn lent() -> bool {
 pub unsafe fn selecting(mode: *mut u32) {
     // SAFETY: the caller's view mode.
     let now = unsafe { mode.read_unaligned() };
+    MODE.store(mode, Ordering::Release);
     if on() && !lent() {
         if now != FIRST_PERSON {
             if !HELD.swap(true, Ordering::Relaxed) {
@@ -87,6 +116,12 @@ mod tests {
         set(true);
         assert_eq!(select(), FIRST_PERSON);
         // Held: a second look does not take 2 for the title's mode.
+        assert_eq!(select(), FIRST_PERSON);
+        // For a move of the player's only, and the title's own mode is still known.
+        // SAFETY: as above, and nobody else has it.
+        unsafe { from_behind_for_a_move() };
+        // SAFETY: as above.
+        assert_eq!(unsafe { MODE.load(Ordering::Relaxed).read() }, 0);
         assert_eq!(select(), FIRST_PERSON);
         // Lent for a scene, and held again.
         lend(true);

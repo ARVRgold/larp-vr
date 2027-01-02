@@ -331,7 +331,7 @@ const STICK_LOOK: usize = GRIP_LOOK + GRIP_PLATFORMS.len();
 const STICK_PLATFORM: &[u8] = b"platform_stick";
 const STICK_ICONS: [(u8, u32); 2] = [(8, 23), (11, 24)];
 
-/// The button at the same place in the other hand: LB and RB, A and X, B and Y.
+/// The button at the same place in the other hand: LB and RB, LT and RT, A and X, B and Y.
 fn other_hand(number: u32) -> Option<u32> {
     let source = PAD_ICONS.iter().position(|&icon| icon == number)?;
     let other = match source {
@@ -339,6 +339,8 @@ fn other_hand(number: u32) -> Option<u32> {
         5 | 7 => source - 1,
         8 => 11,
         11 => 8,
+        9 => 12,
+        12 => 9,
         _ => return None,
     };
     // The pairs are Y with B and A with X.
@@ -2062,7 +2064,7 @@ mod tests {
             assert_eq!(names[super::OTHER_LOOK - super::FOOT_LOOK], class);
             assert_eq!(shown(&class), shown(&super::icon_class(super::alternate_platform(None), other)));
         }
-        assert_eq!(super::other_hand(35), None);
+        assert_eq!([35, 37, 4].map(super::other_hand), [Some(37), Some(35), None]);
         // Only eating and drinking has the face.
         let eats = super::PAD_ICONS[usize::from(super::FACE_SOURCE)];
         assert_eq!(super::controls(eats), Some(&[PadControl::RightShoulder][..]));

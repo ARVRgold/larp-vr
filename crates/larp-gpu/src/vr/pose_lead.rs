@@ -59,6 +59,8 @@ pub struct HeadAim {
     hands: Hands,
     /// The mirrors of the player's vehicle in it.
     mirrors: Places,
+    /// It is not to be shown, the picture before it stays ([`HeadAim::unseen`]).
+    unseen: bool,
 }
 impl HeadAim {
     pub const NONE: Self = Self {
@@ -71,7 +73,15 @@ impl HeadAim {
         line: None,
         hands: Hands::NONE,
         mirrors: [None; 3],
+        unseen: false,
     };
+    /// For a moment in which the title's camera is somewhere else, and the player should not notice.
+    pub fn unseen(self, unseen: bool) -> Self {
+        Self { unseen, ..self }
+    }
+    pub(super) fn is_unseen(&self) -> bool {
+        self.unseen
+    }
     pub(super) fn new(base: i64, q: XrQuaternionf, space: u32) -> Self {
         Self {
             base,
@@ -83,6 +93,7 @@ impl HeadAim {
             line: None,
             hands: Hands::NONE,
             mirrors: [None; 3],
+            unseen: false,
         }
     }
     /// The same aim, for a camera put at this head position.

@@ -352,6 +352,12 @@ pub(super) fn hands(targets: &mut [Option<Target>; 2], player: usize, size: f32,
     let rim = if seen.rim.1 == 0 { RIM } else { seen.rim.0 / seen.rim.1 as f32 };
     // The lever beside the wheel goes before its rim.
     let palms: [Option<V>; 2] = std::array::from_fn(|k| targets[k].as_ref().map(|t| palm(t, k)));
+    // A kayak has none of them.
+    if paddle::step(palms, body) {
+        state.0.iter_mut().for_each(|h| *h = Hand::NONE);
+        NEAR.iter().chain(&HOLDS).for_each(|on| on.store(false, Release));
+        return;
+    }
     let lever = throttle::reached(helm.as_ref(), palms);
     if let Some((side, at)) = throttle::step(helm.as_ref(), palms)
         && let (Some(target), Some(palm)) = (&mut targets[side], palms[side])
@@ -421,6 +427,7 @@ pub fn tick() {
     }
     let vehicle = crate::vehicle::vehicle().filter(|_| drives());
     helm::tick(base, vehicle.filter(|_| on()));
+    paddle::tick(base, vehicle);
     let Some(vehicle) = vehicle.filter(|_| FIRES.load(Acquire) && grab::settled(base)) else { return };
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());

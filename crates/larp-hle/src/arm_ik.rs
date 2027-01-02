@@ -82,6 +82,8 @@ mod damping;
 pub mod arsenal;
 #[path = "atwheel.rs"]
 pub mod atwheel;
+#[path = "paddle.rs"]
+pub mod paddle;
 #[path = "throttle.rs"]
 pub mod throttle;
 #[path = "lean.rs"]
@@ -4188,7 +4190,7 @@ pub unsafe fn attached(entity: usize, out: *mut Matrix, lookup: extern "system" 
             }
         }
     }
-    if let Some(new) = hurl::shown(entity, rows).or_else(|| twin::hidden(entity, rows)).or_else(|| grab::placed(entity, player, &wrists, &frame, rows)) {
+    if let Some(new) = hurl::shown(entity, rows).or_else(|| twin::hidden(entity, rows)).or_else(|| grab::placed(entity, player, &wrists, &frame, rows)).or_else(|| paddle::shown(entity, frame.body, rows)) {
         // SAFETY: the title's own output matrix, checked for null above.
         unsafe {
             out.write_unaligned(new);

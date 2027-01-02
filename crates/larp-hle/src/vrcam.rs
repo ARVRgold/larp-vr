@@ -597,6 +597,9 @@ unsafe extern "C" fn propagate_cam_frame_hook(
     // stands there instead and sees it as large as life.
     let lent = crate::firstperson::lent();
     let shot = if walks { shot(frame, looks_through() || lent) } else { Shot::Eyes };
+    // The title steps back for a moment for one of the player's moves: nobody is to see that.
+    let unseen = shot != Shot::Eyes && crate::firstperson::steps_back();
+    let shot = if unseen { Shot::Eyes } else { shot };
     let in_cutscene = cinematic || shot == Shot::CloseUp;
     larp_gpu::vr::set_close_up(shot == Shot::CloseUp);
     larp_gpu::vr::set_in_cutscene(in_cutscene);
@@ -936,7 +939,7 @@ unsafe extern "C" fn propagate_cam_frame_hook(
         // A scope's picture is a window straight ahead, not the view.
         let tilt = if aim_zoom { 0.0 } else { larp_gpu::vr::view_tilt_rad() };
         let (drawn_q, aim) = scope.unwrap_or((hd.head_q, hd.aim.tilted(tilt)));
-        let pose_tag = larp_gpu::vr::stamp_cam_render_pose_q(drawn_q, hd.local_epoch, aim);
+        let pose_tag = larp_gpu::vr::stamp_cam_render_pose_q(drawn_q, hd.local_epoch, aim.unseen(unseen));
         let eye_center = f[3];
         let shifted = larp_gpu::vr::aer_next_eye_shift();
         let eye_bit = if let Some((eye, eye_shift_m)) = shifted {

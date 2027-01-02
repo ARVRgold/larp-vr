@@ -379,34 +379,6 @@ pub(super) fn hold(base: usize, id: u32, hash: u32) -> bool {
     inventory >= 65536 && manager >= 65536 && own(base, inventory, hash).is_some_and(|item| equip(base, id, manager, item))
 }
 
-/// The first time the title takes a rod out it does not hear the left trigger with it; the second time
-/// it does. So it is put away and taken out again once, when it is there.
-fn rod_again(base: usize, player: usize, held: u32, now: Instant) {
-    /// It is drawn, and the title has loaded what goes with it. Then the hand is seen empty.
-    const DRAWN: Duration = Duration::from_millis(1000);
-    const EMPTY: Duration = Duration::from_millis(250);
-    /// Whose rod it was, since when the title is as it is, and whether the rod was put away.
-    static DONE: Mutex<(usize, u32)> = Mutex::new((0, 0));
-    static SINCE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-    let Some(id) = read::<u32>(player + 0x9c) else { return };
-    let (mut since, mut done) = (SINCE.lock().unwrap_or_else(|e| e.into_inner()), DONE.lock().unwrap_or_else(|e| e.into_inner()));
-    if *done == (player, id) || !(held == FISHING_ROD || (held == 0 && since.is_some_and(|s| s.1))) {
-        *since = None;
-        return;
-    }
-    let (at, away) = *since.get_or_insert((now, false));
-    let passed = now.saturating_duration_since(at);
-    if !away && passed > DRAWN {
-        *since = hold(base, id, HANDS).then_some((now, true));
-    } else if away && held == 0 && passed > EMPTY {
-        vr::log_msg(&format!("vr: fishing: the rod is taken out again, given={}", hold(base, id, FISHING_ROD)));
-        *done = (player, id);
-        *since = None;
-    } else if away && passed > DRAWN {
-        *done = (player, id);
-    }
-}
-
 /// So long a weapon that was put away may still be seen in the hand.
 const LEAVES: Duration = Duration::from_millis(600);
 
@@ -443,9 +415,6 @@ pub fn tick() {
         ROD.store(held == Some(FISHING_ROD), Release);
     }
     empties(was.map(|w| w.0), held);
-    if let Some((player, held)) = player.zip(held) {
-        rod_again(base, player, held, Instant::now());
-    }
     let Some((held, player, id)) = player.zip(held).filter(|_| vr::holsters() == 2).and_then(|(p, held)| Some((held, p, read::<u32>(p + 0x9c)?))) else {
         vr::set_holsters_worth(None);
         return;
