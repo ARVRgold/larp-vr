@@ -782,7 +782,7 @@ float3 late_seen(float3 dir, float w)
 // Inverse scene distance along `dir`, which the drawn picture sees at `w`. An in-between picture
 // without a depth of its own borrows that of the pair after it, whose head had turned (`asw_qr`) and
 // moved a little further (`k`, `cap`, `conv_px`: from there to the drawn head, in the drawn head's axes).
-static const uint HAND_ROWS = 59u;
+static const uint HAND_ROWS = 62u;
 static const uint HAND_LIMBS = 54u, BODY_LIMBS = 20u;
 cbuffer Hands : register(b1)
 {
@@ -1367,7 +1367,8 @@ float4 late_veil(int e, float2 q, float r)
 static const uint HAND_BENDS = 10u; // now (w: the same for what the hand holds), as the depth has it (w: which boxes there are), halfway (w: how many places), before
 static const uint HAND_CUBES = 14u; // for each box: now, as the depth has it, halfway, before
 static const uint HAND_EDGES = 50u; // for each box: the left eye, the right eye
-static const uint HAND_SHIFTS = 56u; // from the elbow as the picture shows it to where the depth has it, and from that before
+static const uint HAND_SHIFTS = 56u; // in the second w whether the thing is of glass
+static const uint HAND_BONES = 59u; // how far the elbow is from there to where the depth has it: now, halfway, before
 uint hand_boxes(uint h) { return (uint)hand_rows[h + HAND_BENDS + 1u].w; }
 uint hand_places(uint h) { return (uint)hand_rows[h + HAND_BENDS + 2u].w; }
 bool hand_moved(uint h) { return hand_rows[h + HAND_BENDS + 3u].w > 0.5; }
@@ -1382,18 +1383,23 @@ bool hand_near(uint h, uint n, int e, float2 t)
     float4 around = e == 0 ? hand_rows[h + HAND_EDGES + 2u * n] : hand_rows[h + HAND_EDGES + 2u * n + 1u];
     return all(t > around.xy) && all(t < around.zw);
 }
+// A place on the forearm, now (0), halfway (1) or before (2), to where the depth has it. The bone stays
+// straight, and its skin is moved only; right before the wrist it turns with the hand.
+float3 arm_drawn(uint h, uint place, float3 p)
+{
+    float3 elbow = hand_rows[h + HAND_BONES + place].xyz;
+    float3 along = hand_rows[h + HAND_BENDS + (place == 0u ? 0u : 1u + place)].xyz, to = hand_rows[h + HAND_BENDS + 1u].xyz;
+    float up = saturate(dot(p + elbow - hand_rows[h + HAND_ELBOW].xyz, along));
+    float3 q = p + elbow + up * (to / max(dot(to, to), 1e-4) - along / max(dot(along, along), 1e-4));
+    return lerp(q, hand_map(h + 3u * place, p), smoothstep(0.75, 1.0, up));
+}
 // From where the picture shows a hand to where the depth has it. `place` 0: the same, 1: halfway,
-// 2: the pair before. The forearm bends from the elbow, which stays as the
-// picture shows it.
+// 2: the pair before.
 float3 hand_drawn(uint h, uint place, float3 p, bool arm)
 {
     if (place == 0u)
         return p;
-    float3 q = hand_map(h + 3u * place, p);
-    if (!arm)
-        return q;
-    p += hand_rows[h + HAND_SHIFTS - 1u + place].xyz;
-    return lerp(p, q, saturate(dot(p - hand_rows[h + HAND_ELBOW].xyz, hand_rows[h + HAND_BENDS + 1u + place].xyz)));
+    return arm ? arm_drawn(h, place, p) : hand_map(h + 3u * place, p);
 }
 float3 eye_seat(int e) { return float3((e == 0 ? -0.5 : 0.5) * afw_baseline, 0.0, 0.0); }
 // How far along `along`, which then points inwards, a place is outside the picture's edge.
@@ -1409,18 +1415,17 @@ float over_edge(int e, uint edge, inout float3 along, float3 q)
 // the part before the edge carries on there, mirrored along it.
 float3 then_at(int e, uint h, float3 p, bool arm)
 {
-    float3 q = hand_map(h, p), along;
+    float3 q, along;
     uint edges;
     if (arm)
     {
-        float4 elbow = hand_rows[h + HAND_ELBOW];
-        p += hand_rows[h + HAND_SHIFTS].xyz;
-        q = lerp(p, q, saturate(dot(p - elbow.xyz, hand_rows[h + HAND_BENDS].xyz)));
+        q = arm_drawn(h, 0u, p);
         along = hand_rows[h + HAND_BENDS + 1u].xyz;
-        edges = (uint)elbow.w;
+        edges = (uint)hand_rows[h + HAND_ELBOW].w;
     }
     else
     {
+        q = hand_map(h, p);
         along = hand_rows[h + HAND_CUBES + 27u].xyz;
         edges = (uint)hand_rows[h + HAND_BENDS].w;
     }

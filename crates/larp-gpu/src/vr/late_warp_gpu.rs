@@ -1039,10 +1039,7 @@ fn a_stretched_arm_is_whole_at_its_elbow() {
         [x, y, z, [p[0], p[1], p[2], 1.0]]
     });
     for (name, now) in [("up", at(0.05, 0.0)), ("aside", at(0.0, 0.06))] {
-        // The elbow stays where the picture shows it.
-        let wants = [&was, &halfway].map(|on| [0, 1].map(|e| draw_of(&from, e, EYE, eye_view(e), |o, d| reaching(o, d, &now.bent_at(on.elbow())))));
         for (between, backdrop) in [(false, false), (true, false), (false, true), (true, true)] {
-            let want = &wants[usize::from(between)];
             let mut track = late_hands::Track::default();
             for (n, (w, (real, guides))) in [&before, &was].into_iter().zip(&pairs).enumerate() {
                 serial += 1;
@@ -1068,6 +1065,13 @@ fn a_stretched_arm_is_whole_at_its_elbow() {
                         Some([&real[0], &real[1]]), [&targets[0], &targets[1]], c, 0, 0).unwrap()
                 });
             }
+            // The elbow stays where the picture shows it, unless that is out of sight.
+            let elbow = late_hands::ELBOWS.get();
+            let stays = if between { halfway.elbow() } else { was.elbow() };
+            let went = (0..3).map(|i| (elbow[i] - stays[i]).powi(2)).sum::<f32>().sqrt();
+            assert!(if way == "stretched" { went < 0.001 } else { went < 0.08 }, "{way} {name}: {went}");
+            println!("ELBOW went {went:.3}");
+            let want: [Vec<_>; 2] = [0, 1].map(|e| draw_of(&from, e, EYE, eye_view(e), |o, d| reaching(o, d, &now.bent_at(elbow))));
             for e in 0..2 {
                 let (got, want, row) = (gpu.read(&targets[e], EYE), &want[e], EYE[0] as usize);
                 // Well within the arm, whose edges may be a little off, and within the drawn picture.

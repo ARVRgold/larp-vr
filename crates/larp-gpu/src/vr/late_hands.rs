@@ -4,8 +4,9 @@
 //! The arm code says for each camera which controller poses it drew the hands for and which boxes
 //! they, the weapon and the forearms fill. That travels with the picture. At every refresh the
 //! shader looks through the boxes, moved along with the controllers since, into the drawn depth,
-//! and where a hand has left it carries on what is around it. The forearm bends from the elbow,
-//! which stays where the picture shows it.
+//! and where a hand has left it carries on what is around it. The forearm goes along as a straight
+//! bone: its elbow is where an arm of that length has it for the wrist's place now, unless it can be
+//! seen, for then it stays at the upper arm, as the picture shows it.
 //!
 //! In the boxes may be more than that: the player's own leg, somebody else. Once the title has posed
 //! the skeleton for that camera, the arm code says along which lines the fingers, the palms and the
@@ -147,6 +148,8 @@ struct Drawn {
     grip: Pose,
     wrist: Pose,
     elbow: V,
+    /// Known once the skeleton is.
+    shoulder: Option<V>,
     /// Of the hand and of what it holds, in the wrist's axes.
     boxes: [Option<Crate>; 2],
     goes: Goes,
@@ -212,6 +215,7 @@ pub fn note_late_hands(hands: [Option<LateHand>; 2], body: Option<Body>) -> u32 
             grip: Pose::of(at, Q { x, y, z, w }),
             wrist: Pose { at: place(h.wrist)?, m },
             elbow: place(h.elbow)?,
+            shoulder: None,
             boxes: [Some(small(h.hand)), h.thing.map(small)],
             goes: h.goes,
             calm: h.calm,
@@ -263,6 +267,8 @@ impl Track {
                 let forearm = limbs.first().map(|l| (l.ends[0], sub(h.wrist.at, l.ends[1]), length(sub(l.ends[0], l.ends[1]))));
                 let forearm = forearm.filter(|(_, off, long)| length(*off) < 0.12 && (0.1..0.45).contains(long));
                 h.elbow = forearm.map_or(h.elbow, |(elbow, off, _)| add(elbow, times(off, 0.5)));
+                let upper = forearm.and_then(|(elbow, ..)| skin.as_ref()?.body.iter().find(|l| length(sub(l.ends[1], elbow)) < 0.03));
+                h.shoulder = upper.map(|l| l.ends[0]).filter(|s| (0.1..0.45).contains(&length(sub(*s, h.elbow))));
             }
         }
         (self.now, self.skin) = (Some((serial, hands)), skin);
@@ -375,7 +381,7 @@ pub(super) const WORDS: usize = BACKDROP + 4 * super::backdrop::ROWS;
 /// Where the background's numbers begin (`backdrop.rs`).
 pub(super) const BACKDROP: usize = 2 * HAND + 4 * SKIN_ROWS;
 /// Four words a row, as laid out in `vrstereo.hlsl`.
-const HAND: usize = 4 * 59;
+const HAND: usize = 4 * 62;
 const ELBOW_ROW: usize = 9;
 /// Whether the depth comes with the title's material classes.
 pub(super) const CLASSES: usize = 4 * SHIFT_ROWS + 3;
@@ -388,6 +394,7 @@ const CUBE_ROWS: usize = 14;
 const EDGE_ROWS: usize = 50;
 const SHIFT_ROWS: usize = 56;
 const JITTER_ROW: usize = 58;
+const BONE_ROWS: usize = 59;
 /// After both hands: how many limbs of the hands and of the rest there are, which hands hold
 /// something and how many limbs are the left one's, both wrists, the boxes of what they hold, bottles, then the limbs.
 const SKIN_ROWS: usize = THING_ROWS + 6 + 8 + 2 * (HAND_LIMBS + BODY_LIMBS);
@@ -447,6 +454,32 @@ fn forearm(elbow: V, wrist: V, behind: f32) -> Option<Crate> {
     let side = times(side, 1.0 / length(side));
     let half = 0.5 * (long + behind + 0.02);
     Some(Crate { at: add(elbow, times(ahead, half - behind)), axes: [ahead, side, cross(ahead, side)], half: [half, ARM, ARM] })
+}
+/// The least turn that takes one direction to another.
+fn swing(from: V, to: V) -> Pose {
+    let (c, [x, y, z]) = (dot(from, to), cross(from, to));
+    // Right back the way it came no arm goes.
+    Pose::of([0.0; 3], q_norm(Q { x, y, z, w: (1.0 + c).max(1e-3) }))
+}
+/// Where the elbow of an arm goes with its wrist, while the shoulder stays: its two bones keep their
+/// length, and it points to the same side.
+fn elbow_with(shoulder: V, elbow: V, wrist: V, now: V) -> V {
+    let (was, way) = (sub(wrist, shoulder), sub(now, shoulder));
+    let (upper, fore) = (length(sub(elbow, shoulder)), length(sub(wrist, elbow)));
+    if length(was) < 0.05 || length(way) < 0.05 {
+        return add(elbow, times(sub(now, wrist), 0.5));
+    }
+    let (from, to) = (times(was, 1.0 / length(was)), times(way, 1.0 / length(way)));
+    let out = sub(elbow, shoulder);
+    let side = swing(from, to).way(sub(out, times(from, dot(out, from))));
+    let side = sub(side, times(to, dot(side, to)));
+    // Past the arm's length the shoulder goes along.
+    let reach = length(way).clamp((upper - fore).abs() + 0.01, 0.999 * (upper + fore));
+    let shoulder = sub(now, times(to, reach));
+    let along = (upper * upper + reach * reach - fore * fore) / (2.0 * reach);
+    let high = (upper * upper - along * along).max(0.0).sqrt();
+    let side = if length(side) > 1e-3 { times(side, high / length(side)) } else { [0.0; 3] };
+    add(shoulder, add(times(to, along), side))
 }
 fn rows(m: &Pose) -> [[f32; 4]; 3] {
     std::array::from_fn(|r| [m.m[0][r], m.m[1][r], m.m[2][r], m.at[r]])
@@ -582,13 +615,22 @@ impl Track {
             // The rest of the arm is as the picture has it: halfway in one between two.
             let past = old.map_or(h.elbow, |(_, b)| b.elbow);
             let shown_elbow = old.map_or(h.elbow, |(t, b)| add(times(b.elbow, 1.0 - t), times(h.elbow, t)));
-            let places = [(now, shown_elbow), (drawn[0], h.elbow), (drawn[1], shown_elbow), (drawn[2], past)];
+            // The upper arm stays as the picture has it, so where the elbow can be seen it stays too.
+            // Nor does it come into sight, for the picture has nothing of it then.
+            let bends = h.shoulder.map_or(shown_elbow, |s| elbow_with(s, h.elbow, h.wrist.at, now.at));
+            let to = |goes: f32| add(times(shown_elbow, 1.0 - goes), times(bends, goes));
+            let goes = h.shoulder.map_or(0.0, |_| unseen(seen.place(shown_elbow), shown));
+            let now_elbow = to(goes * unseen(seen.place(to(goes)), shown));
+            #[cfg(test)]
+            ELBOWS.with(|e| e.set(now_elbow));
+            let places = [(now, now_elbow), (drawn[0], h.elbow), (drawn[1], shown_elbow), (drawn[2], past)];
             for (n, (p, elbow)) in places.iter().enumerate() {
                 let way = sub(seen.place(p.at), seen.place(*elbow));
                 put(BEND_ROWS + n, &times(way, 1.0 / dot(way, way).max(1e-4)));
             }
-            put(SHIFT_ROWS, &sub(elbow, seen.place(shown_elbow)));
-            put(SHIFT_ROWS + 1, &sub(elbow, seen.place(past)));
+            for (n, (_, e)) in [places[0], places[2], places[3]].iter().enumerate() {
+                put(BONE_ROWS + n, &sub(elbow, seen.place(*e)));
+            }
             let seats = [-0.5, 0.5].map(|s| [s * shown.spacing, 0.0, 0.0]);
             let mut fill = |n: usize, boxes: [Option<(Crate, Pose)>; 4]| {
                 let [Some(a), Some(b), Some(c), Some(d)] = boxes else { return 0u32 };
@@ -738,6 +780,21 @@ fn seen_of(h: &Drawn, on: &Pose, seen: &Seen, view: [f32; 2]) -> f32 {
     }
     inside as f32 / 27.0
 }
+/// How far a place is out of both eyes' sight: 0 well within the view, 1 past its edge.
+fn unseen(at: V, shown: &Picture) -> f32 {
+    const SOFT: (f32, f32) = (0.88, 1.06);
+    let out = [-0.5, 0.5].map(|s| {
+        let [x, y, z] = sub(at, [s * shown.spacing, 0.0, 0.0]);
+        if z > -0.05 { f32::MAX } else { (x / z / shown.view[0]).abs().max((y / z / shown.view[1]).abs()) }
+    });
+    let k = ((out[0].min(out[1]) - SOFT.0) / (SOFT.1 - SOFT.0)).clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
+}
+#[cfg(test)]
+thread_local! {
+    /// Where the last hand's elbow was shown.
+    pub(super) static ELBOWS: std::cell::Cell<V> = const { std::cell::Cell::new([0.0; 3]) };
+}
 /// The edge of the picture that cuts the forearm off on its way to the elbow: 1 the bottom, 2 the
 /// top, 3 the left, 4 the right, 0 none.
 fn cut_off(elbow: V, wrist: V, view: [f32; 2]) -> f32 {
@@ -875,7 +932,7 @@ pub(super) mod tests {
             // A magazine's length down.
             let tall = |b: Crate| if self.1 { Crate { at: add(b.at, [0.0, -0.08, 0.0]), half: [b.half[0], b.half[1] + 0.08, b.half[2] + 0.03], ..b } } else { b };
             Hands([None, Some(Drawn {
-                grip: Pose::of(at, q), wrist: self.0, elbow: self.elbow(),
+                grip: Pose::of(at, q), wrist: self.0, elbow: self.elbow(), shoulder: None,
                 boxes: [Some(wider(HAND)), Some(wider(tall(self.thing())))], goes: Goes::Free, calm: false, glass: false,
             })], 0)
         }
@@ -897,6 +954,19 @@ pub(super) mod tests {
         close(w.then(&w.back()).put([1.0, 2.0, 3.0]), [1.0, 2.0, 3.0], 1e-4);
         let q = Pose::of(w.at, w.turn());
         close(q.put([0.1, 0.2, 0.3]), w.put([0.1, 0.2, 0.3]), 1e-5);
+    }
+
+    #[test]
+    fn an_elbow_goes_with_the_wrist() {
+        let (shoulder, elbow, wrist) = ([0.18, -0.22, 0.02], [0.24, -0.45, -0.10], [0.05, -0.25, -0.30]);
+        close(elbow_with(shoulder, elbow, wrist, wrist), elbow, 2e-3);
+        for now in [[0.15, -0.20, -0.35], [-0.10, -0.30, -0.25], [0.05, 0.10, -0.30], [0.10, -0.2, -0.9]] {
+            let e = elbow_with(shoulder, elbow, wrist, now);
+            let far = length(sub(now, shoulder)) > 0.6;
+            assert!((length(sub(e, now)) - length(sub(elbow, wrist))).abs() < 1e-3, "{now:?}");
+            assert!(far || (length(sub(e, shoulder)) - length(sub(elbow, shoulder))).abs() < 1e-3, "{now:?}");
+            assert!(far || e[1] < 0.5 * (shoulder[1] + now[1]), "{now:?} {e:?}");
+        }
     }
 
     #[test]
