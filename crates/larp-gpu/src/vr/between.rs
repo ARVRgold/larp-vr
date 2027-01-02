@@ -4,7 +4,8 @@
 //! mirror that rushes past nothing is, and the scenery smeared there or a sign tore. But the title
 //! says how far every pixel has moved and how near it is, so each pixel of the in-between picture
 //! is looked up in the newest real one along its motion. Where something has moved over it since,
-//! the real picture before still has it. This also costs the card far less.
+//! the real picture before still has it. What neither has the other eye may see: it looks past the
+//! edge of a near thing on one of its sides. This also costs the card far less.
 use super::framegen::alternate::{leads_on, native::Own};
 use super::{DepthSnapshot, screen_pass, stereo, vr_log};
 use crate::host::transition;
@@ -82,10 +83,13 @@ struct Constants {
     inverted: u32,
     marked: u32,
     clean: u32,
+    other_jitter: [f32; 2],
+    apart: f32,
 }
 const WORDS: u32 = (size_of::<Constants>() / 4) as u32;
-/// Real, before, motion, depth, depth before, tiles in front and behind, what landed where.
-const VIEWS: u32 = 8;
+/// Real, before, motion, depth, depth before, tiles in front and behind, what landed where, and
+/// the real one of the other eye with its depth.
+const VIEWS: u32 = 10;
 /// Tiles, tiles with those around them, the picture, its depth.
 const PASSES: u32 = 4;
 /// Two for the tiles, two for those with the ones around them, the picture, its depth.
@@ -163,6 +167,9 @@ pub(super) struct Picture<'a> {
     pub marked: bool,
     /// Searched by where each texel lands, so that outlines stay clean.
     pub clean: bool,
+    /// By how much of the picture's width the eyes see something a metre away apart, to take what
+    /// neither picture of an eye shows from the other one. 0: not from there.
+    pub apart: f32,
     /// Makes the depth of the in-between picture as well.
     pub deep: bool,
 }
@@ -375,6 +382,19 @@ impl Between {
         let (Some(eyes), Some(shared)) = (self.eyes(picture), shared(device)) else { return false };
         let mut round = self.round;
         let render = self.shape.render.map(|v| v as f32);
+        // Of both eyes, as each may read the other's. They can share one.
+        let mut read: Vec<&ID3D12Resource> = Vec::new();
+        for (e, eye) in eyes.iter().enumerate() {
+            for texture in [picture.real[e], eye.motion.0, eye.depth[0], eye.depth[1]] {
+                if !read.contains(&texture) {
+                    read.push(texture);
+                }
+            }
+        }
+        let turn = |from, to| read.iter().map(|r| transition(r, from, to)).collect::<Vec<_>>();
+        let others = [1, 0].map(|e: usize| (picture.real[e], eyes[e].depth[0], eyes[e].now.jitter));
+        // SAFETY: live textures and an open list.
+        unsafe { list.ResourceBarrier(&turn(COMPUTE, EITHER)) };
         for (e, eye) in eyes.into_iter().enumerate() {
             let Eye { now, was, before, motion: (motion, motion_format), depth: [depth, depth_before], depth_size, depth_format } = eye;
             let (made, deep) = (&self.made[e], &self.depth[e]);
@@ -391,6 +411,9 @@ impl Between {
                 inverted: u32::from(now.depth_inverted),
                 marked: u32::from(picture.marked),
                 clean: u32::from(picture.clean),
+                other_jitter: others[e].2,
+                // Further to the left for the right eye.
+                apart: if e == 0 { -picture.apart } else { picture.apart },
             };
             let place = round % (ROUNDS * 2);
             round = round.wrapping_add(1);
@@ -413,6 +436,8 @@ impl Between {
                         (&tiles[0], &layer),
                         (&tiles[1], &layer),
                         (&self.landed, &landed),
+                        (others[e].0, &color),
+                        (others[e].1, &near),
                     ];
                     for (i, (texture, desc)) in set.into_iter().enumerate() {
                         let at = (place * PASSES + pass) * VIEWS + i as u32;
@@ -431,12 +456,7 @@ impl Between {
                 device.CreateUnorderedAccessView(&self.landed, None, None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + (writes * step) as usize });
                 let written = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
                 list.SetDescriptorHeaps(&[Some(self.views.clone())]);
-                let read = [picture.real[e], motion, depth, depth_before];
-                let turn = |a, b, x, y| {
-                    let [real, motion, depth, before] = read.map(|r| transition(r, a, b));
-                    [real, motion, depth, before, transition(made, x, y), transition(deep, x, y)]
-                };
-                list.ResourceBarrier(&turn(COMPUTE, EITHER, COMPUTE, TARGET));
+                list.ResourceBarrier(&[transition(made, COMPUTE, TARGET), transition(deep, COMPUTE, TARGET)]);
                 list.SetGraphicsRootSignature(&shared.root);
                 list.SetGraphicsRoot32BitConstants(0, WORDS, (&raw const constants).cast(), 0);
                 let tiles = self.shape.render.map(|v| v.div_ceil(TILE));
@@ -468,9 +488,11 @@ impl Between {
                         screen_pass::fill(list, &targets[target..=target], size, screen_pass::whole(size));
                     }
                 }
-                list.ResourceBarrier(&turn(EITHER, COMPUTE, TARGET, COMPUTE));
+                list.ResourceBarrier(&[transition(made, TARGET, COMPUTE), transition(deep, TARGET, COMPUTE)]);
             }
         }
+        // SAFETY: as above.
+        unsafe { list.ResourceBarrier(&turn(EITHER, COMPUTE)) };
         self.round = round;
         self.done = done;
         true

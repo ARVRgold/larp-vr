@@ -12,6 +12,9 @@ cbuffer Constants : register(b0) {
     uint inverted;
     uint marked;        // tints where each pixel is from, to look at
     uint clean;         // by where each texel lands (ini `clean_edges`), not by the search there was before
+    float2 other_jitter;
+    float apart;        // how much further to the right something a metre away is for the other eye, in shares
+                        // of the picture. Nothing is asked of the other eye with 0.
 };
 Texture2D<float4> real : register(t0);
 Texture2D<float4> before : register(t1);
@@ -21,6 +24,9 @@ Texture2D<float> before_depth : register(t4);
 Texture2D<float4> near_tiles : register(t5);
 Texture2D<float4> far_tiles : register(t6);
 Texture2D<uint> landed : register(t7);
+// The real picture of the other eye and its depth.
+Texture2D<float4> other : register(t8);
+Texture2D<float> other_depth : register(t9);
 RWTexture2D<uint> lands : register(u0);
 SamplerState smooth : register(s0);
 
@@ -325,12 +331,22 @@ Over over(float2 uv) {
     return o;
 }
 
+// Which picture something is from: the real one, the one before, the real one of the other eye.
+static const uint NOW = 0u, BEFORE = 1u, OTHER = 2u;
+
+// Whether all around `at` is as near as `n`, in texels of that depth.
+bool all_alike(Texture2D<float> from, float2 at, float n) {
+    float4 d = nearness(from.Gather(smooth, clamp(at, 0.5, render - 0.51) / depth_size));
+    return min(min(d.x, d.y), min(d.z, d.w)) >= ALIKE * n && ALIKE * max(max(d.x, d.y), max(d.z, d.w)) <= n;
+}
+
 // Nothing of the real picture lies over `uv`. What is beside that goes on there: the nearest of it that
-// the picture before shows there, or else what is furthest, mirrored at its edge in the real one.
-float2 beyond(float2 uv, out bool old) {
+// the picture before or the other eye shows there, or else what is furthest, mirrored at its edge in the
+// real one.
+float2 beyond(float2 uv, out uint from_which) {
     static const int2 WAYS[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
-    float2 at = uv * render, then = 0.0;
-    float near = 1e9, away = 1e9, seen = -1.0;
+    float2 at = uv * render, then = 0.0, there = 0.0;
+    float near = 1e9, away = 1e9, seen = -1.0, seen_there = -1.0;
     int2 from = 0;
     bool edge;
     [unroll] for (int k = 0; k < 8; ++k) {
@@ -343,24 +359,42 @@ float2 beyond(float2 uv, out bool old) {
                 float2 was = uv + moves(p) * (1.0 - left);
                 [branch] if (n > seen && inside(was)) {
                     was = was * render - before_jitter;
-                    float4 d = nearness(before_depth.Gather(smooth, clamp(was, 0.5, render - 0.51) / depth_size));
-                    if (min(min(d.x, d.y), min(d.z, d.w)) >= ALIKE * n && ALIKE * max(max(d.x, d.y), max(d.z, d.w)) <= n) { seen = n; then = was; }
+                    if (all_alike(before_depth, was, n)) { seen = n; then = was; }
+                }
+                // The other eye looks past the edge of what is in front on one of its sides.
+                float2 beside = uv - moves(p) * left + float2(apart * n, 0.0);
+                [branch] if (apart != 0.0 && n > seen_there && inside(beside)) {
+                    beside = beside * render - other_jitter;
+                    if (all_alike(other_depth, beside, n)) { seen_there = n; there = beside; }
                 }
                 break;
             }
             r += 1 + r / 4;
         }
     }
-    old = false;
+    from_which = NOW;
     if (near > 1e8) return saturate(uv);
     float2 m = moves(from);
-    [branch] if (seen < 0.0) {
+    [branch] if (seen < 0.0 && seen_there < 0.0) {
         float2 was = uv + m * (1.0 - left);
         then = was * render - before_jitter;
         if (inside(was) && ALIKE * one(before_depth, int2(floor(then))) <= near) seen = near;
+        // What the other eye has there is further than that: then it is a little further aside.
+        [branch] if (seen < 0.0 && apart != 0.0) {
+            float2 q = uv - m * left;
+            float n = one(other_depth, int2(floor((q + float2(apart * near, 0.0)) * render - other_jitter)));
+            there = (q + float2(apart * n, 0.0)) * render - other_jitter;
+            if (ALIKE * n <= near && inside(q + float2(apart * n, 0.0)) && all_alike(other_depth, there, n)) seen_there = n;
+        }
     }
-    old = seen >= 0.0;
-    [branch] if (old) return (clear_of(before_depth, then, edge) + before_jitter) / render;
+    [branch] if (seen >= 0.0 && seen >= ALIKE * seen_there) {
+        from_which = BEFORE;
+        return (clear_of(before_depth, then, edge) + before_jitter) / render;
+    }
+    [branch] if (seen_there >= 0.0) {
+        from_which = OTHER;
+        return (clear_of(other_depth, there, edge) + other_jitter) / render;
+    }
     // As far behind the edge as this is before it.
     float2 middle = float2(from) + 0.5, e = at - (middle + jitter + m * left * render), mirrored = middle - e;
     bool good = inside(mirrored / render) && ALIKE * one(depth, int2(floor(mirrored))) <= near;
@@ -385,10 +419,10 @@ float4 mark(float4 c, float3 tint) {
     return marked != 0u ? float4(lerp(c.rgb, tint, 0.35), c.a) : c;
 }
 
-// Where what belongs at `uv` is: in the real picture or in the one before.
+// Where what belongs at `uv` is, and in which picture.
 struct Found {
     float2 at, rest;
-    bool old, rest_old;
+    uint of, rest_of;
     // How much of the pixel is the first.
     float much;
     float3 tint;
@@ -411,7 +445,7 @@ Found search(float2 uv) {
     }
     Found f;
     f.at = f.rest = q;
-    f.old = f.rest_old = false;
+    f.of = f.rest_of = NOW;
     f.much = 1.0;
     f.tint = float3(0.0, 1.0, 0.0);
     [branch] if (best < 0.0) {
@@ -419,11 +453,11 @@ Found search(float2 uv) {
         bool lost = best <= LOST;
         float2 was = lost ? uv + back.xy * (1.0 - left) : uv + (uv - q) / left * (1.0 - left);
         float most = lost ? lerp(back.z, front.z, 0.5) : -1.3 * best;
-        f.old = inside(was) && was_near(was) <= most;
+        f.of = inside(was) && was_near(was) <= most ? BEFORE : NOW;
         f.at = was;
         f.tint = float3(0.0, 0.0, 1.0);
         // Neither has it.
-        [branch] if (!f.old) {
+        [branch] if (f.of == NOW) {
             f.at = saturate(lost ? behind(uv - back.xy * left, most) : q);
             f.tint = float3(1.0, 0.0, 0.0);
         }
@@ -435,7 +469,7 @@ Found find(float2 uv) {
     [branch] if (clean == 0u) return search(uv);
     float4 back = far_tiles.Load(int3(uv * render / (float)TILE, 0));
     Found f;
-    f.old = f.rest_old = false;
+    f.of = f.rest_of = NOW;
     f.rest = uv;
     f.much = 1.0;
     f.tint = float3(0.0, 1.0, 0.0);
@@ -446,17 +480,18 @@ Found find(float2 uv) {
         f.rest = o.rest;
         f.much = o.much;
         [branch] if (o.much < 0.98 && !o.behind) {
-            f.rest = beyond(uv, f.rest_old);
-            f.tint = lerp(f.rest_old ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0), f.tint, o.much);
+            f.rest = beyond(uv, f.rest_of);
+            f.tint = lerp(f.rest_of == BEFORE ? float3(0.0, 0.0, 1.0) : f.rest_of == OTHER ? float3(1.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0), f.tint, o.much);
         }
         return f;
     }
     [branch] if (follow(uv, surface(uv).xy, f.at) < 0.0) {
         // It has left the picture since: the picture before still has it.
         float2 was = uv + back.xy * (1.0 - left);
-        f.old = inside(was);
-        f.at = f.old ? was : saturate(uv - back.xy * left);
-        f.tint = f.old ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+        bool old = inside(was);
+        f.of = old ? BEFORE : NOW;
+        f.at = old ? was : saturate(uv - back.xy * left);
+        f.tint = old ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
     }
     return f;
 }
@@ -465,12 +500,13 @@ float4 PS(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     Found f = find(uv);
     float4 c = 0.0;
     [branch] if (f.much > 0.02) {
-        [branch] if (f.old) c = sharp(before, f.at);
+        [branch] if (f.of == BEFORE) c = sharp(before, f.at);
         else c = sharp(real, f.at);
     }
     [branch] if (f.much < 0.98) {
         float4 rest;
-        [branch] if (f.rest_old) rest = sharp(before, f.rest);
+        [branch] if (f.rest_of == BEFORE) rest = sharp(before, f.rest);
+        else if (f.rest_of == OTHER) rest = sharp(other, f.rest);
         else rest = sharp(real, f.rest);
         c = f.much > 0.02 ? lerp(rest, c, f.much) : rest;
     }
@@ -480,7 +516,9 @@ float4 PS(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 // The depth of the same picture. Its texels show their own places in it, without a jitter.
 float PS_Depth(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     Found f = find(uv);
-    bool first = f.much >= 0.5, old = first ? f.old : f.rest_old;
-    int3 p = int3(clamp((first ? f.at : f.rest) * render - (old ? before_jitter : jitter), 0.5, render - 0.5), 0);
-    return old ? before_depth.Load(p) : depth.Load(p);
+    bool first = f.much >= 0.5;
+    uint of = first ? f.of : f.rest_of;
+    float2 off = of == BEFORE ? before_jitter : of == OTHER ? other_jitter : jitter;
+    int3 p = int3(clamp((first ? f.at : f.rest) * render - off, 0.5, render - 0.5), 0);
+    return of == BEFORE ? before_depth.Load(p) : of == OTHER ? other_depth.Load(p) : depth.Load(p);
 }

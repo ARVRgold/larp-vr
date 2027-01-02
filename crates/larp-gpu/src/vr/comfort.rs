@@ -276,13 +276,15 @@ static MIRRORS: std::sync::Mutex<Mirrors> = std::sync::Mutex::new([0; 10]);
 option!(MIRROR_FRAMES, mirror_frames, set_mirror_frames, 2, 1);
 // Pictures from the title's own motion (`between`): 0 none, they are searched for, 1 between two
 // real ones, 2 ahead of the newest real one, which is then shown sooner. 3 and 4 are the same with
-// marks where each pixel is from: green the newest real picture, blue the one before, red neither.
+// marks where each pixel is from: green the newest real picture, blue the one before, pink the other
+// eye's, red none of them.
 option!(EXACT_FRAMES, exact_frames, set_exact_frames, 4, 1);
 // Late Head Warp goes by the depth of such a picture itself (1), not by that of the pair after it.
 option!(EXACT_DEPTH, exact_depth, set_exact_depth, 1, 1);
 // What is where in such a picture: by where each pixel of the real one lands (1), or by the search
-// there was before (0), which left bits of the background in moving outlines.
-option!(CLEAN_EDGES, clean_edges, set_clean_edges, 1, 1);
+// there was before (0), which left bits of the background in moving outlines. 2: as 1, and what an
+// eye has never seen behind something near is taken from the other eye where that one sees it.
+option!(CLEAN_EDGES, clean_edges, set_clean_edges, 2, 2);
 // The menu has the test tools: five pulls of the trigger on its name show them or hide them again.
 option!(TEST_TOOLS, test_tools, set_test_tools, 1);
 // The driver's low latency mode (`crate::reflex`) in a headset: 0 paused, 1 as set for the monitor.

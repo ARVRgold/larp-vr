@@ -1299,7 +1299,7 @@ fn a_picture_between_two_follows_what_moves() {
     let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
     let mut between = None;
     let mut show = |s: usize, serial: u64, t: Option<f32>| {
-        let picture = Picture { serial, real: real[s].each_ref().map(|r| &**r), guides: &guides[s], ahead: false, marked: false, clean: true, deep: true };
+        let picture = Picture { serial, real: real[s].each_ref().map(|r| &**r), guides: &guides[s], ahead: false, marked: false, clean: true, apart: 0.0, deep: true };
         let own = Between::offer(&mut between, &gpu.device, &picture);
         let done = gpu.run(|list| between.as_mut().unwrap().record(&gpu.device, list, &picture, t));
         match own {
@@ -1497,7 +1497,7 @@ fn in_between_pictures_keep_their_outlines() {
     let mut worst = Vec::new();
     for (t, ahead) in [(None, false), (Some(1.0f32 / 3.0), false), (Some(2.0 / 3.0), false), (Some(4.0 / 3.0), true), (Some(5.0 / 3.0), true)] {
         let s = usize::from(t.is_some());
-        let picture = Picture { serial: 7 + s as u64, real: real[s].each_ref().map(|r| &**r), guides: &guides[s], ahead, marked: false, clean: true, deep: true };
+        let picture = Picture { serial: 7 + s as u64, real: real[s].each_ref().map(|r| &**r), guides: &guides[s], ahead, marked: false, clean: true, apart: 0.0, deep: true };
         let own = Between::offer(&mut between, &gpu.device, &picture);
         gpu.run(|list| between.as_mut().unwrap().record(&gpu.device, list, &picture, t));
         let (Some(t), Own::Ready { images: made, .. }) = (t, own) else { continue };
@@ -1541,6 +1541,97 @@ fn in_between_pictures_keep_their_outlines() {
         worst.push(bad);
     }
     assert!(worst.len() == 4 && worst.iter().all(|b| *b < 250), "{worst:?}");
+}
+
+/// A post comes past a wall and a floor that goes off into the distance. What it uncovers nobody has
+/// seen with that eye, but on one side of the post the other eye looks past it.
+#[test]
+#[ignore = "requires D3D12"]
+fn what_one_eye_never_saw_is_taken_from_the_other() {
+    use crate::vr::between::{Between, Picture};
+    use crate::vr::native_pair::Own;
+    use crate::vr::{DepthSnapshot, MotionStamp};
+    let gpu = Gpu::new();
+    let made_of = |[w, h]: [u32; 2], f: &dyn Fn(f32, f32) -> u32| -> Vec<u32> {
+        (0..h).flat_map(|j| (0..w).map(move |i| (i, j))).map(|(i, j)| f((i as f32 + 0.5) / w as f32, (j as f32 + 0.5) / h as f32)).collect()
+    };
+    // In shares of the picture: from one real one to the next, and between the eyes for what is 1 m away.
+    let (far, near, apart) = ([0.004f32, 0.0], [0.045f32, 0.0], IPD / (2.0 * T[0]));
+    let (post, wall) = (1.0 / 0.8f32, 0.1f32);
+    // Nearer further down: the floor. 1 / metres.
+    let ground = |v: f32| wall + 0.5 * (v - 0.6).max(0.0);
+    // To where the middle between the eyes sees it, at the time 0.
+    let back = |u: f32, n: f32, m: [f32; 2], s: f32, e: usize| u - m[0] * s + (e as f32 - 0.5) * apart * n;
+    let front = |u: f32, v: f32, s: f32, e: usize| (back(u, post, near, s, e) - 0.45).abs() < 0.08 && v > 0.15;
+    let color = |u: f32, v: f32, s: f32, e: usize| {
+        let wave = |x: f32| (127.5 + 90.0 * x.sin()).round() as u32;
+        if front(u, v, s, e) {
+            wave(back(u, post, near, s, e) * 90.0) | wave(v * 70.0 + 1.0) << 8 | 230 << 16 | 255 << 24
+        } else {
+            wave(back(u, ground(v), far, s, e) * 140.0) | wave(v * 80.0) << 8 | 20 << 16 | 255 << 24
+        }
+    };
+    let half = |v: f32| if v.abs() < 6.2e-5 { 0 } else {
+        let b = v.to_bits();
+        b >> 16 & 0x8000 | ((b >> 23 & 255) - 112) << 10 | b >> 13 & 0x3ff
+    };
+    let jitters = [[-0.1f32, 0.4], [0.3, -0.2]];
+    let guide = |s: usize, e: usize| {
+        // Each eye with its own.
+        let jitter = [jitters[s][0] + 0.15 * e as f32, jitters[s][1]];
+        let [jx, jy] = std::array::from_fn(|i| jitter[i] / RENDER[i] as f32);
+        let depth = made_of(RENDER, &|u, v| (NEAR * if front(u + jx, v + jy, s as f32, e) { post } else { ground(v + jy) }).to_bits());
+        let moves = made_of(RENDER, &|u, v| half(-if front(u + jx, v + jy, s as f32, e) { near } else { far }[0]));
+        let number = (2 * s + e) as u64 + 10;
+        Some(DepthSnapshot {
+            reset: false,
+            depth: Some(gpu.upload_classes(RENDER, &depth, &vec![0; depth.len()])),
+            motion: Some(gpu.upload(RENDER, DXGI_FORMAT_R16G16_FLOAT, &moves)),
+            motion_stamp: Some(MotionStamp { recording: number, middle: Some(0) }),
+            motion_scale: RENDER.map(|v| v as f32),
+            jitter,
+            vectors_jittered: false,
+            render: RENDER,
+            near: f32::from_bits(NEAR.to_bits() & !1 | e as u32),
+            far: 1000.0,
+            fov_rad: 2.0 * T[1].atan(),
+            depth_inverted: true,
+            game_pitch_rad: None,
+            cam_mtx: None,
+            seq: number,
+        })
+    };
+    let guides = [0, 1].map(|s| [0, 1].map(|e| guide(s, e)));
+    let real = [0.0, 1.0].map(|s| [0, 1].map(|e| gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &made_of(SRC, &|u, v| color(u, v, s, e)))));
+    let (rt, read) = (D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    for t in [0.5f32, 4.0 / 3.0, 5.0 / 3.0] {
+        let mut wrong = [[0u32; 2]; 2];
+        for (both, wrong) in wrong.iter_mut().enumerate() {
+            let mut between = None;
+            let mut show = |s: usize, t: Option<f32>| {
+                let apart = if both == 1 { apart } else { 0.0 };
+                let picture = Picture { serial: 7 + s as u64, real: real[s].each_ref().map(|r| &**r), guides: &guides[s], ahead: true, marked: false, clean: true, apart, deep: true };
+                let own = Between::offer(&mut between, &gpu.device, &picture);
+                gpu.run(|list| between.as_mut().unwrap().record(&gpu.device, list, &picture, t));
+                own
+            };
+            show(0, None);
+            let Own::Ready { images: made, .. } = show(1, Some(t)) else { panic!("no picture") };
+            gpu.run(|list| unsafe { list.ResourceBarrier(&made.each_ref().map(|m| transition(m, read, rt))) });
+            for (e, m) in made.iter().enumerate() {
+                let (got, want) = (gpu.read(m, SRC), made_of(SRC, &|u, v| color(u, v, t, e)));
+                save_of(&format!("eyes-{t:.2}-{e}-{}", ["alone", "both"][both]), SRC, got.iter().copied());
+                let off = |a: u32, b: u32| (0..3).map(|i| ((a >> (8 * i) & 255) as i32 - (b >> (8 * i) & 255) as i32).abs()).max().unwrap();
+                wrong[e] = (0..got.len()).filter(|i| (40..SRC[0] as usize - 80).contains(&(i % SRC[0] as usize)) && off(got[*i], want[*i]) > 24).count() as u32;
+            }
+        }
+        println!("t {t:.2}: wrong pixels of each eye {:?} by itself, {:?} with the other one", wrong[0], wrong[1]);
+        for e in 0..2 {
+            assert!(wrong[1][e] <= wrong[0][e] + 20, "t {t}: {wrong:?}");
+        }
+        // The post goes to the right. On its left side the left eye looks past it.
+        assert!(t < 1.0 || wrong[1][1] * 4 < wrong[0][1], "t {t}: {wrong:?}");
+    }
 }
 
 /// Pictures made from the title's own motion are shown in turn and without the search, which is
