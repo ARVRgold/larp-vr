@@ -480,6 +480,75 @@ fn a_fence_close_by_stays_whole_when_the_head_moves() {
     }
 }
 
+/// A thick post at 45 cm and a railing a metre away behind it, before the sky.
+fn railing(o: [f32; 3], dir: [f32; 3]) -> (f32, [f32; 3], u8) {
+    let at = |z: f32| {
+        let t = (z - o[2]) / dir[2];
+        (t, o[0] + t * dir[0], o[1] + t * dir[1])
+    };
+    let (t, x, y) = at(-0.45);
+    if t > 0.0 && (x - 0.02 - 0.05 * y).abs() < 0.09 {
+        return (t, [0.45, 0.4, 0.33], 1);
+    }
+    let (t, x, y) = at(-1.0);
+    let post = (x + 0.04 * y + 10.0).rem_euclid(0.16) < 0.05;
+    if t > 0.0 && ((y - 0.3 - 0.12 * x).abs() < 0.05 || (post && y < 0.3 + 0.12 * x)) {
+        return (t, [0.2 + 0.03 * (x * 90.0).sin(), 0.13, 0.08], 2);
+    }
+    let high = dir[1] / -dir[2];
+    (1e3, [0.62 - 0.2 * high, 0.75 - 0.15 * high, 0.9], 4)
+}
+
+/// What comes out from behind a thick post and no eye has seen is a guess, but never the post again.
+#[test]
+#[ignore = "requires D3D12"]
+fn a_guess_beside_a_thick_post_does_not_show_it_again() {
+    let gpu = Gpu::new();
+    let mut warp = StereoResources::new(&gpu.device, EYE[0], EYE[1], RENDER[0], RENDER[1], false, DXGI_FORMAT_R8G8B8A8_UNORM).unwrap();
+    let targets = [0, 1].map(|_| gpu.texture(EYE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_RENDER_TARGET));
+    let from = head(0.0, 0.0, [0.0; 3]);
+    let mut pair = drawn_of(&gpu, &from, railing);
+    // As soft as the title's pictures are, whose depth is not.
+    pair.color = [0, 1].map(|e| {
+        let px = draw_of(&from, e, SRC, [T[0], T[0], T[1], T[1]], railing);
+        let (w, h) = (SRC[0] as usize, SRC[1] as usize);
+        let soft: Vec<u32> = (0..w * h).map(|i| {
+            let (x, y) = ((i % w).clamp(1, w - 2), (i / w).clamp(1, h - 2));
+            (0..3).fold(0xff << 24, |all, k| all | (0..9).map(|n| px[(y + n / 3 - 1) * w + x + n % 3 - 1].0 >> (8 * k) & 255).sum::<u32>() / 9 << (8 * k))
+        }).collect();
+        gpu.upload(SRC, DXGI_FORMAT_R8G8B8A8_UNORM, &soft)
+    });
+    let part = |p: u32, k: usize| (p >> (8 * k) & 255) as i32;
+    // In the colour of the thick post, with nothing of it near there.
+    let left_over = |got: &[u32], want: &[(u32, f32, u8)]| {
+        let w = EYE[0] as usize;
+        let of_it = |p: u32, by: i32| (0..3).all(|k| (part(p, k) - [115, 102, 84][k]).abs() <= by);
+        (w * 200..w * 900).filter(|&i| (4..w - 4).contains(&(i % w)) && of_it(got[i], 6)
+            && !(0..81).any(|n| of_it(want[i + (n / 9) * w + n % 9 - 4 * w - 4].0, 6))).count()
+    };
+    let mut all = Vec::new();
+    for (name, x) in [("3 cm", 0.03), ("8 cm", 0.08), ("-8 cm", -0.08)] {
+        let now = head(0.0, 0.0, [x, 0.0, 0.0]);
+        let mut c = constants();
+        Shift::new((from.q, Some(from.p)), (now.q, now.p), IPD, 1.0).apply(&mut c, &pair.guides, (from.q, Some(from.p)), (from.q, Some(from.p)), false, IPD, 1.0);
+        gpu.run(|list| {
+            warp.record(&gpu.device, list, &pair.color[0], Some(&pair.color[1]), Some(&pair.guides.depth[0]), None,
+                Some(&pair.guides.depth[1]), None, None, [&targets[0], &targets[1]], c, 0, 0).unwrap()
+        });
+        for e in 0..2 {
+            let (got, want) = (gpu.read(&targets[e], EYE), draw_of(&now, e, EYE, eye_view(e), railing));
+            let (share, of_post) = (compare(&got, &want, e, &from, &now).1, left_over(&got, &want));
+            println!("railing {name:<6} eye {e}: wrong {share:.2}% torn {} of the post's colour {of_post}", torn(&got, &want, 3));
+            save(&format!("railing-{name}-{}", ["L", "R"][e]), got.into_iter());
+            save(&format!("railing-{name}-truth-{}", ["L", "R"][e]), want.iter().map(|p| p.0));
+            all.push((name, e, of_post));
+        }
+    }
+    for (name, e, of_post) in all {
+        assert!(of_post < 20, "{name} eye {e}: {of_post} pixels of the post beside it");
+    }
+}
+
 /// Sky and leaves behind the front edge of a car's roof, which runs nearly the way the head goes.
 fn below_a_roof(o: [f32; 3], dir: [f32; 3]) -> (f32, [f32; 3], u8) {
     let t = (-0.55 - o[2]) / dir[2];
