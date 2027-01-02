@@ -38,7 +38,8 @@ Back to the official version
 
 Tried with
   Quest 3 over Virtual Desktop, GeForce RTX 5070 Ti, Windows 11.
-  Nothing else has been tried yet. Please say how it runs on yours.
+  Nothing else has been tried yet. Please say how it runs on yours:
+  https://github.com/ARVRgold/larp-vr/issues
 
 Source, full list of changes and licence (GPL-3.0-or-later):
   https://github.com/ARVRgold/larp-vr/tree/gold

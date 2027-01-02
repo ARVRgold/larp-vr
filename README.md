@@ -4,11 +4,11 @@ A fork of **[LARP-VR](https://github.com/egaliTechnology/larp-vr)** in which you
 
 ![The menu's Start and Learn pages](https://raw.githubusercontent.com/ARVRgold/larp-vr/pr-images/fork-menu.jpg)
 
-> **Tried with one setup so far:** Quest 3 over Virtual Desktop, GeForce RTX 5070 Ti, Windows 11. It is made for *Native Stereo*. Other headsets and cards, AMD above all, have not been tried. Please say how it runs on yours.
+> **Tried with one setup so far:** Quest 3 over Virtual Desktop, GeForce RTX 5070 Ti, Windows 11. It is made for *Native Stereo*. Other headsets and cards, AMD above all, have not been tried. Please say [how it runs on yours](https://github.com/ARVRgold/larp-vr/issues).
 
 ## Get it
 
-There is no download yet. When there is one, it is on the [Releases](https://github.com/ARVRgold/larp-vr/releases) page, and this is how it goes in:
+**[Download the newest version](https://github.com/ARVRgold/larp-vr/releases/latest)**, or [watch it first](https://www.youtube.com/watch?v=4FlBtMGTG_I) (10 minutes, recorded in the headset). This is how it goes in:
 
 1. Install [LARP-VR](https://github.com/egaliTechnology/larp-vr/releases) v0.9.55 or newer with your own copy of the game, and start it once.
 2. Close the game and the launcher. Extract the Gold ZIP into the LARP-VR folder.
