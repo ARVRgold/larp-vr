@@ -800,15 +800,18 @@ thread_local! {
 fn cut_off(elbow: V, wrist: V, view: [f32; 2]) -> f32 {
     /// About as thick as it is.
     const THICK: f32 = 0.06;
+    /// With the wrist no further inside than this there is nothing to carry on.
+    const INSIDE: f32 = 0.03;
     const STEPS: usize = 40;
-    let past = |s: f32| {
+    let over = |s: f32| {
         let v = add(elbow, times(sub(wrist, elbow), s));
         let over = [-v[1] + view[1] * v[2], v[1] + view[1] * v[2], -v[0] + view[0] * v[2], v[0] + view[0] * v[2]];
-        let (edge, by) = over.into_iter().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, -1.0));
-        (by > -THICK).then_some(1.0 + edge as f32)
+        over.into_iter().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, -1.0))
     };
-    // If the wrist is past it as well, there is nothing to carry on.
-    (0..=STEPS).rev().find_map(|n| past(n as f32 / STEPS as f32).map(|e| (n, e))).filter(|(n, _)| *n < 34).map_or(0.0, |(_, e)| e)
+    if over(1.0).1 > -INSIDE {
+        return 0.0;
+    }
+    (0..=STEPS).rev().map(|n| over(n as f32 / STEPS as f32)).find(|(_, by)| *by > -THICK).map_or(0.0, |(edge, _)| 1.0 + edge as f32)
 }
 /// The least and the greatest tangents to the right and down that the boxes, by their corners, are
 /// seen under from any of the eyes.
@@ -979,6 +982,8 @@ pub(super) mod tests {
         assert_eq!(at([0.2, -0.3, 0.1]), 1.0);
         // The wrist is hardly in it either.
         assert_eq!(cut_off([0.1, -0.7, -0.2], [0.1, -0.5, -0.4], [1.4, 1.3]), 0.0);
+        // The wrist is 6 cm inside the lower edge: a hand that goes up from there still has an arm.
+        assert_eq!(cut_off([0.141, -0.452, -0.166], [0.001, -0.314, -0.344], [1.473, 1.181]), 1.0);
     }
 
     #[test]

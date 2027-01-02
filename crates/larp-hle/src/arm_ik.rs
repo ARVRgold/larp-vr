@@ -1695,7 +1695,13 @@ unsafe fn apply(s: usize, frame: Frame, bind: bool) -> Option<Restore> {
         }
         // SAFETY: the same table, as long as the title says; the range is checked above.
         let dressed = total.map(|total| (s, unsafe { std::slice::from_raw_parts(table as *const i16, total) }));
-        plan_frame(&frame, data, p, poses, indices, Some(dressed))?
+        let plan = plan_frame(&frame, data, p, poses, indices, Some(dressed))?;
+        // The title poses another skeleton of the player after the one it draws, with the shoulders
+        // elsewhere, so that its elbows are some 9 cm away from those in the picture.
+        if bind || s == SKELETON.load(Acquire) {
+            late::skinned(&frame, &plan.changes, |i| indices.get(i).copied(), poses);
+        }
+        plan
     };
     let mut saved = Restore {
         entries: Vec::with_capacity(plan.changes.len()),
@@ -1922,9 +1928,6 @@ fn plan_frame(frame: &Frame, data: usize, p: &[i16], poses: &[Bone], indices: &[
         for (_, bone) in &mut watch.posed {
             *bone = facing.bone(*bone);
         }
-    }
-    if skinned {
-        late::skinned(frame, &changes, |i| indices.get(i).copied(), poses);
     }
     Some(Plan { changes, wrists, watch, moved })
 }
