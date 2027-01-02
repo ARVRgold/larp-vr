@@ -4,6 +4,7 @@
 //! brakes. The title does the driving: it gets the triggers and the stick, and a fast stroke is the A it
 //! wants for more speed. That alone goes slowly and turns in a wide bow, so the blade pushes the boat as
 //! well where it is in the water. Whoever pulls a trigger or pushes the stick paddles the title's way.
+//! An inflatable has no paddle and goes at a walking pace: there the hands are the blades.
 use super::*;
 use std::sync::atomic::AtomicBool;
 
@@ -38,6 +39,23 @@ const BACKS: f32 = 1.7;
 const TOP: f32 = 7.0;
 /// So far from the boat's middle the blade is in the water (m).
 const BESIDE: f32 = 0.85;
+/// The same for hands beside an inflatable.
+const HAND_PUSHES: f32 = 2.4;
+const HAND_BACKS: f32 = 1.0;
+const HAND_TOP: f32 = 4.0;
+const HAND_BESIDE: f32 = 0.5;
+/// A hand this far from its middle is beside the player, in the water up to this high above it when it
+/// pulls, for nobody reaches down there in a chair, and this high when it pushes ahead, which brakes.
+/// The water stands so much under the inflatable's own point (m).
+const RING: f32 = 0.30;
+const PULLS_AT: f32 = 0.35;
+const BRAKES_AT: f32 = 0.05;
+const FLOAT_WATER: f32 = -0.10;
+/// Of a hand's ways to and fro the lower one is the stroke. One that pulls may be this much higher
+/// than it pushed, one that pushes must be this much lower than it pulled (m), so long ago at most.
+const PULLS_OVER: f32 = 0.04;
+const PUSHES_UNDER: f32 = 0.06;
+const TO_AND_FRO: Duration = Duration::from_secs(4);
 /// How long the speed of a blade is taken over (s).
 const SMOOTH: f32 = 0.05;
 /// How often one is looked for (the title makes it when somebody gets in).
@@ -85,10 +103,12 @@ struct Paddle {
     /// How far each side's blade went back through the water since the title's last tick (m).
     went: [f32; 2],
     last: Option<Instant>,
+    /// How high each hand last pulled and pushed, and when.
+    heights: [[Option<(f32, Instant)>; 2]; 2],
 }
 
 impl Paddle {
-    const NONE: Self = Self { at: [None; 2], shaft: None, blades: [Blade { at: None, back: 0.0, strokes: false }; 2], speed: 0.0, turn: 0.0, went: [0.0; 2], last: None };
+    const NONE: Self = Self { heights: [[None; 2]; 2], at: [None; 2], shaft: None, blades: [Blade { at: None, back: 0.0, strokes: false }; 2], speed: 0.0, turn: 0.0, went: [0.0; 2], last: None };
 
     /// `title`: where the title has it; `palms`: of the hands that hold it.
     fn hold(&mut self, title: Shaft, palms: [Option<V>; 2]) {
@@ -128,22 +148,49 @@ impl Paddle {
     /// `water`: how high it stands, `middle`: where the boat is to the right, both as the body sees them.
     /// Gives the sides whose blade has just begun a stroke.
     fn stroke(&mut self, water: f32, middle: f32, now: Instant) -> [bool; 2] {
+        let ends = self.shaft.map_or([None; 2], |s| [-BLADE, BLADE].map(|end| Some(add(s.at, scale(s.along, end)))));
+        self.pull(ends, |_, at, _| at[2] < water, middle, now)
+    }
+
+    /// The same with the hands.
+    fn stroke_by_hand(&mut self, palms: [Option<V>; 2], water: f32, middle: f32, now: Instant) -> [bool; 2] {
+        let mut heights = self.heights;
+        let wet = |k: usize, at: V, back: f32| {
+            let pushes = usize::from(back <= 0.0);
+            let other = heights[k][1 - pushes].filter(|h| now.saturating_duration_since(h.1) < TO_AND_FRO).map(|h| h.0);
+            if back.abs() > LEAST {
+                let was = heights[k][pushes].map_or(at[2], |h| h.0);
+                heights[k][pushes] = Some((was + 0.2 * (at[2] - was), now));
+            }
+            let under = |high: f32, more: f32| at[2] < water + high && other.is_none_or(|o| at[2] < o + more);
+            (at[0] - middle).abs() > RING && if pushes == 0 { under(PULLS_AT, PULLS_OVER) } else { under(BRAKES_AT, -PUSHES_UNDER) }
+        };
+        let begun = self.pull(palms, wet, middle, now);
+        self.heights = heights;
+        begun
+    }
+
+    /// `ends`: the blades, `wet`: whether this one, which goes back this fast, is in the water there.
+    fn pull(&mut self, ends: [Option<V>; 2], mut wet: impl FnMut(usize, V, f32) -> bool, middle: f32, now: Instant) -> [bool; 2] {
         let dt = self.last.replace(now).map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
         let mut begun = [false; 2];
         self.speed *= (-dt / GLIDE).exp();
         self.turn *= (-dt / TURNED).exp();
-        let Some(shaft) = self.shaft.filter(|_| (0.0005..0.25).contains(&dt)) else {
+        if !(0.0005..0.25).contains(&dt) {
             self.blades = [Blade::default(); 2];
             return begun;
-        };
-        for (blade, end) in self.blades.iter_mut().zip([-BLADE, BLADE]) {
-            let at = add(shaft.at, scale(shaft.along, end));
+        }
+        for (k, (blade, end)) in self.blades.iter_mut().zip(ends).enumerate() {
+            let Some(at) = end else {
+                *blade = Blade::default();
+                continue;
+            };
             let Some(v) = blade.at.replace(at).map(|was| scale(sub(at, was), 1.0 / dt)).filter(|v| length(*v) < JUMP) else {
                 (blade.back, blade.strokes) = (0.0, false);
                 continue;
             };
             blade.back += (-v[1] - blade.back) * (1.0 - (-dt / SMOOTH).exp());
-            let strokes = at[2] < water && blade.back.abs() > if blade.strokes { 0.6 * LEAST } else { LEAST };
+            let strokes = wet(k, at, blade.back) && blade.back.abs() > if blade.strokes { 0.6 * LEAST } else { LEAST };
             let side = usize::from(at[0] > middle);
             begun[side] |= strokes && !blade.strokes;
             blade.strokes = strokes;
@@ -165,7 +212,7 @@ impl Paddle {
 }
 
 fn on() -> bool {
-    vr::hand_paddle() != 0 && atwheel::on() && crate::vehicle::paddled()
+    vr::hand_paddle() != 0 && atwheel::on() && (crate::vehicle::paddled() || crate::vehicle::floats())
 }
 
 /// Which hands hold it, by the grips that nothing else has, and the grips for everything else.
@@ -209,6 +256,10 @@ pub(super) fn tick(base: usize, boat: Option<usize>) {
         *found = (0, None, None);
         return;
     };
+    if crate::vehicle::floats() {
+        *found = (boat, None, None);
+        return push(base, boat);
+    }
     let Some(pool) = grab::Pool::objects(base) else { return };
     if found.0 != boat || found.1.is_some_and(|t| !pool.alive(t)) {
         *found = (boat, None, None);
@@ -250,8 +301,9 @@ fn push(base: usize, boat: usize) {
     }
     let goes = dot(v, ahead);
     for (side, way) in went.into_iter().enumerate().filter(|(_, w)| w.abs() >= 0.001) {
-        let give = given(way, goes);
-        let at = scale(right, if side == 1 { BESIDE } else { -BESIDE });
+        let float = crate::vehicle::floats();
+        let give = if float { given_by_hand(way, goes) } else { given(way, goes) };
+        let at = scale(right, if float { HAND_BESIDE } else { BESIDE } * if side == 1 { 1.0 } else { -1.0 });
         // The third switch: by its weight, so that this is a speed.
         let args = grab::Args::default().entity(grab::handle(base, boat)).slot(limp::AT_ONCE).vector(scale(ahead, give)).vector(at);
         let args = args.slot(0).yes(false).yes(false).yes(true).yes(false).yes(false);
@@ -268,8 +320,38 @@ fn given(way: f32, goes: f32) -> f32 {
     way * PUSHES * (1.0 - goes * way.signum() / TOP).clamp(0.0, 1.0)
 }
 
+/// The same of a hand beside an inflatable.
+fn given_by_hand(way: f32, goes: f32) -> f32 {
+    let way = if way < 0.0 { way * HAND_BACKS } else { way };
+    way * HAND_PUSHES * (1.0 - goes * way.signum() / HAND_TOP).clamp(0.0, 1.0)
+}
+
+/// In an inflatable: the hands beside it, as the player's `body` sees them.
+fn float(palms: [Option<V>; 2], body: Matrix, boat: usize) {
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((rows, into)) = read::<Matrix>(boat + 0x40).zip(basis(body)) else { return };
+    let off = sub(world(rows[3]), world(body[3]));
+    let middle = into.map(|a| dot(a, off));
+    let begun = state.stroke_by_hand(palms, middle[2] + FLOAT_WATER, middle[0], Instant::now());
+    (0..2).filter(|&k| begun[k]).for_each(|k| vr::pulse(k, 0.3, 60));
+    #[cfg(feature = "lab")]
+    {
+        static SAID: AtomicU64 = AtomicU64::new(0);
+        if SAID.fetch_add(1, Relaxed) % 30 == 0 {
+            vr::log_msg(&format!("vr: lab: float: palms={palms:.3?} boat={middle:.3?} gives={:.2?}", state.gives()));
+        }
+    }
+}
+
 /// Moves it with the hands that have it. `palms` as the player's `body` sees them.
 pub(super) fn step(palms: [Option<V>; 2], body: Matrix) -> bool {
+    if on() && crate::vehicle::floats() {
+        NEAR.iter().chain(&HOLDS).for_each(|on| on.store(false, Release));
+        if let Some(boat) = crate::vehicle::vehicle() {
+            float(palms, body, boat);
+        }
+        return true;
+    }
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let (boat, paddle, _) = *FOUND.lock().unwrap_or_else(|e| e.into_inner());
     let seen = paddle.filter(|_| on()).and_then(|t| {
@@ -387,6 +469,34 @@ mod tests {
         // Pushed ahead through the water it goes astern.
         let back = strokes(&[1.0, -1.0, 1.0], -1.0).gives();
         assert!(back[0] > 0.3 && back[1] == 0.0, "{back:?}");
+    }
+
+    #[test]
+    fn hands_beside_an_inflatable_push_it() {
+        // Both hands from ahead to behind beside the ring, and back again a little higher.
+        let paddles = |height: f32, out: f32, lifts: f32| {
+            let (mut p, t0) = (Paddle::NONE, Instant::now());
+            for i in 0..240u64 {
+                let (k, pulls) = ((i % 40) as f32 / 40.0, i / 40 % 2 == 0);
+                let (y, z) = if pulls { (0.4 - 0.6 * k, height) } else { (-0.2 + 0.6 * k, height + lifts) };
+                p.stroke_by_hand([Some([-out, y, z]), Some([out, y, z])], 0.0, 0.0, t0 + Duration::from_millis(i * 16));
+            }
+            p
+        };
+        // At the height of an armrest as well as in the water; the hands that come back do not brake.
+        for height in [-0.10, 0.25] {
+            let p = paddles(height, 0.5, 0.2);
+            assert!(p.went[0] > 1.4 && (p.went[0] - p.went[1]).abs() < 1e-3, "{height}: {:?}", p.went);
+            assert!(p.gives()[1] > 0.5 && p.gives()[2] == 0.0, "{:?}", p.gives());
+        }
+        // To and fro at one height goes ahead all the same.
+        assert!(paddles(0.1, 0.5, 0.0).went[0] > 1.4);
+        // Neither over the lap nor high up.
+        assert!(paddles(0.0, 0.2, 0.2).went == [0.0; 2] && paddles(0.5, 0.5, 0.0).went == [0.0; 2]);
+        // Pushed ahead through the water and back over it: astern.
+        let p = paddles(0.15, 0.5, -0.3);
+        assert!(p.went[0] < -0.9 && p.gives()[0] > 0.3 && p.gives()[1] == 0.0, "{:?} {:?}", p.went, p.gives());
+        assert!(given_by_hand(0.5, 0.0) > 0.6 && given_by_hand(0.5, HAND_TOP) == 0.0 && given_by_hand(-0.5, 1.0) < 0.0);
     }
 
     #[test]

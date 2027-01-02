@@ -340,7 +340,7 @@ fn keys_by_hand() -> Vec<(&'static str, Vec<Key>)> {
         wheel.push(key("Grip at a boat's throttle", "Boat: go by hand", BOTH, "Close a grip at the lever beside the wheel: forward goes, back slows down and goes astern. It stays where you leave it; a trigger takes over."));
     }
     if own && vr::hand_paddle() != 0 {
-        wheel.push(key("Both grips at a kayak's paddle", "Kayak: paddle", BOTH, "Dip a blade and pull it back: the kayak goes ahead and turns away from that side, so change sides. Push the blade forward to brake. A trigger paddles for you."));
+        wheel.push(key("Both grips at a kayak's paddle", "Kayak: paddle", BOTH, "Dip a blade and pull it back: the kayak goes ahead and turns away from that side, so change sides. Push the blade forward to brake. A trigger paddles for you. In an inflatable, pull your open hands back beside it."));
     }
     if vr::bike_lean() != 0 {
         wheel.push(key("Lean to the side", "Steer a motorcycle", 0, "Move your head and body to the left or right: the motorcycle turns there, on top of the stick and your hands. How you sat when you got on is straight ahead."));

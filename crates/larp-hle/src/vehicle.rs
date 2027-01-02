@@ -420,6 +420,15 @@ pub(crate) fn paddled() -> bool {
     PADDLED.load(Ordering::Relaxed)
 }
 
+/// What [`seat`] last found the player in is an inflatable: a boat as wide as long, and no larger.
+static FLOATS: AtomicBool = AtomicBool::new(false);
+pub(crate) fn floats() -> bool {
+    FLOATS.load(Ordering::Relaxed)
+}
+fn like_a_float([x, y]: [f32; 2]) -> bool {
+    x.min(y) > 1.4 && x.max(y) < 2.6
+}
+
 /// Models of the vehicles whose driver has a gun that belongs to them, which RB fires: the Rhino tank.
 /// The title's armed aircraft shot in no trial.
 const WITH_GUNS: [u64; 1] = [0x833F_7939_ECB6_A4E3];
@@ -439,7 +448,7 @@ pub(crate) fn vehicle() -> Option<usize> {
 pub fn seat() -> Seat {
     static LAST: AtomicU8 = AtomicU8::new(0);
     static LAST_WHEELCHAIR: AtomicBool = AtomicBool::new(false);
-    let mut own_gun = false;
+    let (mut own_gun, mut floats) = (false, false);
     let base = BASE.load(Ordering::Acquire);
     let (seat, veh_type, wheelchair) = if base == 0 || !in_play(base) {
         (Seat::None, None, false)
@@ -457,6 +466,7 @@ pub fn seat() -> Seat {
                     None => (Seat::None, None, false),
                     Some(veh) if is_driver_of(base, veh, player) => {
                         let vt = vehicle_model_type(veh);
+                        floats = vt == Some(9) && vehicle_model_size(veh).is_some_and(like_a_float);
                         own_gun = vt.is_some() && vehicle_model_name(veh).is_some_and(|name| WITH_GUNS.contains(&name));
                         // Wheelchairs keep the player in seat 0 while using on-foot
                         // LT/RT aim & shoot controls (matching `0x144efb330`); report
@@ -476,6 +486,7 @@ pub fn seat() -> Seat {
     HELICOPTER.store(veh_type == Some(5), Ordering::Relaxed);
     PLANE.store(veh_type == Some(1), Ordering::Relaxed);
     PADDLED.store(seat == Seat::BoatDriver && veh_type == Some(10), Ordering::Relaxed);
+    FLOATS.store(floats, Ordering::Relaxed);
     OWN_GUN.store(own_gun, Ordering::Relaxed);
     let code = seat as u8;
     if LAST.swap(code, Ordering::Relaxed) != code {
@@ -927,6 +938,16 @@ unsafe fn vehicle_model_name(veh: u64) -> Option<u64> {
     }
 }
 
+/// How wide and long its model is (m). Only for a vehicle with a [`vehicle_model_type`].
+unsafe fn vehicle_model_size(veh: u64) -> Option<[f32; 2]> {
+    // SAFETY: as in `vehicle_model_name`; its middle and its least corner.
+    unsafe {
+        let model_info = (((veh & !0x0f) + 0x20) as *const u64).read_unaligned();
+        let v = ptr_ok(model_info).then(|| ((model_info + 0x20) as *const [f32; 7]).read_unaligned())?;
+        Some([2.0 * (v[0] - v[4]), 2.0 * (v[1] - v[5])])
+    }
+}
+
 unsafe fn vehicle_model_type(veh: u64) -> Option<u32> {
     let veh = veh & !0x0f;
     if !ptr_ok(veh) {
@@ -954,6 +975,13 @@ mod tests {
 
     fn write_u32(buf: &mut [u8], off: usize, val: u32) {
         buf[off..off + 4].copy_from_slice(&val.to_ne_bytes());
+    }
+
+    #[test]
+    fn inflatables_are_told_from_small_boats() {
+        // The bird, the ring; the smallest jet skis, a dinghy.
+        assert!(like_a_float([2.27, 1.82]) && like_a_float([2.3, 2.2]) && like_a_float([1.71, 1.71]));
+        assert!(![[1.31, 2.97], [1.46, 3.64], [2.36, 5.96], [0.0, 0.0]].into_iter().any(like_a_float));
     }
 
     #[test]
