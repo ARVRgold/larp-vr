@@ -50,7 +50,7 @@ It replaces one file, `larp.exe`, and the first time it sets the picture mode an
 - **Grenades, bottles and knives** fly where your hand points when you pull the trigger and let go. Swing your arm as you let go and they fly that way, faster (*Real Throws*). Without a swing they fly to the crosshair.
 - **Fishing by hand:** the rod is in your left hand. Hold the left trigger, swing it forward and let go to cast, farther with a faster swing; turn its crank with your right hand to reel in, and jerk the rod up when a fish bites: one short shake is only a nibble, a bite shakes on and bends the rod. While the fish fights, lean the rod to the other side; reel while it rests. Once it is at your feet the game shows you your catch, and B throws it back (*Real Fishing*).
 - **Bolt and pump by hand** feel like yours alone: the controller no longer buzzes a second time for the bolt the game would have worked.
-- **Kayak by hand:** close both grips on the paddle, dip a blade and pull it back. Each stroke drives the boat and turns it away from that side; pushed forward it brakes (*Kayak Paddle*).
+- **Kayak by hand:** close both grips on the paddle, dip a blade and pull it back. Each stroke drives the boat and turns it away from that side; pushed forward it brakes (*Paddle By Hand*). In an inflatable your open hands are the blades: pull them back beside it, or only one to turn.
 - **Boats:** the lever beside the wheel works by hand, forward and astern. Y at the wheel stands you up in the boat.
 - **Parachute by hand:** close a grip and pull down to open it. Then each closed hand has the handle of a steering line in it: pull the left one to turn left, the right one to turn right, both to brake. The view turns with the parachute (*Parachute By Hand: On, View Stays* keeps it).
 - **Binoculars and other tools** also sit as the game holds them. The flashlight shines out of your fist at the thumb, and its light goes where your hand points.
@@ -69,6 +69,7 @@ It replaces one file, `larp.exe`, and the first time it sets the picture mode an
 - *Head Latency Compensation* draws for where your head will be.
 - *Late Head Warp* moves the finished picture to your newest head position, using its depth.
 - *Late Hands* does the same for your hands, what they hold and the crosshair: at every refresh of the headset they are where your controllers are now. Without it a hand trails behind by several pictures, and looks doubled while it moves. On at first, works with *Late Head Warp*.
+- *FOV: Whole View* draws as much as your headset shows, by the angles it reports, so the edges are no guess. On at first.
 - *View Tilt* leaves out sky you cannot see in the headset.
 - *Pictures In Between* belongs to *Native Output: Hybrid* and is on at first. The pictures between two drawn ones follow the motion the game itself knows of every pixel, instead of a search for what looks alike: nothing smears beside a roof or a pillar while you drive, and the card has more time to draw. *Ahead, Less Delay* shows each drawn picture at once and carries on from there.
 - *Moving Edges* keeps the outlines of moving things clean in those pictures. What comes out from behind something near is taken from your other eye, where that one sees it already, instead of guessed.
