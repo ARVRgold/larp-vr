@@ -77,10 +77,18 @@ impl Swim {
 
 /// How high the water stands over somebody who swims.
 static STANDS: AtomicU32 = AtomicU32::new(f32::NEG_INFINITY.to_bits());
-/// Whether the eyes at `height` are under it. All is seen through a haze there that the hands light up,
-/// and what is behind a hand that moved on is not known.
-pub(super) fn dives(height: f32) -> bool {
-    height < f32::from_bits(STANDS.load(Relaxed))
+/// A swimmer's eyes are no higher over the water than this (m).
+const EYES: f32 = 0.5;
+/// Eyes as close to the water as this are in it every other moment, with the waves.
+const LINE: f32 = 0.35;
+/// Whether somebody with the eyes at `height` swims, over water or under it. All is seen through a haze there
+/// that the hands light up, or through the surface, which shows them in another place.
+pub(super) fn swims(height: f32) -> bool {
+    height < f32::from_bits(STANDS.load(Relaxed)) + EYES
+}
+/// Whether the surface is right at the eyes.
+pub(super) fn waterline(height: f32) -> bool {
+    (height - f32::from_bits(STANDS.load(Relaxed))).abs() < LINE
 }
 
 /// Whether the player is in the water there and not over it.

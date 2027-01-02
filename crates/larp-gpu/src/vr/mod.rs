@@ -1672,6 +1672,17 @@ pub fn set_hand_aims(yes: bool) {
 fn hand_aims() -> bool {
     HAND_AIMS.load(Ordering::Relaxed) > elapsed_ms()
 }
+
+static WATERLINE: AtomicU64 = AtomicU64::new(0);
+/// The eyes are where the water begins. Its surface is a few centimetres away there, runs through the near
+/// plane, and the picture has both worlds in it: moved along by its depth it falls to pieces. So it is only
+/// turned. Forgotten soon when it is not said again.
+pub fn set_waterline(yes: bool) {
+    if yes { WATERLINE.store(elapsed_ms() + 300, Ordering::Relaxed); }
+}
+fn waterline() -> bool {
+    WATERLINE.load(Ordering::Relaxed) > elapsed_ms()
+}
 /// Where a controller points (0 left, 1 right), along the right, ahead and up of the title's camera.
 pub fn hand_points(hand: usize) -> Option<[f32; 3]> {
     let cs = controller_state();
@@ -7622,7 +7633,7 @@ fn vr_worker_thread(device: ID3D12Device, mailbox: Arc<VrMailbox>, src_max_dim: 
                     let drawn = (drawn_q, late_track.drawn_from(midpoint.then_some(midpoint_t)));
                     let spacing = if aer_swap_eyes() { -ipd_m } else { ipd_m };
                     let scale = world_scale();
-                    let shift = late_warp::Shift::new(drawn, (head_q, raw_head_pos), spacing, scale);
+                    let shift = late_warp::Shift::new((drawn.0, drawn.1.filter(|_| !waterline())), (head_q, raw_head_pos), spacing, scale);
                     // Only the search smears what is near over what is beside it.
                     let smeared = midpoint && !paired.as_ref().is_some_and(native_pair::Native::own);
                     shift.apply(&mut c, guides, drawn, (atw_render_q, late_track.drawn_from(None)), smeared, spacing, scale);

@@ -214,10 +214,12 @@ fn weapon(c: &Carried) -> Option<Crate> {
 
 /// Gives the number that this camera's skin goes by (`skinned`).
 pub(super) fn note(hands: Hands, carried: Option<&Carried>, body: Matrix, cam: Matrix) -> u32 {
+    let eyes = world(cam[3])[2];
+    vr::set_waterline(swim::waterline(eyes));
     if vr::late_hands() == 0 {
         return 0;
     }
-    let (Some(axes), Some(view), false) = (basis(body), basis(cam), swim::dives(world(cam[3])[2])) else { return vr::note_late_hands([None, None], None) };
+    let (Some(axes), Some(view), false) = (basis(body), basis(cam), swim::swims(eyes)) else { return vr::note_late_hands([None, None], None) };
     // Of the arms posed last, as the body is drawn.
     let elbows = WRISTS.lock().unwrap_or_else(|e| e.into_inner()).each_ref().map(|w| w.as_ref().map(|w| w.motion.elbow));
     let out = |v: V| add(add(scale(axes[0], v[0]), scale(axes[1], v[1])), scale(axes[2], v[2]));
