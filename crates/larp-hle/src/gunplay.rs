@@ -1307,7 +1307,6 @@ impl Bones {
         self.entries.clone()
     }
     /// Of all bones of the thing, the one that is farthest along that axis.
-    #[cfg(feature = "lab")]
     pub(super) fn farthest(&self, axis: usize) -> Option<V> {
         let first = read::<usize>(self.skeleton)? + 0x30 + self.active * 48;
         (0..self.active).filter_map(|i| read::<Bone>(first + i * 48)).filter(|b| valid(*b)).map(position).max_by(|a, b| a[axis].total_cmp(&b[axis]))
@@ -1616,6 +1615,16 @@ pub(super) fn recoil(targets: &mut [Option<Target>; 2], turn: Q, both: bool) {
         targets[0] = targets[0].map(|t| if both { moved(t) } else { t });
         targets[1] = Some(moved(right));
     }
+}
+
+/// The title works its pump and bolt for so long after a shot (ms), heard, felt and seen nowhere while a
+/// hand does it. The rounds are taken from it only then: before, it would do that once it has them again.
+const WORKS: u64 = 1150;
+/// Of that weapon they are to be taken.
+static OWED: AtomicUsize = AtomicUsize::new(0);
+/// Until then it fires nothing either.
+pub fn waits_for_hand() -> bool {
+    OWED.load(Relaxed) != 0 && since_shot() < WORKS + 200
 }
 
 /// How often the player has fired, each pellet for one, and when the last time (ms).
@@ -2097,13 +2106,21 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).replace((now, model, turn));
         last.filter(|l| l.1 == model).map_or([0.0; 3], |(at, _, was)| turned_by(was, turn, now.saturating_duration_since(at).as_secs_f32()))
     };
+    let by_hand = mech.pump && vr::shotgun_pump() != 0 || mech.bolt && vr::bolt_by_hand() > 1;
+    let owed = OWED.load(Relaxed) == ammo.weapon && ammo.clip > 0;
+    if owed && since_shot() > WORKS {
+        OWED.store(0, Relaxed);
+        set_clip(&ammo, 0);
+    } else if !owed {
+        OWED.store(0, Relaxed);
+    }
     let input = Input {
         now,
         left,
         at_belt,
         trigger: squeezed(&cs),
         button: clicked(&cs),
-        clip: ammo.clip,
+        clip: if owed { 0 } else { ammo.clip },
         total: ammo.total,
         max: ammo.max,
         down: inward(down),
@@ -2121,7 +2138,6 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         states.len() - 1
     });
     let state = &mut states[i].1;
-    let by_hand = mech.pump && input.pumped || mech.bolt && input.bolted > 1;
     WORKED.0.store(if by_hand { ammo.weapon + 848 } else { 0 }, Release);
     WORKED.1.store(super::now_ms() + 500, Release);
     let out = state.step(&mech, &input);
@@ -2151,14 +2167,19 @@ pub(super) fn step(player: usize, targets: &mut [Option<Target>; 2], carried: Op
         match event {
             // A magazine leaves the round in the chamber; a cylinder is emptied.
             Event::Eject => set_clip(&ammo, if mech.drum.is_some() { 0 } else { ammo.clip.min(1) }),
+            Event::Hold if by_hand && since_shot() < WORKS => OWED.store(ammo.weapon, Relaxed),
             Event::Hold => set_clip(&ammo, 0),
-            Event::Fill => set_clip(&ammo, if mech.drum.is_some() || mech.tube || state.loaded > 0 { state.loaded } else { ammo.max }),
+            Event::Fill => {
+                OWED.store(0, Relaxed);
+                set_clip(&ammo, if mech.drum.is_some() || mech.tube || state.loaded > 0 { state.loaded } else { ammo.max });
+            }
             _ => {}
         }
     }
     let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     let until = match *shown {
-        Some(s) if s.skeleton == skeleton && s.slide <= out.slide => s.until,
+        // What a hand works stays as that left it, whatever the title does with it.
+        Some(s) if s.skeleton == skeleton && s.slide <= out.slide && !by_hand => s.until,
         _ => Instant::now() + Duration::from_millis(250),
     };
     *shown = Some(Shown { skeleton, mag: out.mag, slide: out.slide, until, loaded: if mech.drum.is_some() { out.loaded } else { -1 }, carry: out.carry, emptied: out.emptied });
